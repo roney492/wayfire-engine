@@ -29,10 +29,12 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
+| `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
 | `expect z > 149` | `==` `!=` `<` `<=` `>` `>=`; `==` may be left out: `expect grounded true` |
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
-thing, and, after a `stats`, `triangles` and `draws`.
+thing, `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), and, after a
+`stats`, `triangles` and `draws`. A mistyped sound name is an error, not zero.
 
 Walking is 1.8 m/s and running 4.8 m/s. At yaw 0, `forward` is +Z and `right` is -X. The player's `y` is
 the middle of the body, about 0.9 m above the feet. Start with `wait 30` so things settle.

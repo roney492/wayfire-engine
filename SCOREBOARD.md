@@ -22,24 +22,25 @@ Godot has not been measured on this scene.
 
 | What | Wayfire |
 |---|---|
-| Game in a 1280x720 window | 60 fps (vsync), 890 MB; 778 MB without anti-aliasing |
-| First frame, when meshes and pictures are loaded | 1.3 s |
-| A frame drawn with no window (`stats`) | 7 ms |
+| Game in a 1280x720 window | 60 fps (vsync), 899-932 MB |
+| First frame, when meshes and pictures are loaded | 1.3-1.4 s |
+| A frame drawn with no window (`stats`), graphics card otherwise idle | 7 ms |
 | Memory, physics-only test with no window | 94 MB |
-| Memory, test with `look` or `shot` | 644 MB |
+| Memory, test with `look` or `shot` | 698 MB |
 
 ## Features
 
 | What | Wayfire | Godot | Ahead |
 |---|---|---|---|
-| Size of the program | 13 MB | 105 MB release build, 172 MB editor | Wayfire |
-| Scripted test that reports what is on screen and what a frame costs, in text | built in | written by hand for each test | Wayfire |
+| Size of the program | 14 MB | 105 MB release build, 172 MB editor | Wayfire |
+| Scripted test that reports what is on screen and what a frame costs, in text | built in, sound included | written by hand for each test | Wayfire |
 | Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames) | written by hand | Wayfire |
-| Code change to running game | about 6 s for game code, 34 s for engine code | scripts need no compile | Godot |
-| Lighting and effects | sun and sky light, normal maps, shadows within 45 m, haze, anti-aliasing | global illumination, ambient occlusion, more | Godot |
-| Characters and animation | skinned characters, recorded walk and run | blend trees, IK, ragdolls | Godot |
+| Code change to running game | about 11 s for game code, 45 s for engine code | scripts need no compile | Godot |
+| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing | global illumination and more | Godot |
+| Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself) | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
-| Sound, menus, gamepad, saving | none | all | Godot |
+| Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
+| Menus and saving | none | built in | Godot |
 | Editor | none | full | Godot |
 | Platforms | Windows only tested | desktop, mobile, web | Godot |
 
@@ -47,7 +48,8 @@ Godot has not been measured on this scene.
 
 ## Next rows to take, in order
 
-1. Better light: shadows further out, ambient occlusion.
-2. Feet that follow the ground, and a jump.
-3. Sound and gamepad.
-4. Memory: bring the window back down as features arrive.
+1. Open the engine to games: any key, more walking characters, moving and removing things.
+2. Text and menus on screen, and saving.
+3. Doors and other moving parts, day and night.
+4. Indirect light.
+5. Memory: bring the window back down as features arrive.

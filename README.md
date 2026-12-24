@@ -26,8 +26,11 @@
 | 🧍 **Characters** | Rigged glTF models, with recorded walking and running |
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
 | 🧱 **Physics** | Walking, jumping, small steps, and crates and barrels you can push |
+| 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
+| 🎮 **Controls** | Keyboard, mouse and gamepad |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
+| 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint |
@@ -84,7 +87,8 @@ This is made for coding agents and CI: no screenshots to read, and a failed `exp
 </p>
 
 The first game on the engine is the valley from *Farpost*, the game it is being built for. The ground is
-checked against heights printed by Godot at 90 points. The textures and models are CC0.
+checked against heights printed by Godot at 90 points. Its boots follow slopes and steps, and steps sound of
+what is underfoot. The textures, models and sound recordings are CC0; the wind and rain are generated.
 
 The hiker and the recorded walk belong to *Farpost* and are not in this repo: without them the player is a
 capsule, and everything else is the same.
@@ -110,13 +114,18 @@ cargo test --release --all-targets
 | mouse | look round |
 | `Esc` | leave |
 
+On a gamepad: left stick walks, right stick looks, the bottom face button jumps, and the right trigger or a
+click of the left stick runs.
+
 ## How it fits together
 
 ```mermaid
 flowchart LR
     G["Game<br/>examples/valley"] --> W["World<br/>physics, ground, player, clips"]
     S["Script file"] --> R["script.rs"]
-    K["Keys and mouse"] --> N["window.rs"]
+    K["Keys, mouse, gamepad"] --> N["window.rs"]
+    N --> A["sound.rs<br/>what is heard"]
+    R --> A
     R --> W
     N --> W
     W --> D["render.rs + shader.wgsl<br/>colour and thing id per pixel"]
@@ -145,18 +154,19 @@ wayfire_engine::run(world);
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `triangles` after `stats`) |
+| `listen` | each sound played since the last `listen`, and each loop that can be heard |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `triangles` after `stats`, `heard.knock`, `loop.wind`) |
 
 ## Where it stands
 
 The goal is to match and then beat Godot and Unreal, one measured row at a time. It is still a young engine:
-behind both on lighting, animation, sound, editor and platforms.
+behind both on lighting, animation, menus, editor and platforms.
 
 The valley above, on a GTX 1650:
 
 | | |
 |---|---|
-| Game in a window, 1280x720 | 60 frames a second (the screen's limit), 890 MB committed |
+| Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
 | Drawn at the start | about 1.2 million triangles, 7 ms a frame |
 | Physics test, nothing drawn | 94 MB committed |
 
@@ -177,8 +187,11 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Trees, rocks and grass
 - [x] Shadows out to 220 m and ambient occlusion
 - [x] Feet that follow slopes, and jumping
-- [ ] Sound and gamepad
+- [x] Sound and gamepad
+- [ ] Games can read any key, drive more walking characters, and move and remove things
+- [ ] Text and menus on screen, and saving
+- [ ] Doors and other moving parts, and day and night
 
 ## License
 
-[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures and models in the example are CC0.
+[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0.

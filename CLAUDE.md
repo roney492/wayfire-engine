@@ -7,10 +7,11 @@ text script with no window and answers in text.
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/script.rs` script words and their output
-- `src/render.rs`, `src/shader.wgsl` drawing; `src/window.rs` the playable window
+- `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
+- `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the processor
-- `examples/valley` the game, `examples/valley/walk.txt` its script
+- `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
 
 ## Commands

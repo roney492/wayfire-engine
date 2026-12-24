@@ -1,0 +1,6 @@
+/target
+/*.png
+# left behind by the Godot comparison
+bench/godot/.godot/
+bench/*.txt
+*.uid

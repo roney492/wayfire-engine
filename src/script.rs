@@ -1,0 +1,203 @@
+//! Play a game from a text file and answer in text.
+
+use rapier3d::glamx::{Vec3, Vec4};
+
+use crate::render::{Frame, Renderer, projection};
+use crate::{Input, World};
+
+const WIDTH: u32 = 960;
+const HEIGHT: u32 = 540;
+
+enum Step {
+    Play(Input, u32),
+    Print,
+    Look,
+    Shot(String),
+    Expect { line: usize, name: String, op: String, value: f32 },
+}
+
+fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
+    if !["==", "!=", "<", "<=", ">", ">="].contains(&op) {
+        return None;
+    }
+    let value = match value {
+        "true" => 1.0,
+        "false" => 0.0,
+        v => v.parse().ok()?,
+    };
+    Some(Step::Expect { line, name: name.into(), op: op.into(), value })
+}
+
+fn parse(text: &str) -> Result<Vec<Step>, String> {
+    let mut steps = Vec::new();
+    for (number, line) in text.lines().enumerate() {
+        let line_number = number + 1;
+        let words: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
+        let bad = || format!("line {line_number}: cannot read \"{}\"", line.trim());
+        let step = match words.as_slice() {
+            [] => continue,
+            ["print"] => Step::Print,
+            ["look"] => Step::Look,
+            ["shot", file] => Step::Shot(file.to_string()),
+            ["turn", degrees] => {
+                let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
+                Step::Play(Input { turn, ..Default::default() }, 1)
+            }
+            ["expect", name, value] => expect(line_number, name, "==", value).ok_or_else(bad)?,
+            ["expect", name, op, value] => expect(line_number, name, op, value).ok_or_else(bad)?,
+            [keys, frames] => {
+                let mut input = Input::default();
+                for key in keys.split('+') {
+                    match key {
+                        "wait" => {}
+                        "forward" => input.forward = 1.0,
+                        "back" => input.forward = -1.0,
+                        "right" => input.right = 1.0,
+                        "left" => input.right = -1.0,
+                        "run" => input.run = true,
+                        "jump" => input.jump = true,
+                        _ => return Err(bad()),
+                    }
+                }
+                Step::Play(input, frames.parse().map_err(|_| bad())?)
+            }
+            _ => return Err(bad()),
+        };
+        steps.push(step);
+    }
+    Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn scripts_are_read_or_refused_whole() {
+        let steps = super::parse("expect grounded true\nexpect z > 1 # note\nforward+run 3\nturn 90").unwrap();
+        assert_eq!(steps.len(), 4);
+        assert!(super::parse("wait 1\nfly 3").is_err());
+        assert!(super::parse("expect z ~ 1").is_err());
+    }
+}
+
+/// Returns the exit code: 0 all expects held, 1 one did not, 2 the script cannot be run.
+pub fn run_script(mut world: World, text: &str) -> i32 {
+    let steps = match parse(text) {
+        Ok(steps) => steps,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    // Only pictures need the graphics card, so a physics-only script stays small.
+    let mut renderer: Option<Renderer> = None;
+    let (mut expects, mut failed, mut warned) = (0, 0, 0);
+    let mut reported = std::collections::BTreeSet::new();
+    for step in &steps {
+        match step {
+            Step::Play(input, frames) => {
+                for _ in 0..*frames {
+                    world.step(input);
+                    for (&(a, b), depth) in &world.clips {
+                        if reported.insert((a, b)) {
+                            warned += 1;
+                            let (a, b) = (&world.things[a].name, &world.things[b].name);
+                            println!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                        }
+                    }
+                }
+            }
+            Step::Print => {
+                print!("state frame={}", world.frame);
+                for name in ["x", "y", "z", "grounded", "clips"] {
+                    if let Some(v) = world.value(name) {
+                        print!(" {name}={v:.3}");
+                    }
+                }
+                println!();
+            }
+            Step::Look => {
+                let r = renderer.get_or_insert_with(Renderer::offscreen);
+                look(&world, &r.capture(&world, WIDTH, HEIGHT));
+            }
+            Step::Shot(file) => {
+                let r = renderer.get_or_insert_with(Renderer::offscreen);
+                let frame = r.capture(&world, WIDTH, HEIGHT);
+                match image::save_buffer(file, &frame.rgba, WIDTH, HEIGHT, image::ColorType::Rgba8) {
+                    Ok(()) => println!("shot frame={} file={file}", world.frame),
+                    Err(e) => {
+                        eprintln!("cannot save {file}: {e}");
+                        return 2;
+                    }
+                }
+            }
+            Step::Expect { line, name, op, value } => {
+                let Some(got) = world.value(name) else {
+                    eprintln!("line {line}: no value named {name}");
+                    return 2;
+                };
+                let held = match op.as_str() {
+                    "==" => (got - value).abs() < 0.001,
+                    "!=" => (got - value).abs() >= 0.001,
+                    "<" => got < *value,
+                    "<=" => got <= *value,
+                    ">" => got > *value,
+                    _ => got >= *value,
+                };
+                expects += 1;
+                if !held {
+                    failed += 1;
+                    println!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
+                }
+            }
+        }
+    }
+    println!(
+        "done frames={} expects={expects} failed={failed} warnings={warned} state={:016x}",
+        world.frame,
+        world.fingerprint()
+    );
+    i32::from(failed > 0)
+}
+
+/// Say in words what is on the screen.
+fn look(world: &World, frame: &Frame) {
+    let (eye, target) = world.camera();
+    let view = projection(eye, target, WIDTH as f32 / HEIGHT as f32);
+    // one pass over the picture: pixel count and box for each id
+    let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); world.things.len() + 1];
+    for (at, &id) in frame.ids.iter().enumerate() {
+        let (x, y) = (at as u32 % WIDTH, at as u32 / WIDTH);
+        let s = &mut seen[id as usize];
+        *s = (s.0 + 1, s.1.min(x), s.2.min(y), s.3.max(x), s.4.max(y));
+    }
+    for (thing, &(pixels, left, top, right, bottom)) in world.things.iter().zip(&seen[1..]) {
+        let pose = world.physics.bodies[thing.body].position();
+        let name = &thing.name;
+        if pixels > 0 {
+            println!(
+                "see frame={} name={name} screen={left},{top} size={}x{} share={:.1}% distance={:.1}",
+                world.frame,
+                right - left + 1,
+                bottom - top + 1,
+                100.0 * pixels as f32 / (WIDTH * HEIGHT) as f32,
+                eye.distance(pose.translation),
+            );
+        } else {
+            // every corner behind, or every corner past the same edge; otherwise something is in front
+            let corners: Vec<Vec4> = world.meshes[thing.mesh]
+                .vertices
+                .iter()
+                .map(|v| view * (pose * Vec3::from_array(v.pos)).extend(1.0))
+                .collect();
+            let all = |out: fn(&Vec4) -> bool| corners.iter().all(out);
+            let why = if all(|c| c.w <= 0.0) {
+                "behind_camera"
+            } else if all(|c| c.x > c.w) || all(|c| c.x < -c.w) || all(|c| c.y > c.w) || all(|c| c.y < -c.w) {
+                "off_screen"
+            } else {
+                "covered"
+            };
+            println!("see frame={} name={name} share=0% why={why}", world.frame);
+        }
+    }
+}

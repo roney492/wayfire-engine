@@ -1,0 +1,19 @@
+[package]
+name = "wayfire-engine"
+version = "0.1.0"
+edition = "2024"
+description = "A small 3D game engine whose runs can be scripted and checked without watching"
+repository = "https://github.com/roney492/wayfire-engine"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+fastnoise-lite = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+pollster = "1"
+rapier3d = "0.36"
+wgpu = "31"
+winit = "0.30"
+
+# ponytail: no debug info and release builds only, to stay inside 22 GB free disk and low memory
+[profile.release]
+debug = false

@@ -1,0 +1,34 @@
+//! Wayfire Engine: a small 3D engine whose runs can be scripted and checked without watching.
+//! A game builds a `World` and calls `run`.
+
+mod render;
+mod script;
+mod window;
+mod world;
+
+pub use rapier3d::glamx as math;
+pub use render::Renderer;
+pub use script::run_script;
+pub use world::{DT, Input, Mesh, Terrain, Vertex, World};
+
+/// `--run FILE` plays a script with no window; with no arguments the game opens a window.
+pub fn run(world: World) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [] => window::open(world),
+        [flag, path] if flag == "--run" => {
+            let code = match std::fs::read_to_string(path) {
+                Ok(text) => run_script(world, &text),
+                Err(e) => {
+                    eprintln!("cannot read {path}: {e}");
+                    2
+                }
+            };
+            std::process::exit(code);
+        }
+        _ => {
+            eprintln!("usage: [--run SCRIPT]");
+            std::process::exit(2);
+        }
+    }
+}

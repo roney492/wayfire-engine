@@ -1,0 +1,13 @@
+# Sprint from the start through the crates into the cottage wall.
+wait 30
+expect grounded true
+expect clips 0
+look
+forward+run 400
+wait 60
+print
+expect grounded true
+expect clips 0
+expect z > 149
+# stopped by the wall, not through it
+expect z < 149.6

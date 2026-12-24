@@ -23,11 +23,11 @@
 |---|---|
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
-| 🧍 **Characters** | Rigged glTF models, with recorded walking and running |
+| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models with recorded walking and running |
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
-| 🧱 **Physics** | Walking, jumping, small steps, and crates and barrels you can push |
+| 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
-| 🎮 **Controls** | Keyboard, mouse and gamepad |
+| 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key and button, and set the camera and walking speeds |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -144,18 +144,43 @@ world.add_player(Vec3::new(0.0, 2.0, 0.0), 0.0);
 wayfire_engine::run(world);
 ```
 
+## What a game can do
+
+Before `run`, or each frame inside `world.on_step(|world| ...)`:
+
+| On `World` | Does |
+|---|---|
+| `held("KeyE")`, `pressed("PadSouth")` | is it down; did it go down this frame |
+| `add_walker("anna", feet, yaw)` | another person, who collides and is checked for clips as the player is |
+| `steer("anna", Steer { go, run, face, jump })` | where to walk until told otherwise, a yaw to turn to, and one jump |
+| `walker_motion("anna")` | facing, speed, grounded and where the feet are |
+| `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
+| `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
+| `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
+| `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
+| `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
+
+Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft`, `ArrowUp`, `Escape`), mouse
+buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
+(`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls below always act as well.
+`Escape` closes the window unless the game sets `world.keeps_escape = true`.
+
+A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
+moved or removed.
+
 ## Script words
 
 | Line | Meaning |
 |---|---|
 | `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`) |
+| `KeyE 1`, `forward+PadEast 30`, `MouseLeft 5` | hold keys and buttons by name; one named on two lines running stays down |
 | `turn 90` | turn right, in degrees |
 | `print` | position, grounded, clip count |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `triangles` after `stats`, `heard.knock`, `loop.wind`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`) |
 
 ## Where it stands
 
@@ -188,7 +213,7 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Shadows out to 220 m and ambient occlusion
 - [x] Feet that follow slopes, and jumping
 - [x] Sound and gamepad
-- [ ] Games can read any key, drive more walking characters, and move and remove things
+- [x] Games can read any key, drive more walking characters, and move and remove things
 - [ ] Text and menus on screen, and saving
 - [ ] Doors and other moving parts, and day and night
 

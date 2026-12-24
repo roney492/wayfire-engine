@@ -35,6 +35,37 @@ fn main() {
 | `add_static(name, mesh, transform, shape)` | a fixed thing; `shape` is `Option<(SharedShape, Pose)>`, `None` is not solid |
 | `add_solid(name, shape, pose)` | something solid and unseen, such as a tree trunk |
 | `add_player(feet, yaw)` | a 1.8 m person with a camera behind; yaw 0 looks along +Z |
+| `add_walker(name, feet, yaw)` | another such person, steered by the game |
+
+## Playing it
+
+Game logic goes in `on_step(|world| ...)`.
+
+```rust
+world.add_walker("anna", Vec3::new(2.0, 0.0, 4.0), 0.0);
+world.on_step(|world| {
+    if world.pressed("KeyE") || world.pressed("PadEast") {
+        world.remove_thing("door");
+    }
+    // walk to the player, stop short and look at them
+    let (Some(anna), Some(player)) = (world.walker_motion("anna"), world.player_motion()) else { return };
+    let to = player.feet - anna.feet;
+    let go = if to.length() > 1.5 { to } else { Vec3::ZERO };
+    world.steer("anna", Steer { go, face: Some(to.x.atan2(to.z)), ..Default::default() });
+});
+```
+
+- `held(key)`, `pressed(key)`: names in the `playtest` skill. The engine's controls (WASD, Shift, Space, `PadSouth`,
+  `PadRightTrigger2`, `PadLeftThumb`) always act too. `keeps_escape = true` gives the game `Escape`.
+- `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
+  pace; walkers go straight and slide round what they meet, with no path finding. `jump` is taken once, and
+  only from the ground. Steering `"player"` adds to the controls.
+- `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
+  and say whether there was one. A walker's feet go to `pose`. The ground stays. A fixed thing that has
+  moved casts no shadow beyond 45 m.
+- `set_speeds(name, walk, run, jump)`: metres a second.
+- `camera.yaw`, `.pitch` (kept within -1.2 to 0.6), `.distance`, `.height`; `camera.fixed = Some((eye,
+  target))` takes it over. `forward` still means `camera.yaw`, so set that to match.
 
 ## Meshes and models
 
@@ -58,7 +89,8 @@ fn main() {
   Move a mesh with `set_vertices` (same number of vertices). Replace the player's capsule with
   `set_player_model(mesh)` and `place_player_model(transform)`.
 - A rigged glTF character: `Skin::load(&mut world, path)`, then `skin.pose(&mut world, moves)` each frame.
-  `examples/valley/hiker.rs` shows the whole of it.
+  `examples/valley/hiker.rs` shows the whole of it. Each walker needs a `Skin` of its own:
+  `set_walker_model(name, skin.mesh)` and `place_walker_model(name, transform)`.
 
 ## Rules
 

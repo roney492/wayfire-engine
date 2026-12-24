@@ -15,7 +15,7 @@ pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use render::{Renderer, Stats};
 pub use script::run_script;
 pub use skin::{Bone, Skin};
-pub use world::{Batch, DT, Grass, Hit, Input, Look, Mesh, Motion, Terrain, Vertex, World};
+pub use world::{Batch, Camera, DT, Grass, Hit, Input, Look, Mesh, Motion, Steer, Terrain, Vertex, World};
 
 /// `--run FILE` plays a script with no window; with no arguments the game opens a window.
 pub fn run(world: World) {

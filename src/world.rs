@@ -1,6 +1,6 @@
 //! Things, terrain, scenery, the player, and the check that nothing goes through anything.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 
 use image::RgbaImage;
@@ -8,6 +8,7 @@ use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterCo
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
 
+use crate::render::model_of;
 use crate::sound::Sounds;
 
 pub const DT: f32 = 1.0 / 60.0;
@@ -240,18 +241,55 @@ pub(crate) struct Thing {
     pub body: RigidBodyHandle,
     /// Where the mesh sits in the body.
     pub local: Mat4,
+    /// A fixed thing that has been moved: it may again, so it casts no far shadow.
+    pub moved: bool,
 }
 
-pub(crate) struct Player {
-    pub thing: usize,
+/// A person who walks: the player, or one the game steers.
+struct Walker {
+    name: String,
+    body: RigidBodyHandle,
     collider: ColliderHandle,
     controller: KinematicCharacterController,
     fall: f32,
-    pub grounded: bool,
-    pub yaw: f32,
-    pub pitch: f32,
+    grounded: bool,
     facing: f32,
     speed: f32,
+    /// Metres a second walking and running, and upwards as a jump leaves the ground.
+    speeds: [f32; 3],
+    steer: Steer,
+}
+
+/// What a walker is told to do, until told otherwise. For the player it adds to the controls.
+#[derive(Clone, Copy, Default)]
+pub struct Steer {
+    /// Where to go over the ground (`y` is not used); a length of 1 or more is full pace.
+    pub go: Vec3,
+    pub run: bool,
+    /// The yaw to turn to; none turns the way it goes.
+    pub face: Option<f32>,
+    /// Leave the ground at the next step, if on it. Asked once.
+    pub jump: bool,
+}
+
+/// The camera: behind the player, unless `fixed` takes it over.
+#[derive(Clone, Copy)]
+pub struct Camera {
+    /// Which way it looks, as for `add_player`, and how far up (-1.2 to 0.6). The mouse and the
+    /// right stick change both, and `yaw` is what `forward` means.
+    pub yaw: f32,
+    pub pitch: f32,
+    /// Metres it keeps behind the player, and how far above the middle of the body it looks.
+    pub distance: f32,
+    pub height: f32,
+    /// Where it is and what it looks at, in place of following the player.
+    pub fixed: Option<(Vec3, Vec3)>,
+}
+
+impl Default for Camera {
+    fn default() -> Camera {
+        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None }
+    }
 }
 
 /// A loose thing struck hard this frame.
@@ -316,7 +354,18 @@ pub struct World {
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
     pub(crate) terrain: Option<Terrain>,
-    pub(crate) player: Option<Player>,
+    walkers: Vec<Walker>,
+    pub camera: Camera,
+    /// The game reads `Escape` itself, so it no longer closes the window.
+    pub keeps_escape: bool,
+    /// Keys and buttons that are down, that have gone down since the last step, and before it.
+    pub(crate) keys_down: BTreeSet<String>,
+    keys_new: BTreeSet<String>,
+    keys_pressed: BTreeSet<String>,
+    /// Names of things that have been removed.
+    gone: BTreeSet<String>,
+    /// Counts the changes to what casts the far shadow.
+    pub(crate) still: u64,
     pub grass: Option<Grass>,
     animators: Vec<Animator>,
     /// Moss, rock, sand and snow colour pictures for the ground, and their normal maps.
@@ -407,7 +456,8 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128);
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false });
+        self.still += 1;
     }
 
     /// Something that can be pushed about, its mesh centred on `at`.
@@ -415,11 +465,12 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
     }
 
     pub fn add_batch(&mut self, batch: Batch) {
         self.batches.push(batch);
+        self.still += 1;
     }
 
     pub fn set_terrain(&mut self, terrain: Terrain) {
@@ -457,10 +508,9 @@ impl World {
     }
 
     fn solid_below(&self, from: Vec3) -> Option<(ColliderHandle, f32)> {
-        let mut filter = QueryFilter::default();
-        if let Some(player) = &self.player {
-            filter = filter.exclude_collider(player.collider);
-        }
+        // people are not floors
+        let not_a_walker = |c: ColliderHandle, _: &Collider| !self.walkers.iter().any(|w| w.collider == c);
+        let filter = QueryFilter::default().predicate(&not_a_walker);
         let (collider, down) = self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 100.0, true, filter)?;
         Some((collider, from.y - down))
     }
@@ -497,16 +547,24 @@ impl World {
 
     /// A 1.8 m person at `feet`, looking along +Z when `yaw` is zero.
     pub fn add_player(&mut self, feet: Vec3, yaw: f32) {
+        self.add_walker("player", feet, yaw);
+        self.camera.yaw = yaw;
+    }
+
+    /// Another such person, steered by the game with `steer`. Give each its own name: clips,
+    /// scripts and the calls below go by it.
+    pub fn add_walker(&mut self, name: &str, feet: Vec3, yaw: f32) {
         let (half, radius) = (0.6, 0.3);
-        let id = self.name_id("player");
-        let mesh = self.add_mesh(Mesh::capsule(half, radius, [0.55, 0.12, 0.08]));
+        let id = self.name_id(name);
+        let color = if name == "player" { [0.55, 0.12, 0.08] } else { [0.1, 0.2, 0.45] };
+        let mesh = self.add_mesh(Mesh::capsule(half, radius, color));
         let body = RigidBodyBuilder::kinematic_position_based().translation(feet + Vec3::Y * (half + radius + 0.02));
         let body = self.physics.insert_body(body);
         let shape = ColliderBuilder::capsule_y(half, radius)
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: "player".into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -516,39 +574,163 @@ impl World {
             snap_to_ground: Some(CharacterLength::Absolute(0.3)),
             ..Default::default()
         };
-        self.player = Some(Player {
-            thing: self.things.len() - 1,
+        self.walkers.push(Walker {
+            name: name.into(),
+            body,
             collider,
             controller,
             fall: 0.0,
             grounded: false,
-            yaw,
-            pitch: -0.22,
             facing: yaw,
             speed: 0.0,
+            speeds: [1.8, 4.8, 4.5],
+            steer: Steer::default(),
         });
     }
 
-    /// Draw the player as this mesh instead of a capsule. Its place is set with `place_player_model`.
-    pub fn set_player_model(&mut self, mesh: usize) {
-        if let Some(p) = &self.player {
-            self.things[p.thing].mesh = mesh;
+    fn walker(&self, name: &str) -> Option<&Walker> {
+        self.walkers.iter().find(|w| w.name == name)
+    }
+
+    fn walker_mut(&mut self, name: &str) -> Option<&mut Walker> {
+        let found = self.walkers.iter_mut().find(|w| w.name == name);
+        if found.is_none() {
+            eprintln!("no walker named {name}");
+        }
+        found
+    }
+
+    fn walker_thing(&mut self, name: &str) -> Option<&mut Thing> {
+        let body = self.walker(name)?.body;
+        self.things.iter_mut().find(|t| t.body == body)
+    }
+
+    /// Tell a walker what to do from the next step on.
+    pub fn steer(&mut self, name: &str, steer: Steer) {
+        if let Some(w) = self.walker_mut(name) {
+            w.steer = steer;
+        }
+    }
+
+    /// Metres a second walking and running, and upwards as a jump leaves the ground. A walker
+    /// starts with 1.8, 4.8 and 4.5.
+    pub fn set_speeds(&mut self, name: &str, walk: f32, run: f32, jump: f32) {
+        if let Some(w) = self.walker_mut(name) {
+            w.speeds = [walk, run, jump];
+        }
+    }
+
+    /// Draw a walker as this mesh instead of a capsule. Its place is set with `place_walker_model`.
+    pub fn set_walker_model(&mut self, name: &str, mesh: usize) {
+        if let Some(thing) = self.walker_thing(name) {
+            thing.mesh = mesh;
         }
     }
 
     /// `at` is where the model is drawn in the world.
-    pub fn place_player_model(&mut self, at: Mat4) {
-        if let Some(p) = &self.player {
-            let thing = &mut self.things[p.thing];
-            let body = self.physics.bodies[thing.body].translation();
+    pub fn place_walker_model(&mut self, name: &str, at: Mat4) {
+        let Some(body) = self.walker(name).map(|w| self.physics.bodies[w.body].translation()) else { return };
+        if let Some(thing) = self.walker_thing(name) {
             thing.local = Mat4::from_translation(-body) * at;
         }
     }
 
+    pub fn set_player_model(&mut self, mesh: usize) {
+        self.set_walker_model("player", mesh);
+    }
+
+    pub fn place_player_model(&mut self, at: Mat4) {
+        self.place_walker_model("player", at);
+    }
+
+    pub fn walker_motion(&self, name: &str) -> Option<Motion> {
+        let w = self.walker(name)?;
+        let at = self.physics.bodies[w.body].translation();
+        Some(Motion { facing: w.facing, speed: w.speed, grounded: w.grounded, feet: at - Vec3::Y * (0.9 + HOVER) })
+    }
+
     pub fn player_motion(&self) -> Option<Motion> {
-        let p = self.player.as_ref()?;
-        let at = self.physics.bodies[self.things[p.thing].body].translation();
-        Some(Motion { facing: p.facing, speed: p.speed, grounded: p.grounded, feet: at - Vec3::Y * (0.9 + HOVER) })
+        self.walker_motion("player")
+    }
+
+    /// Put the thing of this name somewhere else: the origin of its mesh goes to `to`, turned as
+    /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
+    pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
+            return false;
+        };
+        let body = &mut self.physics.bodies[thing.body];
+        if let Some(w) = self.walkers.iter_mut().find(|w| w.body == thing.body) {
+            let middle = Pose::from_translation(to.translation + Vec3::Y * 0.92);
+            body.set_position(middle, true);
+            // it looks about from its collider, which otherwise follows only at the next step
+            self.physics.colliders[w.collider].set_position(middle);
+            (w.fall, w.speed, w.grounded) = (0.0, 0.0, false);
+        } else if body.is_dynamic() {
+            body.set_position(to, true);
+            body.set_linvel(Vec3::ZERO, true);
+            body.set_angvel(Vec3::ZERO, true);
+        } else {
+            let (_, turned, at) = thing.local.to_scale_rotation_translation();
+            body.set_position(to * Pose::from_parts(at, turned).inverse(), true);
+            if !thing.moved {
+                thing.moved = true;
+                self.still += 1;
+            }
+        }
+        true
+    }
+
+    /// Take the thing of this name out of the world, walkers included. The ground stays.
+    pub fn remove_thing(&mut self, name: &str) -> bool {
+        let Some(at) = self.things.iter().position(|t| t.name == name && t.look != Look::Ground) else {
+            return false;
+        };
+        let thing = self.things.remove(at);
+        if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
+            self.still += 1;
+        }
+        self.walkers.retain(|w| w.body != thing.body);
+        self.physics.remove_body(thing.body);
+        self.gone.insert(thing.name);
+        true
+    }
+
+    /// Whether a key or button is down: `KeyE`, `ShiftLeft`, `ArrowUp`, `MouseLeft`, `PadSouth` ...
+    /// The names are winit's `KeyCode`, and `Mouse` or `Pad` before the name of a button.
+    pub fn held(&self, key: &str) -> bool {
+        self.keys_down.contains(key) || self.keys_pressed.contains(key)
+    }
+
+    /// Whether it went down for this frame.
+    pub fn pressed(&self, key: &str) -> bool {
+        self.keys_pressed.contains(key)
+    }
+
+    pub(crate) fn hold(&mut self, key: &str) {
+        if self.keys_down.insert(key.into()) {
+            self.keys_new.insert(key.into());
+        }
+    }
+
+    pub(crate) fn release(&mut self, key: &str) {
+        self.keys_down.remove(key);
+    }
+
+    /// Hold these and nothing else, as a line of a script does.
+    pub(crate) fn hold_only(&mut self, keys: &[String]) {
+        self.keys_down.retain(|k| keys.contains(k));
+        keys.iter().for_each(|k| self.hold(k));
+    }
+
+    /// The engine's own keys, added to what `input` already asks. A pad's buttons are `with_pad`'s.
+    fn with_keys(&self, mut input: Input) -> Input {
+        let axis = |plus, minus| self.held(plus) as i8 as f32 - self.held(minus) as i8 as f32;
+        input.forward = (input.forward + axis("KeyW", "KeyS")).clamp(-1.0, 1.0);
+        input.right = (input.right + axis("KeyD", "KeyA")).clamp(-1.0, 1.0);
+        input.run |= self.held("ShiftLeft");
+        input.jump |= self.held("Space");
+        input
     }
 
     /// Run `animate` after every frame.
@@ -559,7 +741,9 @@ impl World {
     /// One frame of 1/60 s. The same inputs always give the same result.
     pub fn step(&mut self, input: &Input) {
         self.frame += 1;
-        self.walk(input);
+        self.keys_pressed = std::mem::take(&mut self.keys_new);
+        let input = self.with_keys(*input);
+        self.walk(&input);
         self.physics.step();
         self.check_clips();
         self.find_hits();
@@ -625,43 +809,60 @@ impl World {
     }
 
     fn walk(&mut self, input: &Input) {
-        let Some(p) = &mut self.player else { return };
-        p.yaw -= input.turn;
-        p.pitch = (p.pitch + input.look).clamp(-1.2, 0.6);
-        let forward = Vec3::new(p.yaw.sin(), 0.0, p.yaw.cos());
+        let camera = &mut self.camera;
+        camera.yaw -= input.turn;
+        camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
+        let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
-        let wish = (forward * input.forward + right * input.right).clamp_length_max(1.0);
-        if p.grounded && input.jump {
-            p.fall = 4.5;
+        for i in 0..self.walkers.len() {
+            let w = &mut self.walkers[i];
+            let mut order = w.steer;
+            w.steer.jump = false;
+            if w.name == "player" {
+                order.go += forward * input.forward + right * input.right;
+                order.run |= input.run;
+                order.jump |= input.jump;
+            }
+            self.advance(i, order);
         }
-        p.fall -= 9.81 * DT;
-        let desired = wish * if input.run { 4.8 } else { 1.8 } * DT + Vec3::Y * p.fall * DT;
+    }
 
-        let body = self.things[p.thing].body;
-        let shape = self.physics.colliders[p.collider].shared_shape().clone();
-        let pose = *self.physics.colliders[p.collider].position();
+    /// One frame of one walker's way.
+    fn advance(&mut self, i: usize, order: Steer) {
+        let w = &mut self.walkers[i];
+        let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
+        let [walk, run, jump] = w.speeds;
+        if w.grounded && order.jump {
+            w.fall = jump;
+        }
+        w.fall -= 9.81 * DT;
+        let desired = wish * if order.run { run } else { walk } * DT + Vec3::Y * w.fall * DT;
+
+        let body = w.body;
+        let shape = self.physics.colliders[w.collider].shared_shape().clone();
+        let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
         let queries = self.physics.query_pipeline_with_filter(filter);
-        let moved = p.controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        let moved = w.controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
         let mut queries = self.physics.broad_phase.as_query_pipeline_mut(
             self.physics.narrow_phase.query_dispatcher(),
             &mut self.physics.bodies,
             &mut self.physics.colliders,
             filter,
         );
-        p.controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
+        w.controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
 
-        p.grounded = moved.grounded;
-        if p.grounded && p.fall < 0.0 {
-            p.fall = 0.0;
+        w.grounded = moved.grounded;
+        if w.grounded && w.fall < 0.0 {
+            w.fall = 0.0;
         }
-        p.speed = Vec3::new(moved.translation.x, 0.0, moved.translation.z).length() / DT;
-        if wish.length_squared() > 0.01 {
+        w.speed = Vec3::new(moved.translation.x, 0.0, moved.translation.z).length() / DT;
+        let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
+        if let Some(to) = order.face.or(going) {
             // turn towards where one is going, the short way round
-            let to = wish.x.atan2(wish.z);
-            let turn = (to - p.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-            p.facing += turn * (12.0 * DT).min(1.0);
+            let turn = (to - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            w.facing += turn * (12.0 * DT).min(1.0);
         }
         let body = &mut self.physics.bodies[body];
         body.set_next_kinematic_translation(body.translation() + moved.translation);
@@ -708,17 +909,23 @@ impl World {
 
     /// Where the camera is and what it looks at.
     pub(crate) fn camera(&self) -> (Vec3, Vec3) {
-        let Some(p) = &self.player else {
+        let camera = self.camera;
+        if let Some(fixed) = camera.fixed {
+            return fixed;
+        }
+        let Some(player) = self.walker("player") else {
             return (Vec3::new(0.0, 4.0, -8.0), Vec3::ZERO);
         };
-        let target = self.physics.bodies[self.things[p.thing].body].translation() + Vec3::Y * 0.6;
-        let look = Vec3::new(p.yaw.sin() * p.pitch.cos(), p.pitch.sin(), p.yaw.cos() * p.pitch.cos());
+        let target = self.physics.bodies[player.body].translation() + Vec3::Y * camera.height;
+        let (yaw, pitch) = (camera.yaw, camera.pitch);
+        let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
         // walls and hills stop the camera; loose things do not, or it would jump about
         let ray = Ray::new(target, -look);
+        let far = camera.distance.max(0.01);
         let reach = self
             .physics
-            .cast_ray(&ray, 4.2, true, QueryFilter::only_fixed())
-            .map_or(4.2, |(_, hit)| (hit - 0.25).max(0.5));
+            .cast_ray(&ray, far, true, QueryFilter::only_fixed())
+            .map_or(far, |(_, hit)| (hit - 0.25).max(far.min(0.5)));
         let mut eye = target - look * reach;
         if let Some(ground) = self.height_at(eye.x, eye.z) {
             eye.y = eye.y.max(ground + 0.3);
@@ -726,8 +933,9 @@ impl World {
         (eye, target)
     }
 
-    /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`,
-    /// `heard.knock` (times played), `loop.wind` (volume now) ...
+    /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
+    /// (degrees), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
+    /// (volume now) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         if let Some(sound) = name.strip_prefix("heard.") {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
@@ -739,14 +947,20 @@ impl World {
         match name {
             "frame" => return Some(self.frame as f32),
             "clips" => return Some(self.clips.len() as f32),
-            "grounded" => return self.player.as_ref().map(|p| p.grounded as u8 as f32),
             _ => {}
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
-        let thing = self.things.iter().find(|t| t.name == thing)?;
-        let body = &self.physics.bodies[thing.body];
-        // a fixed thing's body stays at the origin: it is where it is drawn
-        let p = if body.is_fixed() { thing.local.w_axis.truncate() } else { body.translation() };
+        let found = self.things.iter().position(|t| t.name == thing);
+        match axis {
+            "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
+            "facing" => return self.walker(thing).map(|w| (w.facing.to_degrees() + 180.0).rem_euclid(360.0) - 180.0),
+            "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
+            _ => {}
+        }
+        let found = found?;
+        let body = &self.physics.bodies[self.things[found].body];
+        // a fixed thing is where it is drawn: its body is at the origin until it is moved
+        let p = if body.is_fixed() { model_of(self, found).w_axis.truncate() } else { body.translation() };
         match axis {
             "x" => Some(p.x),
             "y" => Some(p.y),
@@ -771,7 +985,12 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::f32::consts::FRAC_PI_2;
+
+    use rapier3d::glamx::Quat;
+
     use super::*;
+    use crate::run_script;
 
     fn flat() -> World {
         let mut world = World::new();
@@ -815,6 +1034,153 @@ mod tests {
         assert!(floor.abs() < 0.005, "the feet are on the floor, not {floor} above it");
         let crate_top = world.floor_below(Vec3::new(0.0, 5.0, world.value("crate.z").unwrap())).unwrap();
         assert!((crate_top - 1.0).abs() < 0.02, "the crate is what is under a point above it: {crate_top}");
+    }
+
+    #[test]
+    fn walkers_go_where_they_are_told_and_are_checked_for_clips() {
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        for (name, x, z) in [("anna", -4.0, 6.0), ("bo", 4.0, 6.0), ("cy", 0.0, -4.0), ("di", 8.0, -4.0)] {
+            world.add_walker(name, Vec3::new(x, 0.0, z), 0.0);
+        }
+        // head on
+        world.steer("anna", Steer { go: Vec3::X, ..Default::default() });
+        world.steer("bo", Steer { go: -Vec3::X, ..Default::default() });
+        world.set_speeds("di", 3.0, 6.0, 4.5);
+        world.steer("di", Steer { go: Vec3::Z, ..Default::default() });
+        world.on_step(|w| {
+            if w.frame == 20 {
+                w.steer("cy", Steer { face: Some(FRAC_PI_2), jump: true, ..Default::default() });
+            }
+        });
+        // cy's one jump is over by frame 110, and one asked over and over would not be; at frame 150
+        // the two walking at each other have met and stopped short
+        let script = "wait 40\nexpect cy.grounded false\nwait 20\nexpect di.z > -1.2\nexpect di.z < -0.8\nwait 50\n\
+                      expect cy.grounded true\nexpect cy.facing 90\nexpect cy.x 0\nexpect cy.z -4\nwait 40\n\
+                      expect anna.x > -0.5\nexpect anna.x < -0.2\nexpect bo.x > 0.2\nexpect bo.x < 0.5\n\
+                      expect anna.facing 90\nexpect bo.facing -90\nexpect anna.grounded true\n\
+                      expect z 0\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.0, 1.0, 0.0), Vec3::ONE, [1.0; 3], false);
+        world.add_walker("anna", Vec3::new(5.0, 0.0, 0.0), 0.0);
+        // queries find nothing before the first step
+        world.step(&Input::default());
+        assert!(world.floor_below(Vec3::new(5.0, 4.0, 0.0)).unwrap().abs() < 0.01, "a person is not a floor");
+        let mesh = world.add_mesh(Mesh::cuboid(Vec3::splat(0.2), [1.0; 3]));
+        world.set_walker_model("anna", mesh);
+        let at = Mat4::from_translation(Vec3::new(5.0, 0.3, 0.0));
+        world.place_walker_model("anna", at);
+        let anna = world.things.iter().position(|t| t.name == "anna").unwrap();
+        assert!(world.things[anna].mesh == mesh && model_of(&world, anna).abs_diff_eq(at, 1e-5));
+        // moved to where the wall is, she is in it, and the model has gone with her
+        assert!(world.move_thing("anna", Pose::IDENTITY));
+        assert!(model_of(&world, anna).w_axis.truncate().distance(Vec3::new(0.0, 0.3, 0.0)) < 0.01);
+        for _ in 0..10 {
+            world.step(&Input::default());
+        }
+        let clips: Vec<_> = world.clips.keys().map(|&(a, b)| (world.name(a), world.name(b))).collect();
+        assert_eq!(clips, [("wall", "anna")]);
+        assert!(world.remove_thing("anna") && world.walker_motion("anna").is_none());
+        assert_eq!(world.value("anna.there"), Some(0.0));
+        world.step(&Input::default());
+    }
+
+    #[test]
+    fn things_move_and_go_while_the_game_runs() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.0, 1.0, 3.0), Vec3::new(2.0, 1.0, 0.2), [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        world.on_step(|w| {
+            if w.pressed("KeyE") {
+                w.remove_thing("wall");
+            }
+        });
+        // stopped by the wall, then through where it was
+        let script = "forward 200\nexpect z < 3\nexpect wall.there 1\nKeyE 1\nexpect wall.there 0\n\
+                      forward 100\nexpect z > 4\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+
+        // one placed with a size keeps it, and what is drawn and what is solid turn together
+        let mut world = flat();
+        let mesh = world.add_mesh(Mesh::cuboid(Vec3::new(1.0, 1.0, 0.2), [1.0; 3]));
+        let at = Vec3::new(10.0, 1.0, 0.0);
+        let placed = Mat4::from_scale_rotation_translation(Vec3::new(2.0, 1.0, 1.0), Quat::IDENTITY, at);
+        let shape = (SharedShape::cuboid(2.0, 1.0, 0.2), Pose::from_translation(at));
+        world.add_static("door", mesh, placed, Some(shape));
+        let turned = Pose::from_parts(Vec3::new(0.0, 1.0, 4.0), Quat::from_rotation_y(FRAC_PI_2));
+        let before = world.still;
+        assert!(world.move_thing("door", turned) && world.move_thing("door", turned));
+        assert_eq!(world.still, before + 1, "the far shadow is drawn again once");
+        world.step(&Input::default());
+        let door = world.things.len() - 1;
+        let end = model_of(&world, door).transform_point3(Vec3::X);
+        assert!(end.distance(Vec3::new(0.0, 1.0, 2.0)) < 1e-5, "{end}");
+        assert!((world.floor_below(Vec3::new(0.0, 5.0, 2.5)).unwrap() - 2.0).abs() < 0.01);
+        assert!(world.floor_below(Vec3::new(10.0, 5.0, 0.0)).unwrap().abs() < 0.01);
+        assert!(world.value("door.x").unwrap().abs() < 1e-5 && (world.value("door.z").unwrap() - 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn what_rested_on_a_moved_or_removed_thing_falls() {
+        let mut world = flat();
+        for (name, ball, x) in [("shelf", "a", 0.0), ("ledge", "b", 6.0)] {
+            world.add_box(name, Vec3::new(x, 2.0, 0.0), Vec3::new(1.0, 0.2, 1.0), [1.0; 3], false);
+            world.add_ball(ball, Vec3::new(x, 2.7, 0.0), 0.5, [1.0; 3]);
+        }
+        for _ in 0..600 {
+            world.step(&Input::default());
+        }
+        assert!(world.physics.bodies.iter().filter(|(_, b)| b.is_dynamic()).all(|(_, b)| b.is_sleeping()));
+        assert!(world.value("a.y").unwrap() > 2.5 && world.value("b.y").unwrap() > 2.5);
+        assert!(world.move_thing("shelf", Pose::from_translation(Vec3::new(-8.0, 2.0, 0.0))));
+        assert!(world.remove_thing("ledge"));
+        assert!(!world.remove_thing("ledge") && !world.move_thing("ledge", Pose::IDENTITY));
+        assert!(!world.remove_thing("ground") && !world.move_thing("ground", Pose::IDENTITY));
+        for _ in 0..90 {
+            world.step(&Input::default());
+        }
+        assert!(world.value("a.y").unwrap() < 1.0 && world.value("b.y").unwrap() < 1.0);
+        // a loose thing is put down somewhere else, at rest
+        assert!(world.move_thing("a", Pose::from_translation(Vec3::new(3.0, 0.52, 3.0))));
+        world.step(&Input::default());
+        assert!((world.value("a.x").unwrap() - 3.0).abs() < 0.01 && world.value("a.z") == Some(3.0));
+        assert!(world.clips.is_empty(), "{:?}", world.clips);
+    }
+
+    #[test]
+    fn the_camera_is_the_games_and_so_are_the_speeds() {
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        let (eye, target) = world.camera();
+        assert!((eye.distance(target) - 4.2).abs() < 1e-4);
+        (world.camera.distance, world.camera.height) = (2.0, 1.0);
+        (world.camera.yaw, world.camera.pitch) = (FRAC_PI_2, 0.0);
+        let (eye, target) = world.camera();
+        assert!((target.y - 0.92 - 1.0).abs() < 1e-4 && eye.distance(target - Vec3::X * 2.0) < 1e-4, "{eye} {target}");
+        let taken = (Vec3::new(1.0, 9.0, 2.0), Vec3::new(1.0, 0.0, 2.0));
+        world.camera.fixed = Some(taken);
+        assert_eq!(world.camera(), taken);
+        // straight down is a view like any other
+        assert!(crate::render::projection(taken.0, taken.1, 1.0).is_finite());
+
+        // yaw 90, so forward is +X: 3 m in a second walking, 6 running, and a jump of 2.5 m
+        world.set_speeds("player", 3.0, 6.0, 7.0);
+        let script = "wait 30\nforward 60\nexpect x > 2.8\nexpect x < 3.2\nback+run 60\nexpect x < -2.8\n\
+                      expect x > -3.2\njump 1\nwait 40\nexpect y > 3";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_tap_between_two_frames_is_still_seen() {
+        let mut world = World::new();
+        world.hold("KeyQ");
+        world.release("KeyQ");
+        world.step(&Input::default());
+        assert!(world.pressed("KeyQ") && world.held("KeyQ"));
+        world.step(&Input::default());
+        assert!(!world.pressed("KeyQ") && !world.held("KeyQ"));
     }
 
     #[test]

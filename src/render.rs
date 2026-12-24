@@ -101,8 +101,8 @@ pub struct Renderer {
     /// The same, with the far square's view where the shadow pass looks for it.
     far_uniforms: wgpu::Buffer,
     ao_pipeline: wgpu::RenderPipeline,
-    /// Where the wide shadow picture was drawn from, and how much the world held then.
-    far_drawn: Option<(Vec3, Mat4, usize)>,
+    /// Where the wide shadow picture was drawn from, and the world's `still` count then.
+    far_drawn: Option<(Vec3, Mat4, u64)>,
     sampler: wgpu::Sampler,
     shadow_binding: [wgpu::BindGroup; 2],
     /// Each square's depth picture to draw into, and both together to read.
@@ -118,8 +118,10 @@ pub struct Renderer {
 }
 
 pub(crate) fn projection(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
+    // a camera taken over may look straight down, where "up the screen" cannot be up
+    let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
     camera::rh::proj::directx::perspective(60f32.to_radians(), aspect, 0.1, 2000.0)
-        * camera::rh::view::look_at_mat4(eye, target, Vec3::Y)
+        * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
 /// Where a thing's mesh is drawn now.
@@ -683,7 +685,7 @@ impl Renderer {
                 if thing.look != Look::Water {
                     push(&mut casters[0], thing.mesh, false, one.clone());
                     // ponytail: what can move casts no shadow beyond the close square
-                    if world.physics.bodies[thing.body].is_fixed() {
+                    if world.physics.bodies[thing.body].is_fixed() && !thing.moved {
                         push(&mut casters[1], thing.mesh, false, one.clone());
                     }
                 }
@@ -757,8 +759,10 @@ impl Renderer {
         depth: &wgpu::TextureView,
     ) {
         self.upload(world);
-        let (eye, at) = world.camera();
-        let view_proj = projection(eye, at, width as f32 / height as f32);
+        let (eye, target) = world.camera();
+        let view_proj = projection(eye, target, width as f32 / height as f32);
+        // shadows are drawn round what is looked at, but a camera taken over may look far off
+        let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let (instances, visible, casters) = self.gather(world, eye, at, view_proj);
         for run in visible.iter().chain(casters.iter().flatten()) {
             if self.meshes[run.mesh].buffers.is_none() {
@@ -780,7 +784,7 @@ impl Renderer {
 
         let Some(bound) = &self.bound else { return };
         let day = &bound.daylight;
-        let held = world.things.len() + world.batches.len();
+        let held = world.still;
         let kept = self.far_drawn.filter(|&(from, _, then)| then == held && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(day.sun, at, SHADOW_REACH[1]), |(_, view, _)| view);
         if kept.is_none() {
@@ -1008,6 +1012,7 @@ mod tests {
     use rapier3d::glamx::Vec3;
 
     use super::*;
+    use crate::{Pose, Terrain};
 
     #[test]
     fn what_is_cut_away_does_not_colour_the_smaller_copies() {
@@ -1016,6 +1021,25 @@ mod tests {
         let [r, g, b, a] = halved(&picture).get_pixel(0, 0).0;
         assert!(r > 195 && g > 97 && b == 0, "the leaf keeps its colour: {r} {g} {b}");
         assert_eq!(a, 64);
+    }
+
+    /// The wide shadow picture is kept between frames, so a thing that moves has to have it drawn again.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_far_shadow_goes_when_its_thing_does() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 0.0));
+        // floating, far past the close shadow square, so that its shadow shows apart from it
+        world.add_box("roof", Vec3::new(0.0, 30.0, 150.0), Vec3::new(15.0, 1.0, 15.0), [1.0; 3], false);
+        world.camera.fixed = Some((Vec3::new(0.0, 100.0, 0.0), Vec3::new(0.0, 0.0, 150.0)));
+        let mut renderer = Renderer::offscreen();
+        let before = renderer.capture(&world, 640, 360);
+        world.move_thing("roof", Pose::from_translation(Vec3::new(0.0, 30.0, -200.0)));
+        let after = renderer.capture(&world, 640, 360);
+        let light = |f: &Frame, i: usize| f.rgba[4 * i..4 * i + 3].iter().map(|&v| v as i32).sum::<i32>();
+        let ground = |i: &usize| before.ids[*i] == 1 && after.ids[*i] == 1;
+        let lit = (0..before.ids.len()).filter(ground).filter(|&i| light(&after, i) > light(&before, i) + 40).count();
+        assert!(lit > 500, "the shadow stayed: {lit} pixels of ground got lighter");
     }
 
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.

@@ -1,14 +1,13 @@
 //! The playable window: WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
-//! the left stick pressed in to run.
+//! the left stick pressed in to run. Every key and button is handed to the world by name.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gilrs::{Axis, Button, Gilrs};
+use gilrs::{Axis, Button, EventType, Gilrs};
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
@@ -34,7 +33,7 @@ fn dead_zone(x: f32, y: f32) -> (f32, f32) {
 
 /// The keys and mouse with a gamepad added, for one frame of the world. Sticks run from -1 to 1,
 /// right and up positive.
-fn with_pad(keys: Input, stick: impl Fn(Axis) -> f32, pressed: impl Fn(Button) -> bool) -> Input {
+pub(crate) fn with_pad(keys: Input, stick: impl Fn(Axis) -> f32, pressed: impl Fn(Button) -> bool) -> Input {
     let (right, forward) = dead_zone(stick(Axis::LeftStickX), stick(Axis::LeftStickY));
     let (turn, tilt) = dead_zone(stick(Axis::RightStickX), stick(Axis::RightStickY));
     Input {
@@ -45,6 +44,19 @@ fn with_pad(keys: Input, stick: impl Fn(Axis) -> f32, pressed: impl Fn(Button) -
         turn: keys.turn + turn * TURN * DT,
         look: keys.look + tilt * TILT * DT,
     }
+}
+
+/// A key going down or up. True closes the window.
+fn key(world: &mut World, code: KeyCode, down: bool) -> bool {
+    if code == KeyCode::Escape && down && !world.keeps_escape {
+        return true;
+    }
+    button(world, &format!("{code:?}"), down);
+    false
+}
+
+fn button(world: &mut World, name: &str, down: bool) {
+    if down { world.hold(name) } else { world.release(name) }
 }
 
 struct Screen {
@@ -71,7 +83,6 @@ impl Screen {
 struct App {
     world: World,
     screen: Option<Screen>,
-    keys: HashSet<KeyCode>,
     mouse: (f32, f32),
     pads: Option<Gilrs>,
     audio: Option<Output>,
@@ -137,32 +148,33 @@ impl ApplicationHandler for App {
         let Some(screen) = &mut self.screen else { return };
         match event {
             WindowEvent::CloseRequested => events.exit(),
-            WindowEvent::Focused(false) => self.keys.clear(),
+            WindowEvent::Focused(false) => self.world.keys_down.clear(),
             WindowEvent::Resized(size) => screen.resize(size.width, size.height),
             WindowEvent::KeyboardInput { event, .. } => {
-                if let PhysicalKey::Code(code) = event.physical_key {
-                    if code == KeyCode::Escape {
-                        events.exit();
-                    } else if event.state == ElementState::Pressed {
-                        self.keys.insert(code);
-                    } else {
-                        self.keys.remove(&code);
-                    }
+                if let PhysicalKey::Code(code) = event.physical_key
+                    && key(&mut self.world, code, event.state == ElementState::Pressed)
+                {
+                    events.exit();
+                }
+            }
+            WindowEvent::MouseInput { state, button: which, .. } => {
+                if let MouseButton::Left | MouseButton::Right | MouseButton::Middle = which {
+                    button(&mut self.world, &format!("Mouse{which:?}"), state == ElementState::Pressed);
                 }
             }
             WindowEvent::RedrawRequested => {
-                let held = |k| self.keys.contains(&k) as i32 as f32;
-                let mut keys = Input {
-                    forward: held(KeyCode::KeyW) - held(KeyCode::KeyS),
-                    right: held(KeyCode::KeyD) - held(KeyCode::KeyA),
-                    run: self.keys.contains(&KeyCode::ShiftLeft),
-                    jump: self.keys.contains(&KeyCode::Space),
-                    turn: self.mouse.0 * 0.0025,
-                    look: -self.mouse.1 * 0.0025,
-                };
+                // the keys reach the world as they happen; the step adds what they ask of the player
+                let mut mouse = Input { turn: self.mouse.0 * 0.0025, look: -self.mouse.1 * 0.0025, ..Default::default() };
                 // a pad's state is only brought up to date by taking its events
                 if let Some(pads) = &mut self.pads {
-                    while pads.next_event().is_some() {}
+                    while let Some(event) = pads.next_event() {
+                        match event.event {
+                            EventType::ButtonPressed(b, _) => button(&mut self.world, &format!("Pad{b:?}"), true),
+                            EventType::ButtonReleased(b, _) => button(&mut self.world, &format!("Pad{b:?}"), false),
+                            EventType::Disconnected => self.world.keys_down.retain(|k| !k.starts_with("Pad")),
+                            _ => {}
+                        }
+                    }
                 }
                 let pad = self.pads.as_ref().and_then(|p| p.gamepads().next()).map(|(_, pad)| pad);
                 // the world always moves in whole frames of 1/60 s, whatever the screen does
@@ -170,11 +182,11 @@ impl ApplicationHandler for App {
                 self.last = Instant::now();
                 while self.owed >= DT {
                     let input = match &pad {
-                        Some(pad) => with_pad(keys, |a| pad.value(a), |b| pad.is_pressed(b)),
-                        None => keys,
+                        Some(pad) => with_pad(mouse, |a| pad.value(a), |b| pad.is_pressed(b)),
+                        None => mouse,
                     };
                     self.world.step(&input);
-                    (keys.turn, keys.look) = (0.0, 0.0);
+                    (mouse.turn, mouse.look) = (0.0, 0.0);
                     self.mouse = (0.0, 0.0);
                     self.owed -= DT;
                 }
@@ -225,7 +237,6 @@ pub(crate) fn open(world: World) {
     let mut app = App {
         world,
         screen: None,
-        keys: HashSet::new(),
         mouse: (0.0, 0.0),
         pads: None,
         audio: None,
@@ -242,6 +253,39 @@ pub(crate) fn open(world: World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::script::is_key;
+
+    #[test]
+    fn keys_reach_the_world_by_name() {
+        let mut world = World::new();
+        assert!(!key(&mut world, KeyCode::KeyE, true));
+        world.step(&Input::default());
+        assert!(world.pressed("KeyE"));
+        key(&mut world, KeyCode::KeyE, false);
+        world.step(&Input::default());
+        assert!(!world.held("KeyE"));
+        // Escape closes the window until a game wants it
+        assert!(key(&mut world, KeyCode::Escape, true));
+        world.keeps_escape = true;
+        assert!(!key(&mut world, KeyCode::Escape, true));
+        world.step(&Input::default());
+        assert!(world.pressed("Escape"));
+
+        // what the window calls a key or a button is what a script can press
+        for code in [KeyCode::KeyA, KeyCode::Digit0, KeyCode::F1, KeyCode::ArrowUp, KeyCode::ShiftRight, KeyCode::Numpad7] {
+            assert!(is_key(&format!("{code:?}")), "{code:?}");
+        }
+        use Button::*;
+        for b in [South, East, North, West, C, Z, LeftTrigger, LeftTrigger2, RightTrigger, RightTrigger2, Select, Start]
+            .into_iter()
+            .chain([Mode, LeftThumb, RightThumb, DPadUp, DPadDown, DPadLeft, DPadRight])
+        {
+            assert!(is_key(&format!("Pad{b:?}")), "{b:?}");
+        }
+        for b in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            assert!(is_key(&format!("Mouse{b:?}")), "{b:?}");
+        }
+    }
 
     #[test]
     fn a_pad_adds_to_the_keys() {

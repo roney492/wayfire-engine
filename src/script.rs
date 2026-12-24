@@ -3,13 +3,15 @@
 use rapier3d::glamx::{Vec3, Vec4};
 
 use crate::render::{Frame, Renderer, model_of, projection};
+use crate::window::with_pad;
 use crate::{Input, World};
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 
 enum Step {
-    Play(Input, u32),
+    /// The keys and buttons held by name, for that many frames.
+    Play(Input, Vec<String>, u32),
     Print,
     Look,
     Stats,
@@ -28,6 +30,27 @@ fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
         v => v.parse().ok()?,
     };
     Some(Step::Expect { line, name: name.into(), op: op.into(), value })
+}
+
+/// Whether a window could give this name to a key or a button, so that a mistyped one is refused.
+pub(crate) fn is_key(name: &str) -> bool {
+    const NAMED: &str = "Escape Space Enter Tab Backspace Delete Insert Home End PageUp PageDown \
+        ArrowUp ArrowDown ArrowLeft ArrowRight ShiftLeft ShiftRight ControlLeft ControlRight AltLeft \
+        AltRight SuperLeft SuperRight CapsLock NumLock ScrollLock PrintScreen Pause ContextMenu \
+        Backquote Minus Equal BracketLeft BracketRight Backslash IntlBackslash Semicolon Quote Comma \
+        Period Slash NumpadAdd NumpadSubtract NumpadMultiply NumpadDivide NumpadDecimal NumpadEnter \
+        MouseLeft MouseRight MouseMiddle \
+        PadSouth PadEast PadNorth PadWest PadC PadZ PadLeftTrigger PadLeftTrigger2 PadRightTrigger \
+        PadRightTrigger2 PadSelect PadStart PadMode PadLeftThumb PadRightThumb PadDPadUp PadDPadDown \
+        PadDPadLeft PadDPadRight";
+    let one = |prefix, fits: fn(&u8) -> bool| {
+        name.strip_prefix(prefix).is_some_and(|rest| matches!(rest.as_bytes(), [c] if fits(c)))
+    };
+    one("Key", u8::is_ascii_uppercase)
+        || one("Digit", u8::is_ascii_digit)
+        || one("Numpad", u8::is_ascii_digit)
+        || (1..=24).any(|n| name == format!("F{n}"))
+        || NAMED.split_whitespace().any(|known| known == name)
 }
 
 /// "1280x720"; pictures are drawn at twice the size, so no side may be over 4096.
@@ -54,12 +77,12 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
                 let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
-                Step::Play(Input { turn, ..Default::default() }, 1)
+                Step::Play(Input { turn, ..Default::default() }, Vec::new(), 1)
             }
             ["expect", name, value] => expect(line_number, name, "==", value).ok_or_else(bad)?,
             ["expect", name, op, value] => expect(line_number, name, op, value).ok_or_else(bad)?,
             [keys, frames] => {
-                let mut input = Input::default();
+                let (mut input, mut held) = (Input::default(), Vec::new());
                 for key in keys.split('+') {
                     match key {
                         "wait" => {}
@@ -69,10 +92,11 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
                         "left" => input.right = -1.0,
                         "run" => input.run = true,
                         "jump" => input.jump = true,
+                        name if is_key(name) => held.push(name.to_string()),
                         _ => return Err(bad()),
                     }
                 }
-                Step::Play(input, frames.parse().map_err(|_| bad())?)
+                Step::Play(input, held, frames.parse().map_err(|_| bad())?)
             }
             _ => return Err(bad()),
         };
@@ -83,6 +107,33 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
 
 #[cfg(test)]
 mod tests {
+    use rapier3d::glamx::Vec3;
+
+    use crate::{Terrain, World};
+
+    #[test]
+    fn a_script_presses_keys_and_buttons() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+        world.add_player(Vec3::ZERO, 0.0);
+        for sound in ["tap", "down"] {
+            world.add_sound(sound, ["a.wav"]);
+        }
+        world.on_step(|w| {
+            if w.pressed("KeyE") {
+                w.play("tap", Vec3::ZERO, 1.0);
+            }
+            if w.held("PadStart") {
+                w.play("down", Vec3::ZERO, 1.0);
+            }
+        });
+        // pressed once however long it is held, over two lines as well, and again after a let go
+        let script = "wait 30\nKeyE 10\nKeyE+F5 10\nexpect heard.tap 1\nwait 1\nKeyE 1\nexpect heard.tap 2\n\
+                      expect heard.down 0\nPadStart 5\nwait 5\nexpect heard.down 5\n\
+                      KeyW 60\nexpect z > 1.7\nPadSouth 1\nwait 10\nexpect grounded false";
+        assert_eq!(super::run_script(world, script), 0);
+    }
+
     #[test]
     fn scripts_are_read_or_refused_whole() {
         let steps = super::parse("expect grounded true\nexpect z > 1 # note\nforward+run 3\nturn 90").unwrap();
@@ -92,6 +143,10 @@ mod tests {
         assert!(super::parse("expect z ~ 1").is_err());
         assert!(super::parse("listen\nexpect heard.knock > 0\nexpect loop.wind >= 0.1").is_ok());
         assert!(super::parse("shot a.png 1280x720").is_ok());
+        assert!(super::parse("forward+KeyE+Digit1+F12+Space+MouseLeft+PadDPadUp 3").is_ok());
+        for wrong in ["KeyEE 1", "Keye 1", "F25 1", "PadA 1", "Shift 1"] {
+            assert!(super::parse(wrong).is_err(), "{wrong}");
+        }
         assert!(super::parse("shot a.png 1280").is_err() && super::parse("shot a.png 0x720").is_err());
     }
 }
@@ -112,9 +167,13 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
     let mut cost = None;
     for step in &steps {
         match step {
-            Step::Play(input, frames) => {
+            Step::Play(input, keys, frames) => {
+                // held from line to line if both name it, so it is not pressed again
+                world.hold_only(keys);
+                // a pad's buttons ask of the player what a real pad's do
+                let input = with_pad(*input, |_| 0.0, |b| world.keys_down.contains(&format!("Pad{b:?}")));
                 for _ in 0..*frames {
-                    world.step(input);
+                    world.step(&input);
                     for (&(a, b), depth) in &world.clips {
                         if reported.insert((a, b)) {
                             warned += 1;

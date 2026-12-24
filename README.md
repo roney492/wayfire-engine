@@ -8,6 +8,7 @@
   <img alt="Physics: Rapier" src="https://img.shields.io/badge/physics-Rapier-6b4fa0">
   <img alt="Tested on Windows" src="https://img.shields.io/badge/tested%20on-Windows-0078d4">
   <img alt="Status: early" src="https://img.shields.io/badge/status-early-orange">
+  <a href="LICENSE"><img alt="License: Apache 2.0" src="https://img.shields.io/badge/license-Apache%202.0-blue"></a>
 </p>
 
 <p align="center">
@@ -177,3 +178,7 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [ ] Shadows beyond 45 m and ambient occlusion
 - [ ] Feet that follow slopes, and jumping
 - [ ] Sound and gamepad
+
+## License
+
+[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures and models in the example are CC0.

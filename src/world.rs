@@ -11,6 +11,8 @@ use rapier3d::prelude::*;
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
 const TILE: usize = 64;
+/// The character controller keeps the capsule this far off the floor: 1% of its height.
+const HOVER: f32 = 0.018;
 /// Overlap a player would see, in metres.
 const CLIP_DEPTH: f32 = 0.03;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
@@ -507,7 +509,7 @@ impl World {
     pub fn player_motion(&self) -> Option<Motion> {
         let p = self.player.as_ref()?;
         let at = self.physics.bodies[self.things[p.thing].body].translation();
-        Some(Motion { facing: p.facing, speed: p.speed, grounded: p.grounded, feet: at - Vec3::Y * 0.9 })
+        Some(Motion { facing: p.facing, speed: p.speed, grounded: p.grounded, feet: at - Vec3::Y * (0.9 + HOVER) })
     }
 
     /// Run `animate` after every frame.
@@ -658,8 +660,10 @@ impl World {
             _ => {}
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
-        let body = self.things.iter().find(|t| t.name == thing)?.body;
-        let p = self.physics.bodies[body].translation();
+        let thing = self.things.iter().find(|t| t.name == thing)?;
+        let body = &self.physics.bodies[thing.body];
+        // a fixed thing's body stays at the origin: it is where it is drawn
+        let p = if body.is_fixed() { thing.local.w_axis.truncate() } else { body.translation() };
         match axis {
             "x" => Some(p.x),
             "y" => Some(p.y),
@@ -721,7 +725,11 @@ mod tests {
         }
         assert!(world.clips.is_empty(), "{:?}", world.clips);
         assert!(world.value("crate.z").unwrap() > 3.5, "the player pushes the crate along");
+        world.add_box("post", Vec3::new(5.0, 1.0, 4.0), Vec3::ONE, [1.0; 3], false);
+        assert_eq!(world.value("post.z"), Some(4.0), "a fixed thing is where it was put");
         assert!(world.value("grounded") == Some(1.0));
+        let floor = world.player_motion().expect("a player").feet.y;
+        assert!(floor.abs() < 0.005, "the feet are on the floor, not {floor} above it");
     }
 
     #[test]

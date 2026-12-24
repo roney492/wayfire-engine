@@ -31,7 +31,8 @@ fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
 
 fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
-    for (number, line) in text.lines().enumerate() {
+    // PowerShell and Notepad may start a file with a byte-order mark
+    for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line_number = number + 1;
         let words: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
         let bad = || format!("line {line_number}: cannot read \"{}\"", line.trim());
@@ -76,6 +77,7 @@ mod tests {
     fn scripts_are_read_or_refused_whole() {
         let steps = super::parse("expect grounded true\nexpect z > 1 # note\nforward+run 3\nturn 90").unwrap();
         assert_eq!(steps.len(), 4);
+        assert_eq!(super::parse("\u{feff}wait 1").unwrap().len(), 1);
         assert!(super::parse("wait 1\nfly 3").is_err());
         assert!(super::parse("expect z ~ 1").is_err());
     }

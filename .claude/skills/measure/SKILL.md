@@ -1,0 +1,48 @@
+---
+name: measure
+description: Measure Wayfire Engine's memory and frame cost and compare them with SCOREBOARD.md. Use after a change that could cost memory or speed, and before writing any performance number.
+---
+
+# Measure
+
+Measure release builds, and report only what you measured, with the machine and the scene.
+
+Build first (`cargo build --release --example valley`). From the repo root, on Windows:
+
+```sh
+powershell -File bench/measure.ps1 -Exe target/release/examples/valley.exe -Dir . -Arguments "--run examples/valley/walk.txt"
+```
+
+It prints `peak RAM ... MB, peak commit ... MB, ran ... s` and the run's `done` line. It stops the program
+after 90 s, and writes `bench/out.txt` and `bench/err.txt`, so run one measurement at a time.
+
+## Memory
+
+`SCOREBOARD.md` counts **commit**, not RAM. Compare like with like:
+
+- **Physics only:** a script with no `look`, `shot` or `stats`. Those load the graphics card, and memory is then
+  several times higher. A run of under a second can read far too low, because the script only samples every
+  40 ms: use thousands of frames (`wait 60001`) and run it three times.
+- **Game in a window:** this opens a window on screen. `WAYFIRE_FRAMES` closes it after that many frames.
+
+```powershell
+$env:WAYFIRE_FRAMES = 600
+powershell -File bench/measure.ps1 -Exe target/release/examples/valley.exe -Dir .
+Remove-Item Env:WAYFIRE_FRAMES
+```
+
+## Frame cost
+
+- **Drawing:** put `stats` in a script where the view matters. It draws 30 frames with no window and prints
+  `ms`, `triangles` and `shadow_triangles`. `expect triangles < 3000000` keeps a scene within budget.
+- **Physics:** time a script of `wait 1` and one of `wait 60001`; the difference in `ran`, divided by 60,000,
+  is the time per frame. Run each three times. Resting things sleep, so standing still is the cheapest case:
+  to cost movement, script movement.
+- **Window:** the `fps` in `window frames=... fps=...` is capped by vsync. It shows whether the game keeps up
+  with the screen, not what a frame costs.
+
+## Comparing
+
+Set each figure beside its row in `SCOREBOARD.md`. The Godot figures come from `bench/godot`, a fixed small
+scene: if the valley has since grown beyond that scene, say so instead of calling it a like-for-like result.
+Report rows that got worse as plainly as rows that got better.

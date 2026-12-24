@@ -30,7 +30,7 @@ fn shrunk(picture: image::DynamicImage) -> RgbaImage {
     if picture.width() <= TEXTURE_LIMIT && picture.height() <= TEXTURE_LIMIT {
         return picture;
     }
-    image::imageops::resize(&picture, TEXTURE_LIMIT, TEXTURE_LIMIT, image::imageops::FilterType::Triangle)
+    image::imageops::thumbnail(&picture, TEXTURE_LIMIT, TEXTURE_LIMIT)
 }
 
 /// How to read one of a model's pictures later; none when its file is not there.
@@ -64,14 +64,18 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
     }
 }
 
-fn color_later(path: &Path, buffers: &[Vec<u8>], material: &gltf::Material) -> Option<Picture> {
-    let texture = material.pbr_metallic_roughness().base_color_texture()?.texture();
-    later(path, buffers, texture, material.alpha_mode() == gltf::material::AlphaMode::Mask)
-}
-
-/// A material's colour picture, read now.
-pub(crate) fn base_color(path: &Path, buffers: &[Vec<u8>], material: &gltf::Material) -> Option<RgbaImage> {
-    color_later(path, buffers, material)?()
+/// A model's material in the world, or none when it has no picture.
+pub(crate) fn material_of(
+    world: &mut World,
+    path: &Path,
+    buffers: &[Vec<u8>],
+    material: &gltf::Material,
+) -> Option<usize> {
+    let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
+    let color = material.pbr_metallic_roughness().base_color_texture()?.texture();
+    let id = world.add_material_later(later(path, buffers, color, cut_out)?);
+    world.materials[id].normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
+    Some(id)
 }
 
 /// Every part of a model as a mesh of its own, placed as the file places it.
@@ -102,12 +106,9 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
                 })
                 .collect();
             let material = primitive.material();
-            let picture = *materials.entry(material.index()).or_insert_with(|| {
-                let id = world.add_material_later(color_later(path, &buffers, &material)?);
-                world.materials[id].normal =
-                    material.normal_texture().and_then(|n| later(path, &buffers, n.texture(), false));
-                Some(id)
-            });
+            let picture = *materials
+                .entry(material.index())
+                .or_insert_with(|| material_of(world, path, &buffers, &material));
             meshes.push(world.add_mesh(Mesh::new(vertices, indices.into_u32().collect(), picture)));
         }
     }

@@ -1,0 +1,31 @@
+# Wayfire Engine
+
+A small 3D game engine in Rust (wgpu, Rapier) made to be worked on by a coding agent: a game runs from a
+text script with no window and answers in text.
+
+## Layout
+
+- `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
+- `src/script.rs` script words and their output
+- `src/render.rs`, `src/shader.wgsl` drawing; `src/window.rs` the playable window
+- `src/assets.rs` glTF models and lighter copies
+- `src/skin.rs` rigged characters, bent on the processor
+- `examples/valley` the game, `examples/valley/walk.txt` its script
+- `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
+
+## Commands
+
+```sh
+cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
+cargo test --release --all-targets
+cargo run --release --example valley                                    # play (opens a window)
+```
+
+## Rules
+
+- Every visual or physics change gets a script check: `expect` for behaviour, `look` or `shot` for looks.
+- No clips: scripts say `expect clips 0`, and runs end with `warnings=0`.
+- Release builds only.
+- Report measured numbers only, including the ones where this engine loses.
+
+Skills: `playtest`, `build-a-game`, `measure` (in `.claude/skills/`).

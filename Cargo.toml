@@ -8,7 +8,7 @@ repository = "https://github.com/roney492/wayfire-engine"
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
 fastnoise-lite = "1"
-gltf = { version = "1.4.1", default-features = false, features = ["utils"] }
+gltf = { version = "1.4.1", default-features = false, features = ["names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["hdr", "jpeg", "png"] }
 meshopt = "0.7.0"
 pollster = "1"

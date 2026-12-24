@@ -297,8 +297,11 @@ impl Renderer {
             ..Default::default()
         }))
         .expect("no graphics adapter");
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            .expect("no graphics device");
+        // The default takes graphics memory in very large blocks, so one more small picture can
+        // cost hundreds of megabytes.
+        let wanted = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wanted)).expect("no graphics device");
         let format = match surface {
             Some(s) => s.get_default_config(&adapter, 1, 1).expect("the window cannot be drawn to").format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,

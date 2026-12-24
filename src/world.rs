@@ -5,9 +5,10 @@ use std::path::PathBuf;
 
 use image::RgbaImage;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
-use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::glamx::{Mat4, Vec2, Vec3};
 use rapier3d::prelude::*;
 
+use crate::hud::Hud;
 use crate::render::model_of;
 use crate::sound::Sounds;
 
@@ -23,6 +24,9 @@ const CLIP_FRAMES: u32 = 3;
 /// A loose thing whose contact pushes this much harder than a frame ago, over its mass, was struck.
 /// Things put down a few centimetres up, as a stack is, settle at about 1.1.
 const HIT_SPEED: f32 = 1.3;
+/// Radians a second with the right stick pushed all the way, sideways and up or down.
+const TURN: f32 = 2.8;
+const TILT: f32 = 1.8;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -325,6 +329,37 @@ pub struct Input {
     pub look: f32,
 }
 
+/// The engine's own controls of the player: for each, the keys and buttons that ask it, by the
+/// names `held` reads. Change a list to remap it, or empty it. The mouse and a pad's sticks look
+/// and walk besides.
+#[derive(Clone)]
+pub struct Controls {
+    /// False stops every control of the player and the camera, sticks and mouse too, for a menu.
+    /// The game can still read all of them.
+    pub on: bool,
+    pub forward: Vec<String>,
+    pub back: Vec<String>,
+    pub left: Vec<String>,
+    pub right: Vec<String>,
+    pub run: Vec<String>,
+    pub jump: Vec<String>,
+}
+
+impl Default for Controls {
+    fn default() -> Controls {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
+        Controls {
+            on: true,
+            forward: names(&["KeyW"]),
+            back: names(&["KeyS"]),
+            left: names(&["KeyA"]),
+            right: names(&["KeyD"]),
+            run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
+            jump: names(&["Space", "PadSouth"]),
+        }
+    }
+}
+
 type Animator = Box<dyn FnMut(&mut World)>;
 
 /// How to get a picture's pixels: asked when it is first drawn, and the pixels are not kept, so a
@@ -358,6 +393,19 @@ pub struct World {
     pub camera: Camera,
     /// The game reads `Escape` itself, so it no longer closes the window.
     pub keeps_escape: bool,
+    /// The keys and buttons that move the player.
+    pub controls: Controls,
+    /// True shows the mouse pointer and lets it leave the window, for a menu; it then does not turn
+    /// the camera. False, as at the start, hides it and keeps it in the window.
+    pub free_mouse: bool,
+    pub(crate) quitting: bool,
+    /// The left and right stick, past their dead zone.
+    pub(crate) sticks: [Vec2; 2],
+    pub(crate) mouse: Option<Vec2>,
+    /// The wheel's notches for this step, and those turned since.
+    wheel: f32,
+    pub(crate) wheel_new: f32,
+    pub(crate) hud: Hud,
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     keys_new: BTreeSet<String>,
@@ -723,13 +771,46 @@ impl World {
         keys.iter().for_each(|k| self.hold(k));
     }
 
-    /// The engine's own keys, added to what `input` already asks. A pad's buttons are `with_pad`'s.
-    fn with_keys(&self, mut input: Input) -> Input {
-        let axis = |plus, minus| self.held(plus) as i8 as f32 - self.held(minus) as i8 as f32;
-        input.forward = (input.forward + axis("KeyW", "KeyS")).clamp(-1.0, 1.0);
-        input.right = (input.right + axis("KeyD", "KeyA")).clamp(-1.0, 1.0);
-        input.run |= self.held("ShiftLeft");
-        input.jump |= self.held("Space");
+    /// Leave the game: the window closes, and a script steps no further.
+    pub fn quit(&mut self) {
+        self.quitting = true;
+    }
+
+    /// The left stick of a pad, right and up positive: no longer than 1, and zero at rest.
+    pub fn left_stick(&self) -> Vec2 {
+        self.sticks[0]
+    }
+
+    pub fn right_stick(&self) -> Vec2 {
+        self.sticks[1]
+    }
+
+    /// Where the mouse pointer is, in the units of `screen`; none until it has been over the window.
+    /// Its buttons are read with `held` and `pressed`.
+    pub fn mouse(&self) -> Option<Vec2> {
+        self.mouse
+    }
+
+    /// The notches the wheel was turned for this step, away from you positive.
+    pub fn wheel(&self) -> f32 {
+        self.wheel
+    }
+
+    /// What is asked of the player and the camera this step: `input`, with the controls added.
+    pub(crate) fn controlled(&self, mut input: Input) -> Input {
+        let controls = &self.controls;
+        if !controls.on {
+            return Input::default();
+        }
+        let any = |keys: &[String]| keys.iter().any(|k| self.held(k));
+        let axis = |plus, minus| any(plus) as i8 as f32 - any(minus) as i8 as f32;
+        let [walk, look] = self.sticks;
+        input.forward = (input.forward + axis(&controls.forward, &controls.back) + walk.y).clamp(-1.0, 1.0);
+        input.right = (input.right + axis(&controls.right, &controls.left) + walk.x).clamp(-1.0, 1.0);
+        input.run |= any(&controls.run);
+        input.jump |= any(&controls.jump);
+        input.turn += look.x * TURN * DT;
+        input.look += look.y * TILT * DT;
         input
     }
 
@@ -742,7 +823,9 @@ impl World {
     pub fn step(&mut self, input: &Input) {
         self.frame += 1;
         self.keys_pressed = std::mem::take(&mut self.keys_new);
-        let input = self.with_keys(*input);
+        self.wheel = std::mem::take(&mut self.wheel_new);
+        self.hud.draws.clear();
+        let input = self.controlled(*input);
         self.walk(&input);
         self.physics.step();
         self.check_clips();
@@ -947,6 +1030,8 @@ impl World {
         match name {
             "frame" => return Some(self.frame as f32),
             "clips" => return Some(self.clips.len() as f32),
+            "quit" => return Some(self.quitting as u8 as f32),
+            "free_mouse" => return Some(self.free_mouse as u8 as f32),
             _ => {}
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
@@ -1169,6 +1254,34 @@ mod tests {
         world.set_speeds("player", 3.0, 6.0, 7.0);
         let script = "wait 30\nforward 60\nexpect x > 2.8\nexpect x < 3.2\nback+run 60\nexpect x < -2.8\n\
                       expect x > -3.2\njump 1\nwait 40\nexpect y > 3";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn the_controls_can_be_remapped_and_turned_off() {
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.controls.jump = vec!["KeyJ".into(), "PadWest".into()];
+        world.controls.run = vec!["PadSouth".into()];
+        world.controls.back.clear();
+        world.on_step(|w| {
+            if w.pressed("KeyM") {
+                w.controls.on = !w.controls.on;
+            }
+        });
+        // the old names do nothing, the new ones do
+        let script = "wait 30\nSpace 5\nexpect grounded true\nKeyS 60\nexpect z 0\nKeyW+ShiftLeft 60\n\
+                      expect z < 2\nKeyW+PadSouth 60\nexpect z > 5\nexpect grounded true\nPadWest 5\n\
+                      expect grounded false\nwait 60\nexpect grounded true\nKeyJ 5\nexpect grounded false\nwait 60";
+        assert_eq!(run_script(world, script), 0);
+
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.on_step(|w| w.controls.on = w.frame < 30 || w.frame > 250);
+        // off: keys, the script's own words, sticks and a turn all do nothing, though they can be read
+        let script = "wait 60\nKeyW 30\nforward+run+jump 30\nstick left 0 1\nstick right 1 0\nturn 90\n\
+                      wait 60\nexpect z 0\nexpect x 0\nexpect grounded true\nstick left 0 0\n\
+                      stick right 0 0\nwait 100\nforward 60\nexpect z > 1.7\nexpect x 0";
         assert_eq!(run_script(world, script), 0);
     }
 

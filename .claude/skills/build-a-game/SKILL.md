@@ -56,7 +56,8 @@ world.on_step(|world| {
 ```
 
 - `held(key)`, `pressed(key)`: names in the `playtest` skill. The engine's controls (WASD, Shift, Space, `PadSouth`,
-  `PadRightTrigger2`, `PadLeftThumb`) always act too. `keeps_escape = true` gives the game `Escape`.
+  `PadRightTrigger2`, `PadLeftThumb`) act too, until remapped or turned off (below). `keeps_escape = true` gives
+  the game `Escape`.
 - `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
   pace; walkers go straight and slide round what they meet, with no path finding. `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
@@ -66,6 +67,24 @@ world.on_step(|world| {
 - `set_speeds(name, walk, run, jump)`: metres a second.
 - `camera.yaw`, `.pitch` (kept within -1.2 to 0.6), `.distance`, `.height`; `camera.fixed = Some((eye,
   target))` takes it over. `forward` still means `camera.yaw`, so set that to match.
+
+## Text, menus and controls
+
+Draw in `on_step`, every step: what is not drawn again is gone.
+
+- `draw_rect(at, size, [r, g, b, a])`, `draw_text(text, at, size, [r, g, b, a])`: over the picture, later on
+  top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
+  16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
+  A line is not wrapped. No widgets: a button is a rectangle, a text and a test of `mouse()`.
+- The font is Fira Sans Medium, with arrows but no `▶`; what it lacks shows as a box.
+- `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
+  `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
+  empty to turn one off. The mouse and the sticks are only turned off by `on`.
+- `left_stick()`, `right_stick()` (right and up positive), `mouse()` (screen units, `None` until over the
+  window), `wheel()` (notches this step, away positive), clicks as `pressed("MouseLeft")`.
+- `free_mouse = true` shows the pointer, lets it leave and stops it turning the camera; `false` grabs it again.
+- `quit()` closes the window. The window's own close button does not tell the game.
+- The world does not stop for a menu. Saving is the game's: write a file.
 
 ## Meshes and models
 

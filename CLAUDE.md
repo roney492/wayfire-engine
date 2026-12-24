@@ -8,6 +8,7 @@ text script with no window and answers in text.
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/script.rs` script words and their output
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
+- `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the processor

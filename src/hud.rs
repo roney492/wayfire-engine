@@ -1,0 +1,390 @@
+//! What a game writes over the picture: text and flat rectangles, said again each step, and the
+//! pass that draws them. Places and sizes are on a screen 720 units high, so a layout holds at any
+//! window size, and letters are cut at the number of pixels they are shown at.
+
+use std::collections::HashMap;
+
+use ab_glyph::{Font, FontRef, Glyph, ScaleFont, point};
+use rapier3d::glamx::Vec2;
+
+use crate::World;
+
+/// Fira Sans Medium, under the SIL Open Font License in `font/OFL.txt`.
+const FONT: &[u8] = include_bytes!("font/FiraSans-Medium.ttf");
+/// The widest picture of a line that every graphics card takes.
+const WIDEST: u32 = 8192;
+
+pub(crate) struct Hud {
+    /// The screen's size in units.
+    pub(crate) screen: Vec2,
+    /// What has been drawn since the last step, the first underneath.
+    pub(crate) draws: Vec<Draw>,
+}
+
+impl Default for Hud {
+    fn default() -> Hud {
+        Hud { screen: screen_of(16, 9), draws: Vec::new() }
+    }
+}
+
+pub(crate) struct Draw {
+    at: Vec2,
+    size: Vec2,
+    color: [f32; 4],
+    /// The words and their size; none is a flat rectangle.
+    text: Option<(String, f32)>,
+}
+
+/// The screen of a window of this shape.
+pub(crate) fn screen_of(width: u32, height: u32) -> Vec2 {
+    Vec2::new(720.0 * width as f32 / height as f32, 720.0)
+}
+
+/// How the screen sits in a picture of this many pixels: pixels to a unit, and where its left top
+/// corner goes. A picture of another shape has it whole, in the middle.
+fn fit(screen: Vec2, (width, height): (u32, u32)) -> (f32, Vec2) {
+    let pixels = Vec2::new(width as f32, height as f32);
+    let scale = (pixels / screen).min_element();
+    (scale, ((pixels - screen * scale) * 0.5).round())
+}
+
+/// The place on the screen under a pixel of the window.
+pub(crate) fn on_screen(screen: Vec2, size: (u32, u32), pixel: Vec2) -> Vec2 {
+    let (scale, corner) = fit(screen, size);
+    (pixel - corner) / scale
+}
+
+fn font() -> FontRef<'static> {
+    FontRef::try_from_slice(FONT).expect("the built-in font")
+}
+
+/// The letters of a line along its baseline, and the box the line takes. `size` is the em, as on
+/// the web; ab_glyph sizes a font by its full height.
+fn line(font: &FontRef, text: &str, size: f32) -> (Vec<Glyph>, Vec2) {
+    let scaled = font.as_scaled(size * font.height_unscaled() / font.units_per_em().unwrap_or(1000.0));
+    let (mut x, mut last) = (0.0, None);
+    let glyphs = text
+        .chars()
+        .map(|c| {
+            let id = scaled.glyph_id(c);
+            x += last.map_or(0.0, |before| scaled.kern(before, id));
+            let glyph = id.with_scale_and_position(scaled.scale(), point(x, scaled.ascent()));
+            x += scaled.h_advance(id);
+            last = Some(id);
+            glyph
+        })
+        .collect();
+    (glyphs, Vec2::new(x, scaled.height()))
+}
+
+/// How much of each pixel the letters of a line cover, `px` pixels to the em, with `pad` pixels to
+/// spare all round for letters that lean out of their box. Gives the pixels, width, height and pad.
+fn cut(text: &str, px: f32) -> (Vec<u8>, u32, u32, u32) {
+    let font = font();
+    let (glyphs, size) = line(&font, text, px);
+    let pad = (px / 8.0).ceil() as u32 + 1;
+    let width = (size.x.ceil() as u32 + 2 * pad).min(WIDEST);
+    let height = size.y.ceil() as u32 + 2 * pad;
+    let mut cover = vec![0u8; (width * height) as usize];
+    for mut glyph in glyphs {
+        glyph.position.x += pad as f32;
+        glyph.position.y += pad as f32;
+        let Some(outline) = font.outline_glyph(glyph) else { continue };
+        let from = outline.px_bounds().min;
+        outline.draw(|x, y, share| {
+            let (x, y) = (from.x as i32 + x as i32, from.y as i32 + y as i32);
+            if (0..width as i32).contains(&x) && (0..height as i32).contains(&y) {
+                let at = &mut cover[(y as u32 * width + x as u32) as usize];
+                *at = at.saturating_add((share.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+            }
+        });
+    }
+    (cover, width, height, pad)
+}
+
+impl World {
+    /// The size of the screen the game writes on: 720 high, and as wide as the window's shape makes
+    /// it (1280 in a script).
+    pub fn screen(&self) -> Vec2 {
+        self.hud.screen
+    }
+
+    /// A flat rectangle over the picture, its left top corner at `at`, until the next step. `color`
+    /// is red, green, blue and how solid it is, each 0 to 1. What is drawn later is on top.
+    pub fn draw_rect(&mut self, at: Vec2, size: Vec2, color: [f32; 4]) {
+        self.hud.draws.push(Draw { at, size, color, text: None });
+    }
+
+    /// A line of text, its left top corner at `at` and `size` units to the em, until the next step.
+    pub fn draw_text(&mut self, text: &str, at: Vec2, size: f32, color: [f32; 4]) {
+        let taken = self.text_size(text, size);
+        self.hud.draws.push(Draw { at, size: taken, color, text: Some((text.into(), size)) });
+    }
+
+    /// The width and height a line of text takes, to centre it or to draw a box round it.
+    pub fn text_size(&self, text: &str, size: f32) -> Vec2 {
+        line(&font(), text, size).1
+    }
+
+    /// The lines of text that can be seen: where, how big and what they say.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = (Vec2, f32, &str)> {
+        let screen = self.hud.screen;
+        self.hud.draws.iter().filter_map(move |d| {
+            let (text, size) = d.text.as_ref()?;
+            let inside = d.at.cmplt(screen).all() && (d.at + d.size).cmpgt(Vec2::ZERO).all();
+            (inside && d.color[3] > 0.0 && !text.trim().is_empty()).then_some((d.at, *size, text.as_str()))
+        })
+    }
+}
+
+/// A line's picture on the card.
+struct Line {
+    cover: wgpu::BindGroup,
+    size: Vec2,
+    pad: f32,
+}
+
+pub(crate) struct Painter {
+    /// A picture is painted on as this: without sRGB where that can be, so that see-through colours
+    /// mix as they do in a paint program or on a web page.
+    pub(crate) format: wgpu::TextureFormat,
+    pipeline: wgpu::RenderPipeline,
+    /// One covered pixel, for rectangles.
+    solid: wgpu::BindGroup,
+    /// The lines of the last picture, by their words and pixels to the em.
+    lines: HashMap<(String, u32), Line>,
+}
+
+/// A coverage picture, ready to draw with.
+fn covering(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipeline: &wgpu::RenderPipeline,
+    cover: &[u8],
+    width: u32,
+    height: u32,
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: None };
+    queue.write_texture(texture.as_image_copy(), cover, layout, size);
+    let view = texture.create_view(&Default::default());
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+    })
+}
+
+fn linear(c: f32) -> f32 {
+    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+impl Painter {
+    pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Painter {
+        let shader = device.create_shader_module(wgpu::include_wgsl!("hud.wgsl"));
+        let per_box = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: size_of::<[f32; 8]>() as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &per_box,
+                })],
+            },
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let solid = covering(device, queue, &pipeline, &[255], 1, 1);
+        Painter { format, pipeline, solid, lines: HashMap::new() }
+    }
+
+    /// Draw what the game asked for over a finished picture, which must allow a view as `format`.
+    pub(crate) fn paint(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, hud: &Hud, on: &wgpu::Texture) {
+        let size = (on.width(), on.height());
+        let (scale, corner) = fit(hud.screen, size);
+        let pixels = Vec2::new(size.0 as f32, size.1 as f32);
+        let mut before = std::mem::take(&mut self.lines);
+        let (mut boxes, mut covers) = (Vec::<[f32; 8]>::new(), Vec::new());
+        for draw in &hud.draws {
+            let at = corner + draw.at * scale;
+            // whole pixels, so that edges are sharp and letters are not smeared over two
+            let (from, extent, cover) = match &draw.text {
+                None => {
+                    if !draw.size.cmpgt(Vec2::ZERO).all() {
+                        continue;
+                    }
+                    let extent = ((at + draw.size * scale).round() - at.round()).max(Vec2::ONE);
+                    (at.round(), extent, self.solid.clone())
+                }
+                Some((text, em)) => {
+                    let px = (em * scale).min(512.0);
+                    if text.is_empty() || !(px >= 1.0) {
+                        continue;
+                    }
+                    let key = (text.clone(), px.to_bits());
+                    let line = self.lines.entry(key.clone()).or_insert_with(|| {
+                        before.remove(&key).unwrap_or_else(|| {
+                            let (cover, width, height, pad) = cut(text, px);
+                            let cover = covering(device, queue, &self.pipeline, &cover, width, height);
+                            Line { cover, size: Vec2::new(width as f32, height as f32), pad: pad as f32 }
+                        })
+                    });
+                    (at.round() - line.pad, line.size, line.cover.clone())
+                }
+            };
+            let [r, g, b, a] = draw.color;
+            let [r, g, b] = if self.format.remove_srgb_suffix() != self.format { [r, g, b].map(linear) } else { [r, g, b] };
+            let low = from / pixels * 2.0 - 1.0;
+            let span = extent / pixels * 2.0;
+            boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a]);
+            covers.push(cover);
+        }
+        if boxes.is_empty() {
+            return;
+        }
+        let places = crate::render::filled(device, queue, bytemuck::cast_slice(&boxes), wgpu::BufferUsages::VERTEX);
+        let view = on.create_view(&wgpu::TextureViewDescriptor { format: Some(self.format), ..Default::default() });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.pipeline);
+            pass.set_vertex_buffer(0, places.slice(..));
+            for (i, cover) in covers.iter().enumerate() {
+                pass.set_bind_group(0, cover, &[]);
+                pass.draw(0..4, i as u32..i as u32 + 1);
+            }
+        }
+        queue.submit([encoder.finish()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Input, run_script};
+
+    const WHITE: [f32; 4] = [1.0; 4];
+
+    #[test]
+    fn letters_are_smooth_and_cut_at_their_size() {
+        let (small, width, height, pad) = cut("Health 100", 24.0);
+        assert_eq!(small.len(), (width * height) as usize);
+        let soft = small.iter().filter(|&&v| v > 20 && v < 235).count();
+        let full = small.iter().filter(|&&v| v == 255).count();
+        assert!(full > 100 && soft > 100, "edges are shades, not steps: {full} solid, {soft} soft");
+        // the box asked for holds the picture, but for the room to spare
+        let taken = World::new().text_size("Health 100", 24.0);
+        assert!((width - 2 * pad) as f32 - taken.x < 1.0 && taken.y > 24.0 && taken.y < 36.0, "{taken}");
+        // twice the size is cut anew with four times the ink, not stretched
+        let (big, ..) = cut("Health 100", 48.0);
+        let ink = |c: &[u8]| c.iter().map(|&v| v as f32).sum::<f32>();
+        assert!((ink(&big) / ink(&small) - 4.0).abs() < 0.2);
+        let big_soft = big.iter().filter(|&&v| v > 20 && v < 235).count();
+        assert!(big_soft < 3 * soft, "soft edges grow with the outline, not the area: {soft} to {big_soft}");
+        // arrows are in the font, and a letter it lacks shows as a box rather than nothing
+        for text in ["\u{2190}", "\u{2192}", "\u{25b6}"] {
+            assert!(cut(text, 24.0).0.iter().any(|&v| v > 0), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_kept_for_one_step_and_read_if_it_shows() {
+        let mut world = World::new();
+        assert_eq!(world.screen(), Vec2::new(1280.0, 720.0));
+        world.draw_rect(Vec2::ZERO, world.screen(), [0.0, 0.0, 0.0, 0.5]);
+        world.draw_text("New game", Vec2::new(100.0, 200.0), 30.0, WHITE);
+        world.draw_text("slid off", Vec2::new(1280.0, 20.0), 30.0, WHITE);
+        world.draw_text("above", Vec2::new(10.0, -60.0), 30.0, WHITE);
+        world.draw_text("faded out", Vec2::new(100.0, 300.0), 30.0, [1.0, 1.0, 1.0, 0.0]);
+        world.draw_text("half in", Vec2::new(-20.0, 20.0), 30.0, WHITE);
+        let read: Vec<_> = world.texts().map(|(_, _, text)| text).collect();
+        assert_eq!(read, ["New game", "half in"]);
+        world.step(&Input::default());
+        assert!(world.hud.draws.is_empty());
+
+        // the pointer finds the same place whatever the window's size and shape
+        for size in [(1280, 720), (3840, 2160), (800, 800), (3000, 720)] {
+            let (scale, corner) = fit(world.screen(), size);
+            let at = Vec2::new(640.0, 100.0);
+            assert!(on_screen(world.screen(), size, corner + at * scale).distance(at) < 0.01, "{size:?}");
+            let whole = corner.cmpge(Vec2::ZERO).all() && (corner + world.screen() * scale).x <= size.0 as f32 + 0.5;
+            assert!(whole, "{size:?}: {corner} {scale}");
+        }
+        assert_eq!(screen_of(2560, 1080), Vec2::new(1706.6666, 720.0));
+    }
+
+    /// Through a script's `shot`, so the whole way from the game's calls to the saved picture.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn text_and_rectangles_are_in_the_picture() {
+        let mut world = World::new();
+        world.on_step(|w| {
+            let at = |x, y| Vec2::new(x, y);
+            w.draw_rect(at(0.0, 0.0), at(400.0, 200.0), [1.0, 1.0, 1.0, 1.0]);
+            w.draw_rect(at(200.0, 0.0), at(200.0, 200.0), [0.0, 0.0, 0.0, 0.5]);
+            w.draw_rect(at(0.0, 200.0), at(400.0, 200.0), [0.0, 0.0, 0.0, 1.0]);
+            w.draw_rect(at(400.0, 0.0), at(200.0, 200.0), [0.8, 0.4, 0.2, 1.0]);
+            w.draw_text("HHHH", at(20.0, 240.0), 100.0, WHITE);
+        });
+        let file = "hud_shot_test.png";
+        assert_eq!(run_script(world, &format!("wait 1\nshot {file} 640x360")), 0);
+        let picture = image::open(file).expect("the shot").to_rgba8();
+        std::fs::remove_file(file).expect("the shot");
+        // half the units are pixels at 640x360
+        let pixel = |x: u32, y: u32| picture.get_pixel(x / 2, y / 2).0;
+        assert_eq!(pixel(100, 100), [255, 255, 255, 255]);
+        assert_eq!(pixel(500, 100), [204, 102, 51, 255], "a colour is shown as it was given");
+        let shade = pixel(300, 100)[0];
+        assert!((126..=129).contains(&shade), "half black over white is mid grey, not {shade}");
+        assert_eq!(pixel(10, 390), [0, 0, 0, 255]);
+        let letters: Vec<u8> = (10..200).flat_map(|x| (120..180).map(move |y| (x, y)))
+            .map(|(x, y)| picture.get_pixel(x, y).0[0])
+            .collect();
+        let white = letters.iter().filter(|&&v| v > 250).count();
+        let soft = letters.iter().filter(|&&v| v > 20 && v < 235).count();
+        assert!(white > 300 && soft > 20, "{white} white, {soft} in between");
+        // and nothing outside what was drawn: the sky is still there
+        assert!(pixel(900, 500)[2] > 150, "{:?}", pixel(900, 500));
+    }
+}

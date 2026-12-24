@@ -1,49 +1,56 @@
 //! The playable window: WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
-//! the left stick pressed in to run. Every key and button is handed to the world by name.
+//! the left stick pressed in to run. Every key and button is handed to the world by name, with the
+//! sticks, the pointer and the wheel; `World::controls` says which move the player.
 
 use std::sync::Arc;
 use std::time::Instant;
 
-use gilrs::{Axis, Button, EventType, Gilrs};
+use gilrs::{Axis, EventType, Gilrs};
+use rapier3d::glamx::Vec2;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Window, WindowId};
 
+use crate::hud::{on_screen, screen_of};
 use crate::sound::Output;
 use crate::{DT, Input, Renderer, World};
 
 /// How far from centre a stick must be pushed to count: worn sticks do not rest at zero.
 const DEAD: f32 = 0.2;
-/// Radians a second with the right stick pushed all the way, sideways and up or down.
-const TURN: f32 = 2.8;
-const TILT: f32 = 1.8;
 
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
-fn dead_zone(x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn dead_zone(x: f32, y: f32) -> Vec2 {
     let length = x.hypot(y);
     if length <= DEAD {
-        return (0.0, 0.0);
+        return Vec2::ZERO;
     }
     let scale = ((length - DEAD) / (1.0 - DEAD)).min(1.0) / length;
-    (x * scale, y * scale)
+    Vec2::new(x, y) * scale
 }
 
-/// The keys and mouse with a gamepad added, for one frame of the world. Sticks run from -1 to 1,
-/// right and up positive.
-pub(crate) fn with_pad(keys: Input, stick: impl Fn(Axis) -> f32, pressed: impl Fn(Button) -> bool) -> Input {
-    let (right, forward) = dead_zone(stick(Axis::LeftStickX), stick(Axis::LeftStickY));
-    let (turn, tilt) = dead_zone(stick(Axis::RightStickX), stick(Axis::RightStickY));
-    Input {
-        forward: (keys.forward + forward).clamp(-1.0, 1.0),
-        right: (keys.right + right).clamp(-1.0, 1.0),
-        run: keys.run || pressed(Button::RightTrigger2) || pressed(Button::LeftThumb),
-        jump: keys.jump || pressed(Button::South),
-        turn: keys.turn + turn * TURN * DT,
-        look: keys.look + tilt * TILT * DT,
+/// What the mouse's movement asks of the camera: nothing while the pointer is free.
+fn looked(world: &World, (x, y): (f32, f32)) -> Input {
+    if world.free_mouse {
+        return Input::default();
     }
+    Input { turn: x * 0.0025, look: -y * 0.0025, ..Default::default() }
+}
+
+/// The wheel's notches; a touchpad gives pixels, of which forty are taken for one.
+fn notches(delta: MouseScrollDelta) -> f32 {
+    match delta {
+        MouseScrollDelta::LineDelta(_, y) => y,
+        MouseScrollDelta::PixelDelta(at) => at.y as f32 / 40.0,
+    }
+}
+
+/// Hide the pointer and keep it in the window, or give it back.
+fn point(window: &Window, free: bool) {
+    let _ = window.set_cursor_grab(if free { CursorGrabMode::None } else { CursorGrabMode::Confined });
+    window.set_cursor_visible(free);
 }
 
 /// A key going down or up. True closes the window.
@@ -84,6 +91,8 @@ struct App {
     world: World,
     screen: Option<Screen>,
     mouse: (f32, f32),
+    /// Whether the pointer was last left free.
+    freed: bool,
     pads: Option<Gilrs>,
     audio: Option<Output>,
     last: Instant,
@@ -117,17 +126,18 @@ impl ApplicationHandler for App {
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
-            view_formats: vec![],
+            view_formats: vec![renderer.painter.format],
             color_space: Default::default(),
         };
         surface.configure(&renderer.device, &config);
         let depth = renderer.depth_view(config.width, config.height);
         let color = renderer.color_view(config.width, config.height);
+        self.freed = self.world.free_mouse;
         if self.stop_after.is_none() {
             // a check run leaves the mouse alone
-            let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-            window.set_cursor_visible(false);
+            point(&window, self.freed);
         }
+        self.world.hud.screen = screen_of(config.width, config.height);
         self.screen = Some(Screen { window, surface, config, renderer, color, depth });
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
@@ -149,7 +159,19 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => events.exit(),
             WindowEvent::Focused(false) => self.world.keys_down.clear(),
-            WindowEvent::Resized(size) => screen.resize(size.width, size.height),
+            WindowEvent::Resized(size) => {
+                screen.resize(size.width, size.height);
+                if size.width > 0 && size.height > 0 {
+                    self.world.hud.screen = screen_of(size.width, size.height);
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let size = (screen.config.width, screen.config.height);
+                let pixel = Vec2::new(position.x as f32, position.y as f32);
+                self.world.mouse = Some(on_screen(self.world.hud.screen, size, pixel));
+            }
+            WindowEvent::CursorLeft { .. } => self.world.mouse = None,
+            WindowEvent::MouseWheel { delta, .. } => self.world.wheel_new += notches(delta),
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && key(&mut self.world, code, event.state == ElementState::Pressed)
@@ -164,7 +186,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 // the keys reach the world as they happen; the step adds what they ask of the player
-                let mut mouse = Input { turn: self.mouse.0 * 0.0025, look: -self.mouse.1 * 0.0025, ..Default::default() };
+                let mut mouse = looked(&self.world, self.mouse);
                 // a pad's state is only brought up to date by taking its events
                 if let Some(pads) = &mut self.pads {
                     while let Some(event) = pads.next_event() {
@@ -177,18 +199,31 @@ impl ApplicationHandler for App {
                     }
                 }
                 let pad = self.pads.as_ref().and_then(|p| p.gamepads().next()).map(|(_, pad)| pad);
+                let stick = |x, y| pad.map_or(Vec2::ZERO, |pad| dead_zone(pad.value(x), pad.value(y)));
+                self.world.sticks = [
+                    stick(Axis::LeftStickX, Axis::LeftStickY),
+                    stick(Axis::RightStickX, Axis::RightStickY),
+                ];
                 // the world always moves in whole frames of 1/60 s, whatever the screen does
                 self.owed = (self.owed + self.last.elapsed().as_secs_f32()).min(0.25);
                 self.last = Instant::now();
-                while self.owed >= DT {
-                    let input = match &pad {
-                        Some(pad) => with_pad(mouse, |a| pad.value(a), |b| pad.is_pressed(b)),
-                        None => mouse,
-                    };
-                    self.world.step(&input);
+                while self.owed >= DT && !self.world.quitting {
+                    self.world.step(&mouse);
                     (mouse.turn, mouse.look) = (0.0, 0.0);
                     self.mouse = (0.0, 0.0);
                     self.owed -= DT;
+                }
+                if self.world.quitting {
+                    events.exit();
+                    return;
+                }
+                if self.world.free_mouse != self.freed {
+                    self.freed = self.world.free_mouse;
+                    // what it moved while free is not a turn of the camera
+                    self.mouse = (0.0, 0.0);
+                    if self.stop_after.is_none() {
+                        point(&screen.window, self.freed);
+                    }
                 }
                 let heard = std::mem::take(&mut self.world.sounds.new);
                 if let Some(audio) = &mut self.audio {
@@ -200,6 +235,7 @@ impl ApplicationHandler for App {
                         let shown = texture.texture.create_view(&Default::default());
                         let size = (screen.config.width, screen.config.height);
                         screen.renderer.draw(&self.world, size, &screen.color, Some(&shown), None, &screen.depth);
+                        screen.renderer.overlay(&self.world, &texture.texture);
                         screen.renderer.queue.present(texture);
                         self.drawn += 1;
                         if self.drawn == 1 {
@@ -238,6 +274,7 @@ pub(crate) fn open(world: World) {
         world,
         screen: None,
         mouse: (0.0, 0.0),
+        freed: false,
         pads: None,
         audio: None,
         last: Instant::now(),
@@ -252,6 +289,8 @@ pub(crate) fn open(world: World) {
 
 #[cfg(test)]
 mod tests {
+    use gilrs::Button;
+
     use super::*;
     use crate::script::is_key;
 
@@ -289,37 +328,54 @@ mod tests {
 
     #[test]
     fn a_pad_adds_to_the_keys() {
-        let none = |_| false;
-        // a stick resting a little off centre does nothing
-        let drift = with_pad(Input::default(), |_| 0.1, none);
-        assert_eq!((drift.forward, drift.right, drift.turn, drift.look), (0.0, 0.0, 0.0, 0.0));
+        // a stick resting a little off centre does nothing, and the rest of the travel starts at zero
+        assert_eq!(dead_zone(0.1, -0.1), Vec2::ZERO);
+        assert_eq!(dead_zone(0.0, 1.0), Vec2::Y);
+        assert!((dead_zone(-0.6, 0.0) - Vec2::X * -0.5).length() < 1e-6);
+        assert!(dead_zone(1.0, 1.0).length() <= 1.0 + 1e-6);
 
-        // left stick up walks, right stick to the right turns right
-        let stick = |a| match a {
-            Axis::LeftStickY => 1.0,
-            Axis::RightStickX => 1.0,
-            _ => 0.0,
-        };
-        let input = with_pad(Input::default(), stick, none);
+        // left stick up walks, right stick to the right turns right and up looks up
+        let mut world = World::new();
+        world.sticks = [dead_zone(0.0, 1.0), dead_zone(1.0, 0.0)];
+        let input = world.controlled(Input::default());
         assert_eq!((input.forward, input.right, input.look, input.run, input.jump), (1.0, 0.0, 0.0, false, false));
-        assert!((input.turn - TURN * DT).abs() < 1e-6);
-        // the other two axes pushed to 0.6: half, once the dead zone is taken off
-        let stick = |a| match a {
-            Axis::LeftStickX => -0.6,
-            Axis::RightStickY => 0.6,
-            _ => 0.0,
-        };
-        let input = with_pad(Input::default(), stick, none);
-        assert!((input.right + 0.5).abs() < 1e-6 && (input.look - 0.5 * TILT * DT).abs() < 1e-6);
+        assert!((input.turn - 2.8 * DT).abs() < 1e-6);
+        world.sticks = [dead_zone(-0.6, 0.0), dead_zone(0.0, 0.6)];
+        let input = world.controlled(Input::default());
+        assert!((input.right + 0.5).abs() < 1e-6 && (input.look - 0.5 * 1.8 * DT).abs() < 1e-6);
 
         // buttons
-        assert!(with_pad(Input::default(), |_| 0.0, |b| b == Button::South).jump);
-        assert!(with_pad(Input::default(), |_| 0.0, |b| b == Button::RightTrigger2).run);
-        assert!(with_pad(Input::default(), |_| 0.0, |b| b == Button::LeftThumb).run);
+        world.sticks = [Vec2::ZERO; 2];
+        for (name, run, jump) in [("PadSouth", false, true), ("PadRightTrigger2", true, false), ("PadLeftThumb", true, false)] {
+            button(&mut world, name, true);
+            let input = world.controlled(Input::default());
+            assert_eq!((input.run, input.jump), (run, jump), "{name}");
+            button(&mut world, name, false);
+        }
 
         // keys and stick together go no faster than either alone, and the mouse still counts
-        let keys = Input { forward: 1.0, turn: 0.1, jump: true, ..Default::default() };
-        let both = with_pad(keys, |a| if a == Axis::LeftStickY { 1.0 } else { 0.0 }, none);
+        world.sticks[0] = Vec2::Y;
+        button(&mut world, "KeyW", true);
+        let both = world.controlled(Input { turn: 0.1, jump: true, ..Default::default() });
         assert_eq!((both.forward, both.turn, both.jump), (1.0, 0.1, true));
+    }
+
+    #[test]
+    fn a_free_pointer_does_not_turn_the_camera() {
+        let mut world = World::new();
+        let held = looked(&world, (100.0, -40.0));
+        assert!((held.turn - 0.25).abs() < 1e-6 && (held.look - 0.1).abs() < 1e-6);
+        world.free_mouse = true;
+        let free = looked(&world, (100.0, -40.0));
+        assert_eq!((free.turn, free.look), (0.0, 0.0));
+
+        // the wheel adds up between steps and is told for one
+        assert_eq!(notches(MouseScrollDelta::PixelDelta((0.0, -80.0).into())), -2.0);
+        world.wheel_new += notches(MouseScrollDelta::LineDelta(0.0, 1.0));
+        world.wheel_new += notches(MouseScrollDelta::LineDelta(0.0, 1.0));
+        world.step(&Input::default());
+        assert_eq!(world.wheel(), 2.0);
+        world.step(&Input::default());
+        assert_eq!(world.wheel(), 0.0);
     }
 }

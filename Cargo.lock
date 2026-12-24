@@ -2693,6 +2693,7 @@ dependencies = [
 name = "wayfire-engine"
 version = "0.1.0"
 dependencies = [
+ "ab_glyph",
  "bytemuck",
  "fastnoise-lite",
  "gilrs",

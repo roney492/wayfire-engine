@@ -27,7 +27,8 @@
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
-| 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key and button, and set the camera and walking speeds |
+| 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
+| 🔤 **Text and menus** | Smooth text and see-through rectangles over the picture, sharp at any window size; a script reads what is on screen |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -117,12 +118,17 @@ cargo test --release --all-targets
 On a gamepad: left stick walks, right stick looks, the bottom face button jumps, and the right trigger or a
 click of the left stick runs.
 
+A game can remap these keys and buttons or turn them off (`world.controls`).
+
 ## How it fits together
 
 ```mermaid
 flowchart LR
     G["Game<br/>examples/valley"] --> W["World<br/>physics, ground, player, clips"]
     S["Script file"] --> R["script.rs"]
+    W --> H["hud.rs<br/>text and rectangles"]
+    H --> R
+    H --> N
     K["Keys, mouse, gamepad"] --> N["window.rs"]
     N --> A["sound.rs<br/>what is heard"]
     R --> A
@@ -159,14 +165,57 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
 | `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
 | `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
+| `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
+| `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
+| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
+| `left_stick()`, `right_stick()` | a pad's sticks past their dead zone, right and up positive |
+| `mouse()`, `wheel()` | where the pointer is on the screen, and the wheel's notches this step |
+| `free_mouse = true` | show the pointer and let it go; it no longer turns the camera |
+| `quit()` | close the window, or end the script's play |
 
 Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft`, `ArrowUp`, `Escape`), mouse
 buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
-(`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls below always act as well.
+(`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls above act as well, unless the game remaps or turns them off.
 `Escape` closes the window unless the game sets `world.keeps_escape = true`.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
 moved or removed.
+
+### Text, a health bar, a menu
+
+Draw again in every step: what is not drawn is gone. Places and sizes are on a screen **720 units high**, from
+its left top corner, and as wide as the window's shape makes it (`screen()`, 1280 in a script), so a layout
+holds at any window size. Colours are red, green, blue and how solid, 0 to 1. Later calls draw on top. A text's
+`size` is its em, as on the web; a line is not wrapped. There are no widgets: a button is a rectangle, a text
+and a test of where the pointer is.
+
+```rust
+world.keeps_escape = true;
+let (mut paused, health) = (false, 73.0);
+world.on_step(move |world| {
+    if world.pressed("Escape") || world.pressed("PadStart") {
+        paused = !paused;
+        (world.free_mouse, world.controls.on) = (paused, !paused);
+    }
+    world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(300.0, 14.0), [0.0, 0.0, 0.0, 0.5]);
+    world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(3.0 * health, 14.0), [0.9, 0.3, 0.25, 1.0]);
+    if paused {
+        let size = world.text_size("Quit", 32.0);
+        let at = (world.screen() - size) * 0.5;
+        let over = world.mouse().is_some_and(|m| m.cmpge(at).all() && m.cmplt(at + size).all());
+        let color = if over { [1.0, 0.7, 0.3, 1.0] } else { [1.0; 4] };
+        world.draw_text("Quit", at, 32.0, color);
+        if over && world.pressed("MouseLeft") || world.pressed("PadSouth") {
+            world.quit();
+        }
+    }
+});
+```
+
+The world keeps running behind a menu; `controls.on = false` only stops the player and the camera. A game saves
+by writing its own files: the engine adds nothing and is in the way of nothing.
+
+The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
 
 ## Script words
 
@@ -175,12 +224,17 @@ moved or removed.
 | `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`) |
 | `KeyE 1`, `forward+PadEast 30`, `MouseLeft 5` | hold keys and buttons by name; one named on two lines running stays down |
 | `turn 90` | turn right, in degrees |
+| `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
+| `wheel -1` | turn the wheel a notch towards you; takes a frame |
+| `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
+| `read` | each line of text on screen: where, how big and what it says |
+| `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`) |
 
 ## Where it stands
 
@@ -214,9 +268,12 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Feet that follow slopes, and jumping
 - [x] Sound and gamepad
 - [x] Games can read any key, drive more walking characters, and move and remove things
-- [ ] Text and menus on screen, and saving
+- [x] Text and rectangles on screen for menus and a health bar
 - [ ] Doors and other moving parts, and day and night
 
 ## License
 
 [Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0.
+
+The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
+Apache. If you give a game to others, give them that file with it.

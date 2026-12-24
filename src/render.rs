@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
+use crate::hud::Painter;
 use crate::{Look, Vertex, World};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -101,6 +102,8 @@ pub struct Renderer {
     /// The same, with the far square's view where the shadow pass looks for it.
     far_uniforms: wgpu::Buffer,
     ao_pipeline: wgpu::RenderPipeline,
+    /// The game's text and rectangles.
+    pub(crate) painter: Painter,
     /// Where the wide shadow picture was drawn from, and the world's `still` count then.
     far_drawn: Option<(Vec3, Mat4, u64)>,
     sampler: wgpu::Sampler,
@@ -156,7 +159,7 @@ fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::
     device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false })
 }
 
-fn filled(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+pub(crate) fn filled(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
     let b = buffer(device, data.len().max(4) as u64, usage | wgpu::BufferUsages::COPY_DST);
     queue.write_buffer(&b, 0, data);
     b
@@ -176,7 +179,8 @@ fn target(
         dimension: wgpu::TextureDimension::D2,
         format,
         usage,
-        view_formats: &[],
+        // the game's text is painted on without sRGB
+        view_formats: &[format.remove_srgb_suffix()],
         texture_binding_view_dimension: None,
     })
 }
@@ -341,6 +345,10 @@ impl Renderer {
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
+        let views = surface.is_none()
+            || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
@@ -557,6 +565,7 @@ impl Renderer {
             uniforms,
             far_uniforms,
             ao_pipeline,
+            painter,
             far_drawn: None,
             sampler,
             shadow_binding,
@@ -916,6 +925,24 @@ impl Renderer {
         };
     }
 
+    /// The game's text and rectangles, over a finished picture.
+    pub(crate) fn overlay(&mut self, world: &World, on: &wgpu::Texture) {
+        self.painter.paint(&self.device, &self.queue, &world.hud, on);
+    }
+
+    /// The same over a picture in memory, at its own size.
+    pub(crate) fn overlay_picture(&mut self, world: &World, picture: &mut RgbaImage) {
+        let (width, height) = picture.dimensions();
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST;
+        let on = target(&self.device, (width, height), self.format, usage);
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
+        self.queue.write_texture(on.as_image_copy(), picture, layout, on.size());
+        self.overlay(world, &on);
+        picture.copy_from_slice(&self.read(&on, width, height));
+    }
+
     pub(crate) fn depth_view(&self, w: u32, h: u32) -> wgpu::TextureView {
         self.attachment(w, h, DEPTH)
     }
@@ -977,6 +1004,7 @@ impl Renderer {
         let depth = self.depth_view(width, height);
         let (color_at, ids_at) = (color.create_view(&Default::default()), ids.create_view(&Default::default()));
         self.draw(world, (width, height), &color_at, None, Some(&ids_at), &depth);
+        self.overlay(world, &color);
         let mut rgba = self.read(&color, width, height);
         // edge coverage is left in the alpha channel; a saved picture should be solid
         rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
@@ -1009,7 +1037,7 @@ impl Renderer {
 
 #[cfg(test)]
 mod tests {
-    use rapier3d::glamx::Vec3;
+    use rapier3d::glamx::{Vec2, Vec3};
 
     use super::*;
     use crate::{Pose, Terrain};
@@ -1054,6 +1082,9 @@ mod tests {
         let out = target(&window.device, (64, 64), window.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let (color, depth) = (window.color_view(64, 64), window.depth_view(64, 64));
         window.draw(&world, (64, 64), &color, Some(&out.create_view(&Default::default())), None, &depth);
+        world.draw_text("Hi", Vec2::ZERO, 200.0, [1.0; 4]);
+        world.draw_rect(Vec2::ZERO, Vec2::splat(100.0), [1.0; 4]);
+        window.overlay(&world, &out);
 
         let (stats, _) = Renderer::offscreen().measure(&world, 64, 64, 1);
         assert!(stats.triangles >= 12, "the box was not drawn");

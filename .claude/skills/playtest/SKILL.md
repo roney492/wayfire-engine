@@ -24,8 +24,13 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 |---|---|
 | `forward 60` | holds keys for 60 frames of 1/60 s |
 | `forward+run+jump 30` | keys: `forward` `back` `left` `right` `run` `jump`, joined with `+`; `wait` holds none |
-| `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window |
+| `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window, as the game has mapped them |
 | `turn 90` | turns right 90 degrees, and takes one frame |
+| `mouse 640 360` | puts the pointer there, on a screen 1280x720; takes no frame |
+| `wheel -1` | turns the wheel a notch towards you (`wheel 1` away), and takes one frame |
+| `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
+| `read` | a `text` line for each line of text on screen; needs no graphics card |
+| `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
 | `print` | one `state` line |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
@@ -35,8 +40,27 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
-once removed), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), and, after a
-`stats`, `triangles` and `draws`. A mistyped name is an error, not zero.
+once removed), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`
+and `quit` (the game has freed the pointer, or left), and, after a `stats`, `triangles` and `draws`. A mistyped
+name is an error, not zero.
+
+## Testing a menu
+
+No picture is needed. Text is what the game drew in the last frame played, so put `wait 1` after `mouse` or
+`stick`, which take none, and after a key if the game draws before it acts on it.
+
+```text
+Escape 1
+expect free_mouse true
+expect text "Paused"
+mouse 640 316
+wait 1
+MouseLeft 1
+expect no text "Paused"
+```
+
+Once the game calls `quit`, a `quit frame=N` line is printed and no more frames are played; the rest of the script
+still reads and expects on the last one. Text under a later rectangle still counts as on screen.
 
 A key is down only for the frames of its line. Named on the next line too, it stays down and is not
 `pressed` again; to press it twice, put `wait 1` between.
@@ -51,6 +75,7 @@ Write scripts with your file tool: PowerShell 5.1's `>` writes UTF-16, which the
 ```text
 see frame=30 name=wall screen=383,163 size=194x81 share=1.6% distance=15.1
 see frame=30 name=back_wall share=0% why=covered
+text frame=40 at=605,297 size=32 "Quit"
 state frame=490 x=-200.602 y=15.406 z=149.482 grounded=1.000 clips=0.000
 fail frame=30 line=2 expect="z < 100" got=139.000
 done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
@@ -61,6 +86,7 @@ done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
 - `warn frame=N clip a=X b=Y depth=D`: X and Y stayed more than 3 cm inside each other for 3 frames; each
   pair is told once. It covers the player and loose things. **Fixed against fixed is never checked**, and
   what has no shape is not solid.
+- `text`: `at` is the line's left top corner on the 1280x720 screen, `size` its em.
 - `state=`: a fingerprint of where every thing is. The same script on the same build gives the same one, so
   a change that should not alter behaviour must leave it alone.
 

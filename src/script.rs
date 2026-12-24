@@ -1,9 +1,9 @@
 //! Play a game from a text file and answer in text.
 
-use rapier3d::glamx::{Vec3, Vec4};
+use rapier3d::glamx::{Vec2, Vec3, Vec4};
 
 use crate::render::{Frame, Renderer, model_of, projection};
-use crate::window::with_pad;
+use crate::window::dead_zone;
 use crate::{Input, World};
 
 const WIDTH: u32 = 960;
@@ -18,6 +18,14 @@ enum Step {
     Listen,
     Shot(String, (u32, u32)),
     Expect { line: usize, name: String, op: String, value: f32 },
+    /// The lines of text on screen.
+    Read,
+    /// Whether some line of text on screen holds these words.
+    ExpectText { line: usize, text: String, there: bool },
+    /// The pointer, a stick (0 left, 1 right) and the wheel, as a hand would move them.
+    Mouse(Vec2),
+    Stick(usize, Vec2),
+    Wheel(f32),
 }
 
 fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
@@ -65,14 +73,44 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
     // PowerShell and Notepad may start a file with a byte-order mark
     for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line_number = number + 1;
-        let words: Vec<&str> = line.split('#').next().unwrap_or("").split_whitespace().collect();
         let bad = || format!("line {line_number}: cannot read \"{}\"", line.trim());
+        // words in quotes may hold spaces and #, so they are taken out before the comment is cut
+        let (code, quoted) = match line.split_once('"') {
+            Some((before, rest)) if !before.contains('#') => match rest.split_once('"') {
+                Some((quoted, after)) if after.split('#').next().unwrap_or("").trim().is_empty() => {
+                    (before, Some(quoted))
+                }
+                _ => return Err(bad()),
+            },
+            _ => (line.split('#').next().unwrap_or(""), None),
+        };
+        let words: Vec<&str> = code.split_whitespace().collect();
+        if let Some(text) = quoted {
+            let there = match words.as_slice() {
+                ["expect", "text"] => true,
+                ["expect", "no", "text"] => false,
+                _ => return Err(bad()),
+            };
+            steps.push(Step::ExpectText { line: line_number, text: text.into(), there });
+            continue;
+        }
+        let number = |word: &str| word.parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(bad);
         let step = match words.as_slice() {
             [] => continue,
             ["print"] => Step::Print,
             ["look"] => Step::Look,
             ["stats"] => Step::Stats,
             ["listen"] => Step::Listen,
+            ["read"] => Step::Read,
+            ["mouse", x, y] => Step::Mouse(Vec2::new(number(x)?, number(y)?)),
+            ["stick", side @ ("left" | "right"), x, y] => {
+                Step::Stick(usize::from(*side == "right"), dead_zone(number(x)?, number(y)?))
+            }
+            // like `turn`, it takes a frame, which is the one that sees it
+            ["wheel", notches] => {
+                steps.push(Step::Wheel(number(notches)?));
+                Step::Play(Input::default(), Vec::new(), 1)
+            }
             ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
             ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
@@ -148,6 +186,80 @@ mod tests {
             assert!(super::parse(wrong).is_err(), "{wrong}");
         }
         assert!(super::parse("shot a.png 1280").is_err() && super::parse("shot a.png 0x720").is_err());
+        let menu = "read\nexpect text \"New game\" # note\nexpect no text \"Wave #2\"\nmouse 640 360\n\
+                    stick left 0 -1\nstick right 0.5 0\nwheel -1\nexpect quit false\nexpect free_mouse 1";
+        assert_eq!(super::parse(menu).unwrap().len(), 10);
+        for wrong in [
+            "expect text New", "expect text \"New", "expect text \"a\" b", "print \"a\"", "mouse 1", "mouse a 2",
+            "stick up 0 1", "stick left 0", "wheel up", "mouse nan 0",
+        ] {
+            assert!(super::parse(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    /// A menu as a game would write one, worked by keys, pad, stick, wheel and mouse.
+    #[test]
+    fn a_script_works_a_menu() {
+        use crate::Controls;
+        use crate::math::Vec2;
+
+        const LINES: [&str; 3] = ["Resume", "Settings # 2", "Quit game"];
+        fn menu() -> World {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+            world.add_player(Vec3::ZERO, 0.0);
+            world.keeps_escape = true;
+            let (mut open, mut picked, mut pushed, mut chosen) = (false, 0, false, String::new());
+            world.on_step(move |w| {
+                if w.pressed("Escape") {
+                    open = !open;
+                    w.free_mouse = open;
+                    w.controls = Controls { on: !open, ..Default::default() };
+                }
+                w.draw_text("Health 100", Vec2::new(20.0, 20.0), 24.0, [1.0; 4]);
+                if !open {
+                    return w.draw_text(&chosen, Vec2::new(20.0, 60.0), 24.0, [1.0; 4]);
+                }
+                let stick = w.left_stick().y;
+                let down = w.pressed("ArrowDown") || w.pressed("PadDPadDown") || w.wheel() < 0.0 || (stick < -0.5 && !pushed);
+                pushed = stick < -0.5;
+                picked = (picked + usize::from(down)) % LINES.len();
+                let mut choose = w.pressed("Enter") || w.pressed("PadSouth");
+                w.draw_rect(Vec2::ZERO, w.screen(), [0.0, 0.0, 0.0, 0.6]);
+                for (i, label) in LINES.iter().enumerate() {
+                    let size = w.text_size(label, 32.0);
+                    let at = Vec2::new((w.screen().x - size.x) * 0.5, 300.0 + 60.0 * i as f32);
+                    if w.mouse().is_some_and(|m| m.cmpge(at).all() && m.cmplt(at + size).all()) {
+                        picked = i;
+                        choose |= w.pressed("MouseLeft");
+                    }
+                    let mark = if picked == i { "> " } else { "" };
+                    w.draw_text(&format!("{mark}{label}"), at, 32.0, [1.0; 4]);
+                }
+                if choose {
+                    chosen = format!("chose {picked}");
+                    if picked == 2 {
+                        w.quit();
+                    }
+                }
+                w.draw_text(&chosen, Vec2::new(20.0, 60.0), 24.0, [1.0; 4]);
+            });
+            world
+        }
+
+        let script = "wait 30\nexpect text \"Health 100\"\nexpect no text \"Resume\"\nexpect free_mouse false\n\
+                      Escape 1\nexpect free_mouse true\nexpect text \"> Resume\"\n\
+                      ArrowDown 1\nexpect text \"> Settings # 2\" # a comment\nwait 1\nPadDPadDown 1\n\
+                      expect text \"> Quit\"\nwheel -1\nexpect text \"> Resume\"\nstick left 0 -1\nwait 30\n\
+                      expect text \"> Settings\"\nstick left 0 0\nwait 1\nPadSouth 1\nwait 1\nexpect text \"chose 1\"\n\
+                      KeyW 30\nexpect z 0\nmouse 640 316\nwait 1\nexpect text \"> Resume\"\nMouseLeft 1\nwait 1\n\
+                      expect text \"chose 0\"\nread\nEscape 1\nexpect no text \"Resume\"\nKeyW 30\nexpect z > 0.5\n\
+                      Escape 1\nmouse 640 436\nwait 1\nexpect quit false\nMouseLeft 1\nexpect quit true\n\
+                      wait 500\nexpect frame < 140\nexpect text \"chose 2\"";
+        assert_eq!(super::run_script(menu(), script), 0);
+        // and a line that is not there, or one that should not be, fails the run
+        assert_eq!(super::run_script(menu(), "wait 1\nexpect text \"Resume\""), 1);
+        assert_eq!(super::run_script(menu(), "wait 1\nexpect no text \"Health\""), 1);
     }
 }
 
@@ -170,10 +282,15 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
             Step::Play(input, keys, frames) => {
                 // held from line to line if both name it, so it is not pressed again
                 world.hold_only(keys);
-                // a pad's buttons ask of the player what a real pad's do
-                let input = with_pad(*input, |_| 0.0, |b| world.keys_down.contains(&format!("Pad{b:?}")));
                 for _ in 0..*frames {
-                    world.step(&input);
+                    // a game that has left is not played on
+                    if world.quitting {
+                        break;
+                    }
+                    world.step(input);
+                    if world.quitting {
+                        println!("quit frame={}", world.frame);
+                    }
                     for (&(a, b), depth) in &world.clips {
                         if reported.insert((a, b)) {
                             warned += 1;
@@ -206,12 +323,34 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 cost = Some(stats);
             }
             Step::Listen => listen(&mut world),
+            Step::Mouse(at) => world.mouse = Some(*at),
+            Step::Stick(side, at) => world.sticks[*side] = *at,
+            Step::Wheel(notches) => world.wheel_new += notches,
+            Step::Read => {
+                for (at, size, text) in world.texts() {
+                    println!("text frame={} at={:.0},{:.0} size={size} {text:?}", world.frame, at.x, at.y);
+                }
+            }
+            Step::ExpectText { line, text, there } => {
+                let found: Vec<&str> = world.texts().map(|(_, _, seen)| seen).collect();
+                expects += 1;
+                if found.iter().any(|seen| seen.contains(text.as_str())) != *there {
+                    failed += 1;
+                    let not = if *there { "" } else { "no " };
+                    println!("fail frame={} line={line} expect=\"{not}text {text:?}\" got={found:?}", world.frame);
+                }
+            }
             Step::Shot(file, (width, height)) => {
                 let (width, height) = (*width, *height);
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
+                // the world at twice the size, for smooth edges; then the game's text and rectangles
+                // at the size saved, so that they stay sharp
+                let draws = std::mem::take(&mut world.hud.draws);
                 let frame = r.capture(&world, width * 2, height * 2);
+                world.hud.draws = draws;
                 let big = image::RgbaImage::from_raw(width * 2, height * 2, frame.rgba).expect("a whole picture");
-                let small = image::imageops::resize(&big, width, height, image::imageops::FilterType::Triangle);
+                let mut small = image::imageops::resize(&big, width, height, image::imageops::FilterType::Triangle);
+                r.overlay_picture(&world, &mut small);
                 match small.save(file) {
                     Ok(()) => println!("shot frame={} file={file}", world.frame),
                     Err(e) => {

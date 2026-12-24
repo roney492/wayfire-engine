@@ -26,7 +26,7 @@
 | 🧍 **Characters** | Rigged glTF models, with recorded walking and running |
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
 | 🧱 **Physics** | Walking, jumping, small steps, and crates and barrels you can push |
-| ☀️ **Light** | Sun and sky read from a photograph, soft shadows, haze, water that mirrors the sky, anti-aliasing |
+| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
@@ -175,8 +175,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] glTF models, with normal maps and levels of detail
 - [x] Rigged characters with walking and running
 - [x] Trees, rocks and grass
-- [ ] Shadows beyond 45 m and ambient occlusion
-- [ ] Feet that follow slopes, and jumping
+- [x] Shadows out to 220 m and ambient occlusion
+- [x] Feet that follow slopes, and jumping
 - [ ] Sound and gamepad
 
 ## License

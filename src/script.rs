@@ -13,7 +13,7 @@ enum Step {
     Print,
     Look,
     Stats,
-    Shot(String),
+    Shot(String, (u32, u32)),
     Expect { line: usize, name: String, op: String, value: f32 },
 }
 
@@ -29,6 +29,13 @@ fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
     Some(Step::Expect { line, name: name.into(), op: op.into(), value })
 }
 
+/// "1280x720"; pictures are drawn at twice the size, so no side may be over 4096.
+fn picture_size(text: &str) -> Option<(u32, u32)> {
+    let (width, height) = text.split_once('x')?;
+    let side = |s: &str| s.parse().ok().filter(|n| (1..=4096).contains(n));
+    Some((side(width)?, side(height)?))
+}
+
 fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     // PowerShell and Notepad may start a file with a byte-order mark
@@ -41,7 +48,8 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["print"] => Step::Print,
             ["look"] => Step::Look,
             ["stats"] => Step::Stats,
-            ["shot", file] => Step::Shot(file.to_string()),
+            ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
+            ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
                 let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
                 Step::Play(Input { turn, ..Default::default() }, 1)
@@ -80,6 +88,8 @@ mod tests {
         assert_eq!(super::parse("\u{feff}wait 1").unwrap().len(), 1);
         assert!(super::parse("wait 1\nfly 3").is_err());
         assert!(super::parse("expect z ~ 1").is_err());
+        assert!(super::parse("shot a.png 1280x720").is_ok());
+        assert!(super::parse("shot a.png 1280").is_err() && super::parse("shot a.png 0x720").is_err());
     }
 }
 
@@ -133,11 +143,12 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 );
                 cost = Some(stats);
             }
-            Step::Shot(file) => {
+            Step::Shot(file, (width, height)) => {
+                let (width, height) = (*width, *height);
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
-                let frame = r.capture(&world, WIDTH * 2, HEIGHT * 2);
-                let big = image::RgbaImage::from_raw(WIDTH * 2, HEIGHT * 2, frame.rgba).expect("a whole picture");
-                let small = image::imageops::resize(&big, WIDTH, HEIGHT, image::imageops::FilterType::Triangle);
+                let frame = r.capture(&world, width * 2, height * 2);
+                let big = image::RgbaImage::from_raw(width * 2, height * 2, frame.rgba).expect("a whole picture");
+                let small = image::imageops::resize(&big, width, height, image::imageops::FilterType::Triangle);
                 match small.save(file) {
                     Ok(()) => println!("shot frame={} file={file}", world.frame),
                     Err(e) => {

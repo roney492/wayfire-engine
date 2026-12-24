@@ -144,7 +144,7 @@ wayfire_engine::run(world);
 | `print` | position, grounded, clip count |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
-| `shot file.png` | save a picture |
+| `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `triangles` after `stats`) |
 
 ## Where it stands

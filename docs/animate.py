@@ -18,12 +18,12 @@ def record(name, steps, frame_ms, first=()):
     with tempfile.TemporaryDirectory() as folder:
         lines = ["wait 40", *first]
         for number, step in enumerate(steps):
-            lines += [step, f"shot {number:04}.png"]
+            lines += [step, f"shot {number:04}.png 1280x720"]
         script = pathlib.Path(folder, "script.txt")
         script.write_text("\n".join(lines), encoding="utf-8")
         subprocess.run([GAME, "--run", script], cwd=folder, check=True, stdout=subprocess.DEVNULL)
         frames = [
-            Image.open(pathlib.Path(folder, f"{number:04}.png")).convert("RGB").resize((640, 360), Image.LANCZOS)
+            Image.open(pathlib.Path(folder, f"{number:04}.png")).convert("RGB")
             for number in range(len(steps))
         ]
         out = ROOT / "docs" / f"{name}.webp"

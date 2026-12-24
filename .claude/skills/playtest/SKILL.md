@@ -28,7 +28,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `print` | one `state` line |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
-| `shot before.png` | saves a 960x540 picture; the folder must exist |
+| `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
 | `expect z > 149` | `==` `!=` `<` `<=` `>` `>=`; `==` may be left out: `expect grounded true` |
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any

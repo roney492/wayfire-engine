@@ -2,7 +2,7 @@
 
 use rapier3d::glamx::{Vec3, Vec4};
 
-use crate::render::{Frame, Renderer, projection};
+use crate::render::{Frame, Renderer, model_of, projection};
 use crate::{Input, World};
 
 const WIDTH: u32 = 960;
@@ -100,7 +100,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                     for (&(a, b), depth) in &world.clips {
                         if reported.insert((a, b)) {
                             warned += 1;
-                            let (a, b) = (&world.things[a].name, &world.things[b].name);
+                            let (a, b) = (world.name(a), world.name(b));
                             println!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
                         }
                     }
@@ -121,8 +121,10 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
             }
             Step::Shot(file) => {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
-                let frame = r.capture(&world, WIDTH, HEIGHT);
-                match image::save_buffer(file, &frame.rgba, WIDTH, HEIGHT, image::ColorType::Rgba8) {
+                let frame = r.capture(&world, WIDTH * 2, HEIGHT * 2);
+                let big = image::RgbaImage::from_raw(WIDTH * 2, HEIGHT * 2, frame.rgba).expect("a whole picture");
+                let small = image::imageops::resize(&big, WIDTH, HEIGHT, image::imageops::FilterType::Triangle);
+                match small.save(file) {
                     Ok(()) => println!("shot frame={} file={file}", world.frame),
                     Err(e) => {
                         eprintln!("cannot save {file}: {e}");
@@ -164,14 +166,17 @@ fn look(world: &World, frame: &Frame) {
     let (eye, target) = world.camera();
     let view = projection(eye, target, WIDTH as f32 / HEIGHT as f32);
     // one pass over the picture: pixel count and box for each id
-    let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); world.things.len() + 1];
+    let ids = world.things.len() + world.batches.len() + 2;
+    let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); ids];
     for (at, &id) in frame.ids.iter().enumerate() {
         let (x, y) = (at as u32 % WIDTH, at as u32 / WIDTH);
         let s = &mut seen[id as usize];
         *s = (s.0 + 1, s.1.min(x), s.2.min(y), s.3.max(x), s.4.max(y));
     }
-    for (thing, &(pixels, left, top, right, bottom)) in world.things.iter().zip(&seen[1..]) {
-        let pose = world.physics.bodies[thing.body].position();
+    let share = |pixels: u32| 100.0 * pixels as f32 / (WIDTH * HEIGHT) as f32;
+    for (index, thing) in world.things.iter().enumerate() {
+        let (pixels, left, top, right, bottom) = seen[index + 1];
+        let model = model_of(world, index);
         let name = &thing.name;
         if pixels > 0 {
             println!(
@@ -179,15 +184,15 @@ fn look(world: &World, frame: &Frame) {
                 world.frame,
                 right - left + 1,
                 bottom - top + 1,
-                100.0 * pixels as f32 / (WIDTH * HEIGHT) as f32,
-                eye.distance(pose.translation),
+                share(pixels),
+                eye.distance(model.w_axis.truncate()),
             );
         } else {
             // every corner behind, or every corner past the same edge; otherwise something is in front
             let corners: Vec<Vec4> = world.meshes[thing.mesh]
                 .vertices
                 .iter()
-                .map(|v| view * (pose * Vec3::from_array(v.pos)).extend(1.0))
+                .map(|v| view * model * Vec3::from_array(v.pos).extend(1.0))
                 .collect();
             let all = |out: fn(&Vec4) -> bool| corners.iter().all(out);
             let why = if all(|c| c.w <= 0.0) {
@@ -199,5 +204,14 @@ fn look(world: &World, frame: &Frame) {
             };
             println!("see frame={} name={name} share=0% why={why}", world.frame);
         }
+    }
+    // scenery is too much to list one by one: one line for each kind that shows
+    let mut kinds = std::collections::BTreeMap::new();
+    for (index, batch) in world.batches.iter().enumerate() {
+        *kinds.entry(batch.name.as_str()).or_insert(0) += seen[world.things.len() + 1 + index].0;
+    }
+    kinds.insert("grass", seen[ids - 1].0);
+    for (name, pixels) in kinds.into_iter().filter(|&(_, pixels)| pixels > 0) {
+        println!("see frame={} name={name} share={:.1}%", world.frame, share(pixels));
     }
 }

@@ -1,15 +1,19 @@
 //! Wayfire Engine: a small 3D engine whose runs can be scripted and checked without watching.
 //! A game builds a `World` and calls `run`.
 
+mod assets;
 mod render;
 mod script;
+mod skin;
 mod window;
 mod world;
 
+pub use assets::{load_model, simplified};
 pub use rapier3d::glamx as math;
+pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use render::Renderer;
 pub use script::run_script;
-pub use world::{DT, Input, Mesh, Terrain, Vertex, World};
+pub use world::{Batch, DT, Grass, Input, Look, Mesh, Motion, Terrain, Vertex, World};
 
 /// `--run FILE` plays a script with no window; with no arguments the game opens a window.
 pub fn run(world: World) {

@@ -1,10 +1,13 @@
 //! Farpost's valley on Wayfire Engine: the same ground, from the same seeds as farpost/world.gd.
 
-use std::path::PathBuf;
+mod flora;
+mod hiker;
+
+use std::path::{Path, PathBuf};
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
-use wayfire_engine::math::{Vec2, Vec3};
-use wayfire_engine::{Terrain, World};
+use wayfire_engine::math::{Mat4, Quat, Vec2, Vec3};
+use wayfire_engine::{ColliderBuilder, Mesh, Pose, SharedShape, Terrain, Vertex, World, load_model};
 
 const CELLS: usize = 512;
 const CELL: f32 = 2.0;
@@ -75,32 +78,148 @@ impl Valley {
     }
 }
 
+/// A picture from the assets, as a material.
+fn material(world: &mut World, assets: &Path, name: &str) -> Option<usize> {
+    let path = assets.join(name);
+    match image::open(&path) {
+        Ok(picture) => Some(world.add_material(picture.to_rgba8())),
+        Err(e) => {
+            eprintln!("using a plain colour: {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+fn textured_box(world: &mut World, half: Vec3, tint: [f32; 3], picture: Option<usize>) -> usize {
+    let mut mesh = Mesh::cuboid(half, tint);
+    mesh.material = picture;
+    world.add_mesh(mesh)
+}
+
+/// Birch Cottage: its door wall is where `at` says, and it runs away along +Z.
+fn cabin(world: &mut World, assets: &Path, at: Vec3) {
+    let wood = material(world, assets, "house/wall_wood_color.jpg");
+    let roof = material(world, assets, "house/roof_color.jpg");
+    let stone = material(world, assets, "house/stone_color.jpg");
+    let white = [1.0; 3];
+
+    let solid = |world: &mut World, name: &str, offset: Vec3, half: Vec3, turn: Quat, picture| {
+        let mesh = textured_box(world, half, white, picture);
+        let place = at + offset;
+        let shape = SharedShape::cuboid(half.x, half.y, half.z);
+        let model = Mat4::from_rotation_translation(turn, place);
+        world.add_static(name, mesh, model, Some((shape, Pose::from_parts(place, turn))));
+    };
+    let level = Quat::IDENTITY;
+    solid(world, "wall", Vec3::new(0.0, 1.3, 0.0), Vec3::new(3.0, 1.3, 0.2), level, wood);
+    solid(world, "back_wall", Vec3::new(0.0, 1.3, 4.6), Vec3::new(3.0, 1.3, 0.2), level, wood);
+    solid(world, "left_wall", Vec3::new(-2.8, 1.3, 2.3), Vec3::new(0.2, 1.3, 2.1), level, wood);
+    solid(world, "right_wall", Vec3::new(2.8, 1.3, 2.3), Vec3::new(0.2, 1.3, 2.1), level, wood);
+    solid(world, "chimney", Vec3::new(3.35, 2.3, 2.3), Vec3::new(0.35, 2.3, 0.5), level, stone);
+    // two slopes from the eaves to the ridge
+    let (run, rise) = (2.9f32, 1.75f32);
+    let slope = (rise / run).atan();
+    for (name, z, angle) in [("roof_front", 0.85, -slope), ("roof_back", 3.75, slope)] {
+        let half = Vec3::new(3.3, 0.07, run.hypot(rise) * 0.5);
+        solid(world, name, Vec3::new(0.0, 3.45, z), half, Quat::from_rotation_x(angle), roof);
+    }
+
+    // the triangles under the roof at both ends
+    for (name, x) in [("left_gable", -3.0f32), ("right_gable", 3.0)] {
+        let corner = |y: f32, z: f32| Vertex {
+            pos: [x, y, z],
+            normal: [x.signum(), 0.0, 0.0],
+            color: white,
+            uv: [z * 0.5, -y * 0.5],
+        };
+        let corners = vec![corner(2.6, -0.2), corner(2.6, 4.8), corner(4.2, 2.3)];
+        let mesh = world.add_mesh(Mesh::new(corners, vec![0, 1, 2], wood));
+        world.add_static(name, mesh, Mat4::from_translation(at), None);
+    }
+
+    // door and window sit on the wall's face, thinner than a clip that could be seen
+    let flat = |world: &mut World, name: &str, offset: Vec3, half: Vec3, tint, picture| {
+        let mesh = textured_box(world, half, tint, picture);
+        world.add_static(name, mesh, Mat4::from_translation(at + offset), None);
+    };
+    flat(world, "door", Vec3::new(1.6, 1.0, -0.2), Vec3::new(0.5, 1.0, 0.025), [0.3, 0.2, 0.14], wood);
+    flat(world, "window_frame", Vec3::new(-1.5, 1.45, -0.2), Vec3::new(0.62, 0.52, 0.015), [1.8, 1.7, 1.5], wood);
+    flat(world, "window", Vec3::new(-1.5, 1.45, -0.205), Vec3::new(0.52, 0.42, 0.018), [0.03, 0.05, 0.07], None);
+}
+
+/// A model with one mesh, moved so that its middle is at the origin, ready to be a prop.
+fn prop_model(world: &mut World, assets: &Path, name: &str) -> Option<(usize, Vec3)> {
+    let path = assets.join(format!("models/{name}/{name}.gltf"));
+    let mesh = match load_model(world, &path) {
+        Ok(meshes) => *meshes.first()?,
+        Err(e) => {
+            eprintln!("cannot load {}: {e}", path.display());
+            return None;
+        }
+    };
+    let mut vertices = world.mesh(mesh).vertices.clone();
+    let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+    for v in &vertices {
+        low = low.min(Vec3::from_array(v.pos));
+        high = high.max(Vec3::from_array(v.pos));
+    }
+    let middle = (low + high) * 0.5;
+    for v in &mut vertices {
+        v.pos = (Vec3::from_array(v.pos) - middle).to_array();
+    }
+    world.set_vertices(mesh, vertices);
+    Some((mesh, (high - low) * 0.5))
+}
+
+/// Things to run into on the way to the door.
+fn props(world: &mut World, assets: &Path, home: Vec3) {
+    let ground = |world: &World, x: f32, z: f32| world.height_at(x, z).unwrap_or(0.0);
+    let wood = material(world, assets, "house/wall_wood_color.jpg");
+    for (i, (dx, level)) in [(-0.8, 0), (0.0, 0), (0.8, 0), (-0.4, 1), (0.4, 1), (0.0, 2)].into_iter().enumerate() {
+        let (x, z) = (home.x + dx, home.z - 6.0);
+        let y = ground(world, x, z) + 0.37 + level as f32 * 0.72;
+        let mesh = textured_box(world, Vec3::splat(0.35), [1.0; 3], wood);
+        let shape = ColliderBuilder::cuboid(0.35, 0.35, 0.35).density(120.0);
+        world.add_prop(&format!("crate{i}"), mesh, Vec3::new(x, y, z), shape);
+    }
+    if let Some((mesh, half)) = prop_model(world, assets, "Barrel_01") {
+        for (i, (dx, dz)) in [(2.0, -6.0), (-2.1, -4.6), (-2.6, -1.0)].into_iter().enumerate() {
+            let (x, z) = (home.x + dx, home.z + dz);
+            let at = Vec3::new(x, ground(world, x, z) + half.y + 0.02, z);
+            let shape = ColliderBuilder::cylinder(half.y, half.x).density(90.0);
+            world.add_prop(&format!("barrel{i}"), mesh, at, shape);
+        }
+    }
+    if let Some((mesh, half)) = prop_model(world, assets, "wooden_stool_01") {
+        let (x, z) = (home.x - 1.5, home.z - 0.75);
+        let at = Vec3::new(x, ground(world, x, z) + half.y + 0.02, z);
+        world.add_prop("stool", mesh, at, ColliderBuilder::cuboid(half.x, half.y, half.z).density(200.0));
+    }
+}
+
 fn main() {
     let valley = Valley::new();
     let mut world = World::new();
     world.set_terrain(Terrain::from_fn(CELLS, CELL, |x, z| valley.height(x, z)));
-    let half = CELLS as f32 * CELL * 0.5;
-    world.add_decor("water", Vec3::new(0.0, -0.05, 0.0), Vec3::new(half, 0.05, half), [0.03, 0.12, 0.18]);
+    world.add_water(0.0, CELLS as f32 * CELL * 0.5);
+
+    // Pictures and models from polyhaven.com (CC0).
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/valley");
+    let (textures, assets) = (here.join("textures"), here.join("assets"));
+    let ground_set = |kind: &str| ["moss", "rock", "sand", "snow"].map(|n| textures.join(format!("{n}_{kind}.jpg")));
+    world.textures = Some(ground_set("color"));
+    world.normals = Some(ground_set("normal"));
+    world.sky = Some(assets.join("sky.hdr"));
 
     // Birch Cottage is at the first site; you start 11 m short of it, facing it.
     let home = valley.sites[0];
-    let ground = |world: &World, x: f32, z: f32| world.height_at(x, z).unwrap_or(0.0);
-    let wood = [0.30, 0.16, 0.06];
-    for (i, (dx, level)) in [(-0.8, 0), (0.0, 0), (0.8, 0), (-0.4, 1), (0.4, 1), (0.0, 2)].into_iter().enumerate() {
-        let (x, z) = (home.x + dx, home.z - 6.0);
-        let y = ground(&world, x, z) + 0.37 + level as f32 * 0.72;
-        world.add_box(&format!("crate{i}"), Vec3::new(x, y, z), Vec3::splat(0.35), wood, true);
-    }
-    let (x, z) = (home.x + 2.0, home.z - 6.0);
-    world.add_ball("ball", Vec3::new(x, ground(&world, x, z) + 0.5, z), 0.4, [0.05, 0.2, 0.5]);
-    let (x, z) = (home.x, home.z);
-    world.add_box("wall", Vec3::new(x, ground(&world, x, z) + 1.2, z), Vec3::new(3.0, 1.3, 0.2), [0.35, 0.33, 0.3], false);
+    cabin(&mut world, &assets, home);
+    props(&mut world, &assets, home);
+    flora::add(&mut world, &valley.sites, &assets);
     let start = home + Vec3::new(0.0, 0.0, -11.0);
-    world.add_player(Vec3::new(start.x, ground(&world, start.x, start.z), start.z), 0.0);
-
-    // Ground textures from polyhaven.com (CC0).
-    let pictures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/valley/textures");
-    world.textures = Some(["moss", "rock", "sand", "snow"].map(|n| pictures.join(format!("{n}_color.jpg"))));
+    let feet = world.height_at(start.x, start.z).unwrap_or(0.0);
+    world.add_player(Vec3::new(start.x, feet, start.z), 0.0);
+    hiker::add(&mut world);
     wayfire_engine::run(world);
 }
 

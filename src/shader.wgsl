@@ -1,32 +1,99 @@
-struct Camera { view_proj: mat4x4f, light: mat4x4f, sun: vec4f, eye: vec4f, sky: vec4f }
+struct Frame {
+    view_proj: mat4x4f,
+    inverse: mat4x4f,
+    light: mat4x4f,
+    sun: vec4f,           // direction to the sun; w is seconds since the start
+    eye: vec4f,
+    sky_light: vec4f,     // light falling from above
+    ground_light: vec4f,  // and coming back off the ground
+}
 
-@group(0) @binding(0) var<uniform> camera: Camera;
-@group(0) @binding(1) var ground: texture_2d_array<f32>;  // moss, rock, sand, snow
-@group(0) @binding(2) var smp: sampler;
-@group(0) @binding(3) var shadow_map: texture_depth_2d;
-@group(0) @binding(4) var shadow_smp: sampler_comparison;
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var ground_color: texture_2d_array<f32>;  // moss, rock, sand, snow
+@group(0) @binding(3) var ground_normal: texture_2d_array<f32>;
+@group(0) @binding(4) var sky: texture_2d<f32>;                 // already toned for the screen
+@group(0) @binding(5) var shadow_map: texture_depth_2d;
+@group(0) @binding(6) var shadow_smp: sampler_comparison;
+@group(1) @binding(0) var picture: texture_2d<f32>;
 
-/// The world as the sun sees it: only how far away each thing is.
-@vertex
-fn vs_shadow(
+const PI = 3.14159265;
+
+struct In {
     @location(0) pos: vec3f,
-    @location(3) m0: vec4f,
-    @location(4) m1: vec4f,
-    @location(5) m2: vec4f,
-    @location(6) m3: vec4f,
-) -> @builtin(position) vec4f {
-    return camera.light * mat4x4f(m0, m1, m2, m3) * vec4f(pos, 1.0);
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) uv: vec2f,
+    @location(4) m0: vec4f,
+    @location(5) m1: vec4f,
+    @location(6) m2: vec4f,
+    @location(7) m3: vec4f,
+    @location(8) thing: vec2u,  // id for `look`, and how to treat the surface
+}
+
+struct Out {
+    @builtin(position) clip: vec4f,
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) thing: vec2u,
+}
+
+fn placed(in: In) -> vec3f {
+    var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.pos, 1.0)).xyz;
+    if in.thing.y == 3u {  // grass leans with the wind, more at the tip
+        let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
+        world += vec3f(sway, 0.0, sway * 0.6);
+    }
+    return world;
+}
+
+@vertex
+fn vs(in: In) -> Out {
+    let world = placed(in);
+    var out: Out;
+    out.clip = frame.view_proj * vec4f(world, 1.0);
+    out.pos = world;
+    out.normal = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.normal, 0.0)).xyz;
+    out.color = in.color;
+    out.uv = in.uv;
+    out.thing = in.thing;
+    return out;
+}
+
+// ---- shadows ----
+
+struct ShadowOut {
+    @builtin(position) clip: vec4f,
+    @location(0) uv: vec2f,
+}
+
+@vertex
+fn vs_shadow(in: In) -> ShadowOut {
+    var out: ShadowOut;
+    out.clip = frame.light * vec4f(placed(in), 1.0);
+    out.uv = in.uv;
+    return out;
+}
+
+@fragment
+fn fs_shadow(in: ShadowOut) {
+    if textureSample(picture, smp, in.uv).a < 0.4 {
+        discard;
+    }
 }
 
 // 1 in the sun, 0 in shadow, softened over nine samples; past the map's edge all is lit.
 fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
-    let clip = camera.light * vec4f(pos + normal * 0.05, 1.0);
+    let clip = frame.light * vec4f(pos + normal * 0.05, 1.0);
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     var sum = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, uv + vec2f(f32(x), f32(y)) * texel, clip.z - 0.0005);
+            let at = uv + vec2f(f32(x), f32(y)) * texel;
+            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, clip.z - 0.0006);
         }
     }
     if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z > 1.0 {
@@ -35,35 +102,34 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
     return sum / 9.0;
 }
 
-struct Out {
-    @builtin(position) clip: vec4f,
-    @location(0) pos: vec3f,
-    @location(1) normal: vec3f,
-    @location(2) color: vec3f,
-    @location(3) @interpolate(flat) thing: vec2u,  // id, is ground
+// ---- light, sky and haze ----
+
+fn sky_at(d: vec3f) -> vec3f {
+    let uv = vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
+    return textureSampleLevel(sky, smp, uv, 0.0).rgb;
 }
 
-@vertex
-fn vs(
-    @location(0) pos: vec3f,
-    @location(1) normal: vec3f,
-    @location(2) color: vec3f,
-    @location(3) m0: vec4f,
-    @location(4) m1: vec4f,
-    @location(5) m2: vec4f,
-    @location(6) m3: vec4f,
-    @location(7) thing: vec2u,
-) -> Out {
-    let model = mat4x4f(m0, m1, m2, m3);
-    let world = model * vec4f(pos, 1.0);
-    var out: Out;
-    out.clip = camera.view_proj * world;
-    out.pos = world.xyz;
-    out.normal = (model * vec4f(normal, 0.0)).xyz;
-    out.color = color;
-    out.thing = thing;
-    return out;
+fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
+    return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
+
+fn hazed(color: vec3f, pos: vec3f) -> vec3f {
+    let away = pos - frame.eye.xyz;
+    let fog = 1.0 - exp(-pow(length(away) * 0.0021, 1.6));
+    let flat_way = normalize(vec3f(away.x, 0.0, away.z));
+    return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
+}
+
+fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
+    let facing = dot(normal, frame.sun.xyz);
+    // leaves let some light through from behind
+    let direct = max(facing, 0.0) + through * max(-facing, 0.0);
+    let sun = direct * sunlit(pos, normal) * vec3f(2.5, 2.25, 1.9);
+    let around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
+    return albedo * (sun + around);
+}
+
+// ---- the ground ----
 
 fn hash(p: vec2f) -> f32 {
     // whole numbers in, whole-number hash: a sin() hash leaves seams between cells on some cards
@@ -79,26 +145,11 @@ fn noise(p: vec2f) -> f32 {
 }
 
 fn layer(uv: vec2f, n: i32) -> vec3f {
-    return textureSample(ground, smp, uv, n).rgb;
+    return textureSample(ground_color, smp, uv, n).rgb;
 }
 
-// Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
-fn terrain(pos: vec3f, normal: vec3f) -> vec3f {
-    let p = pos.xz;
-    let fine = noise(p * 0.21);
-    let broad = noise(p * 0.017);
-    var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
-    moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.72, 0.64, 0.42), smoothstep(0.25, 0.75, broad));
-    var w = pow(abs(normal), vec3f(4.0));
-    w /= w.x + w.y + w.z;
-    let rock = (layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z) * 0.72;
-    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, normal.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
-    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
-    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, normal.y);
-    var color = mix(moss, rock, rocky);
-    color = mix(color, layer(p / 4.0, 2) * 0.8, sandy);
-    color = mix(color, layer(p / 8.0, 3), snowy);
-    return color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y));
+fn bump(uv: vec2f, n: i32) -> vec3f {
+    return textureSample(ground_normal, smp, uv, n).rgb;
 }
 
 struct Targets {
@@ -106,19 +157,101 @@ struct Targets {
     @location(1) id: u32,
 }
 
+// Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
 @fragment
-fn fs(in: Out) -> Targets {
-    let normal = normalize(in.normal);
-    // the ground is sampled for every pixel so that texture mip levels stay defined
-    let soil = terrain(in.pos, normal);
-    let albedo = select(in.color, soil, in.thing.y == 1u);
-    // ponytail: one shadow map round the player; cascades when far shadows are wanted
-    let sun = max(dot(normal, camera.sun.xyz), 0.0) * sunlit(in.pos, normal) * vec3f(2.0, 1.85, 1.6);
-    let ambient = mix(vec3f(0.22, 0.2, 0.18), vec3f(0.42, 0.52, 0.68), normal.y * 0.5 + 0.5);
-    let lit = albedo * (sun + ambient);
-    let fog = 1.0 - exp(-pow(distance(in.pos, camera.eye.xyz) * 0.0022, 2.0));
+fn fs_ground(in: Out) -> Targets {
+    let base = normalize(in.normal);
+    let pos = in.pos;
+    let p = pos.xz;
+    let fine = noise(p * 0.21);
+    let broad = noise(p * 0.017);
+    var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
+    moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+    var w = pow(abs(base), vec3f(4.0));
+    w /= w.x + w.y + w.z;
+    let rock = (layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z) * 0.72;
+    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
+    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
+    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
+    var color = mix(moss, rock, rocky);
+    color = mix(color, layer(p / 4.0, 2) * 0.8, sandy);
+    color = mix(color, layer(p / 8.0, 3), snowy);
+
+    var tilt = mix(bump(p / 6.0, 0), bump(p / 11.0, 1), rocky);
+    tilt = mix(tilt, bump(p / 4.0, 2), sandy);
+    tilt = mix(tilt, bump(p / 8.0, 3), snowy) * 2.0 - 1.0;
+    let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
+    let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
+    let normal = normalize(tangent * tilt.x + bitangent * tilt.y + base * max(tilt.z, 0.2));
+
+    let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y));  // wet at the waterline
     var out: Targets;
-    out.color = vec4f(mix(lit, camera.sky.rgb, fog), 1.0);
+    out.color = vec4f(hazed(toned(lit(albedo, normal, pos, 0.0)), pos), 1.0);
     out.id = in.thing.x;
+    return out;
+}
+
+// ---- models, grass and water ----
+
+@fragment
+fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv);
+    if texel.a < 0.4 {
+        discard;
+    }
+    var color: vec3f;
+    let view = normalize(frame.eye.xyz - in.pos);
+    if in.thing.y == 2u {  // water: dark below, the sky off the top, more of it at a low angle
+        let t = frame.sun.w;
+        let p = in.pos.xz;
+        let ripple = vec2f(
+            noise(p * 0.9 + vec2f(t * 0.35, t * 0.2)) - noise(p * 1.7 - vec2f(t * 0.3, 0.0)),
+            noise(p * 1.1 - vec2f(t * 0.25, t * 0.4)) - noise(p * 1.9 + vec2f(0.0, t * 0.3)));
+        let normal = normalize(vec3f(ripple.x * 0.14, 1.0, ripple.y * 0.14));
+        let mirror = 0.03 + 0.97 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
+        var bounce = reflect(-view, normal);
+        bounce.y = abs(bounce.y);
+        let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 220.0) * sunlit(in.pos, normal);
+        color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror) + vec3f(glint);
+    } else if in.thing.y == 3u {  // grass: darker at the root, lit as the ground it stands on
+        let albedo = in.color * mix(0.45, 1.35, in.uv.y);
+        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
+    } else {
+        var normal = normalize(in.normal);
+        if !front {
+            normal = -normal;
+        }
+        // cut-out pictures are leaves and fronds: let the light through them
+        let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
+        color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
+    }
+    var out: Targets;
+    out.color = vec4f(hazed(color, in.pos), 1.0);
+    out.id = in.thing.x;
+    return out;
+}
+
+// ---- the sky behind everything ----
+
+struct SkyOut {
+    @builtin(position) clip: vec4f,
+    @location(0) ndc: vec2f,
+}
+
+@vertex
+fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    var out: SkyOut;
+    out.clip = vec4f(p, 1.0, 1.0);
+    out.ndc = p;
+    return out;
+}
+
+@fragment
+fn fs_sky(in: SkyOut) -> Targets {
+    let far = frame.inverse * vec4f(in.ndc, 1.0, 1.0);
+    var out: Targets;
+    out.color = vec4f(sky_at(normalize(far.xyz / far.w - frame.eye.xyz)), 1.0);
+    out.id = 0u;
     return out;
 }

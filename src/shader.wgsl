@@ -87,14 +87,14 @@ fn fs_shadow(in: ShadowOut) {
 
 // 1 in the sun, 0 in shadow, softened over nine samples; past the map's edge all is lit.
 fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
-    let clip = frame.light * vec4f(pos + normal * 0.05, 1.0);
+    let clip = frame.light * vec4f(pos + normal * 0.03, 1.0);
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     var sum = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = uv + vec2f(f32(x), f32(y)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, clip.z - 0.0006);
+            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, clip.z - 0.0002);
         }
     }
     if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z > 1.0 {
@@ -182,7 +182,9 @@ fn fs_ground(in: Out) -> Targets {
     moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
     var w = pow(abs(base), vec3f(4.0));
     w /= w.x + w.y + w.z;
-    let rock = (layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z) * 0.72;
+    let near_rock = layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z;
+    let far_rock = layer(pos.zy / 47.0, 1) * w.x + layer(p / 47.0, 1) * w.y + layer(pos.xy / 47.0, 1) * w.z;
+    let rock = mix(near_rock, far_rock, 0.45) * 0.72;
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
     let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
     let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
@@ -231,14 +233,14 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         let mirror = 0.03 + 0.97 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
         var bounce = reflect(-view, normal);
         bounce.y = abs(bounce.y);
-        let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 220.0) * sunlit(in.pos, normal);
+        let glint = 0.3 * pow(max(dot(bounce, frame.sun.xyz), 0.0), 600.0) * sunlit(in.pos, normal);
         color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror) + vec3f(glint);
     } else if in.thing.y == 3u {  // grass: darker at the root, lit as the ground it stands on
         let albedo = in.color * mix(0.45, 1.35, in.uv.y);
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
     } else {
         var normal = normalize(in.normal);
-        if !front {
+        if !front && in.thing.y != 4u {
             normal = -normal;
         }
         normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);

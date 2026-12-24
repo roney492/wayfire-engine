@@ -35,8 +35,8 @@ struct Instance {
 }
 
 struct Uploaded {
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
+    /// Vertices and indices on the card, from the first time the mesh is drawn.
+    buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
     count: u32,
     /// Distance of the farthest vertex from the mesh's origin.
     radius: f32,
@@ -166,6 +166,26 @@ fn target(
     })
 }
 
+/// The next mip level down. Each colour counts for as much as it is solid, so that what is cut
+/// away does not darken the edges of leaves.
+fn halved(picture: &RgbaImage) -> RgbaImage {
+    let (width, height) = picture.dimensions();
+    RgbaImage::from_fn((width / 2).max(1), (height / 2).max(1), |x, y| {
+        let (mut sum, mut weights) = ([0.0f32; 4], 0.0);
+        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let p = picture.get_pixel((x * 2 + dx).min(width - 1), (y * 2 + dy).min(height - 1)).0;
+            let weight = p[3] as f32 + 0.5;
+            for c in 0..3 {
+                sum[c] += p[c] as f32 * weight;
+            }
+            sum[3] += p[3] as f32;
+            weights += weight;
+        }
+        let channel = |v: f32| (v + 0.5) as u8;
+        image::Rgba([channel(sum[0] / weights), channel(sum[1] / weights), channel(sum[2] / weights), channel(sum[3] / 4.0)])
+    })
+}
+
 /// Pictures of one size as the layers of a texture, with mip levels.
 fn texture(
     device: &wgpu::Device,
@@ -211,8 +231,7 @@ fn texture(
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
             if level + 1 < levels {
-                let (w, h) = ((w / 2).max(1), (h / 2).max(1));
-                picture = image::imageops::resize(&picture, w, h, image::imageops::FilterType::Triangle);
+                picture = halved(&picture);
             }
         }
     }
@@ -539,15 +558,16 @@ impl Renderer {
             let radius = |v: &[Vertex]| v.iter().map(|v| Vec3::from_array(v.pos).length_squared()).fold(0.0, f32::max).sqrt();
             if i == self.meshes.len() {
                 self.meshes.push(Uploaded {
-                    vertices: filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
-                    indices: filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX),
+                    buffers: None,
                     count: mesh.indices.len() as u32,
                     radius: radius(&mesh.vertices),
                     revision: mesh.revision,
                 });
             } else if self.meshes[i].revision != mesh.revision {
                 // ponytail: only the vertices may change, and not their number
-                self.queue.write_buffer(&self.meshes[i].vertices, 0, vertices);
+                if let Some((on_card, _)) = &self.meshes[i].buffers {
+                    self.queue.write_buffer(on_card, 0, vertices);
+                }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].revision = mesh.revision;
             }
@@ -646,6 +666,17 @@ impl Renderer {
         let (eye, at) = world.camera();
         let view_proj = projection(eye, at, width as f32 / height as f32);
         let (instances, visible, casters) = self.gather(world, eye, at, view_proj);
+        for run in visible.iter().chain(&casters) {
+            if self.meshes[run.mesh].buffers.is_none() {
+                let mesh = &world.meshes[run.mesh];
+                let vertices = bytemuck::cast_slice(&mesh.vertices);
+                let indices = bytemuck::cast_slice(&mesh.indices);
+                self.meshes[run.mesh].buffers = Some((
+                    filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
+                    filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
+                ));
+            }
+        }
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
@@ -669,9 +700,10 @@ impl Renderer {
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
             let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m]);
+            let Some((vertices, indices)) = &mesh.buffers else { return };
             pass.set_bind_group(1, picture, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(run.part.clone().unwrap_or(0..mesh.count), 0, run.from..run.to);
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -841,6 +873,15 @@ mod tests {
     use rapier3d::glamx::Vec3;
 
     use super::*;
+
+    #[test]
+    fn what_is_cut_away_does_not_colour_the_smaller_copies() {
+        let mut picture = RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 0]));
+        picture.put_pixel(0, 0, image::Rgba([200, 100, 0, 255]));
+        let [r, g, b, a] = halved(&picture).get_pixel(0, 0).0;
+        assert!(r > 195 && g > 97 && b == 0, "the leaf keeps its colour: {r} {g} {b}");
+        assert_eq!(a, 64);
+    }
 
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.
     #[test]

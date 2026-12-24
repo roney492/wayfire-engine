@@ -105,6 +105,8 @@ pub enum Look {
     Water,
     /// Lit like the ground under it and moved by the wind; `uv.y` is 0 at the root and 1 at the tip.
     Grass,
+    /// Leaf cards whose normals round off the whole crown: lit the same from either side.
+    Foliage,
 }
 
 /// Many copies of one thing that never moves: drawn together, left out when out of sight.

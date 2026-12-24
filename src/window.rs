@@ -44,6 +44,8 @@ struct App {
     stop_after: Option<u32>,
     drawn: u32,
     started: Instant,
+    /// How long the first frame took: that is when meshes and pictures go to the card.
+    loading: f32,
 }
 
 impl ApplicationHandler for App {
@@ -134,13 +136,21 @@ impl ApplicationHandler for App {
                         screen.renderer.draw(&self.world, size, &screen.color, Some(&shown), None, &screen.depth);
                         screen.renderer.queue.present(texture);
                         self.drawn += 1;
+                        if self.drawn == 1 {
+                            // the frame rate is counted from here, not from the loading
+                            self.loading = self.started.elapsed().as_secs_f32();
+                            self.started = Instant::now();
+                        }
                     }
                     Next::Outdated | Next::Lost => screen.resize(screen.config.width, screen.config.height),
                     _ => {}
                 }
                 if self.stop_after.is_some_and(|n| self.drawn >= n) {
-                    let fps = self.drawn as f32 / self.started.elapsed().as_secs_f32();
-                    println!("window frames={} fps={fps:.0} world_frames={}", self.drawn, self.world.frame);
+                    let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
+                    println!(
+                        "window frames={} first_frame_s={:.1} fps={fps:.0} world_frames={}",
+                        self.drawn, self.loading, self.world.frame,
+                    );
                     events.exit();
                 }
             }
@@ -168,6 +178,7 @@ pub(crate) fn open(world: World) {
         stop_after: std::env::var("WAYFIRE_FRAMES").ok().and_then(|v| v.parse().ok()),
         drawn: 0,
         started: Instant::now(),
+        loading: 0.0,
     };
     events.run_app(&mut app).expect("the window failed");
 }

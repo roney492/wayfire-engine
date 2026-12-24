@@ -2,6 +2,7 @@
 
 mod flora;
 mod hiker;
+mod sounds;
 
 use std::path::{Path, PathBuf};
 
@@ -207,6 +208,7 @@ fn main() {
     let feet = world.height_at(start.x, start.z).unwrap_or(0.0);
     world.add_player(Vec3::new(start.x, feet, start.z), 0.0);
     hiker::add(&mut world);
+    sounds::add(&mut world, &assets);
     wayfire_engine::run(world);
 }
 

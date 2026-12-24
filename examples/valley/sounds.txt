@@ -1,0 +1,20 @@
+# What is heard on the way to the cottage: wind and birds, steps, a jump and its landing, knocks.
+wait 30
+expect grounded true
+expect heard.knock == 0
+expect loop.wind > 0
+# the river is over 200 m from the cottage
+expect loop.water == 0
+listen
+forward 90
+expect heard.step_grass >= 3
+listen
+jump 1
+wait 70
+expect heard.land == 1
+listen
+forward+run 150
+wait 60
+expect heard.knock > 0
+listen
+expect clips 0

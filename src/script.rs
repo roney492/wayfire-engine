@@ -13,6 +13,7 @@ enum Step {
     Print,
     Look,
     Stats,
+    Listen,
     Shot(String, (u32, u32)),
     Expect { line: usize, name: String, op: String, value: f32 },
 }
@@ -48,6 +49,7 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["print"] => Step::Print,
             ["look"] => Step::Look,
             ["stats"] => Step::Stats,
+            ["listen"] => Step::Listen,
             ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
             ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
@@ -88,6 +90,7 @@ mod tests {
         assert_eq!(super::parse("\u{feff}wait 1").unwrap().len(), 1);
         assert!(super::parse("wait 1\nfly 3").is_err());
         assert!(super::parse("expect z ~ 1").is_err());
+        assert!(super::parse("listen\nexpect heard.knock > 0\nexpect loop.wind >= 0.1").is_ok());
         assert!(super::parse("shot a.png 1280x720").is_ok());
         assert!(super::parse("shot a.png 1280").is_err() && super::parse("shot a.png 0x720").is_err());
     }
@@ -143,6 +146,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 );
                 cost = Some(stats);
             }
+            Step::Listen => listen(&mut world),
             Step::Shot(file, (width, height)) => {
                 let (width, height) = (*width, *height);
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
@@ -190,6 +194,23 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
         world.fingerprint()
     );
     i32::from(failed > 0)
+}
+
+/// Say what was played since the last `listen`, and which loops can be heard now.
+fn listen(world: &mut World) {
+    let line = |kind: &str, frame: u64, name: &str, distance: f32, volume: f32, pan: f32| {
+        // adding zero turns -0.00 into 0.00
+        println!("{kind} frame={frame} name={name} distance={distance:.1} volume={volume:.2} pan={:.2}", pan + 0.0);
+    };
+    for h in std::mem::take(&mut world.sounds.new) {
+        line("hear", h.frame, &h.name, h.distance, h.volume, h.pan);
+    }
+    for (name, &(at, volume)) in &world.sounds.loops {
+        let (distance, volume, pan) = world.hearing(at, volume);
+        if volume > 0.0 {
+            line("loop", world.frame, name, distance, volume, pan);
+        }
+    }
 }
 
 /// Say in words what is on the screen.

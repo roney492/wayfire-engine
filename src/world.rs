@@ -1,12 +1,14 @@
 //! Things, terrain, scenery, the player, and the check that nothing goes through anything.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use image::RgbaImage;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
+
+use crate::sound::Sounds;
 
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
@@ -17,6 +19,9 @@ const HOVER: f32 = 0.018;
 const CLIP_DEPTH: f32 = 0.03;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
 const CLIP_FRAMES: u32 = 3;
+/// A loose thing whose contact pushes this much harder than a frame ago, over its mass, was struck.
+/// Things put down a few centimetres up, as a stack is, settle at about 1.1.
+const HIT_SPEED: f32 = 1.3;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -249,6 +254,15 @@ pub(crate) struct Player {
     speed: f32,
 }
 
+/// A loose thing struck hard this frame.
+#[derive(Clone)]
+pub struct Hit {
+    pub name: String,
+    pub at: Vec3,
+    /// How hard: the jump in the contact's push over the thing's mass, in metres a second.
+    pub speed: f32,
+}
+
 /// What an animation needs to know about the player this frame.
 #[derive(Clone, Copy)]
 pub struct Motion {
@@ -317,6 +331,10 @@ pub struct World {
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.
     pub(crate) clips: BTreeMap<(usize, usize), f32>,
+    pub(crate) sounds: Sounds,
+    hits: Vec<Hit>,
+    /// What each touching pair pushed with in the last frame.
+    pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
 }
 
 impl World {
@@ -430,12 +448,21 @@ impl World {
 
     /// The height of whatever solid is under a point, the player aside: ground, a step, a crate.
     pub fn floor_below(&self, from: Vec3) -> Option<f32> {
+        self.solid_below(from).map(|(_, y)| y)
+    }
+
+    /// The name of that solid: what is underfoot.
+    pub fn name_below(&self, from: Vec3) -> Option<&str> {
+        self.solid_below(from).map(|(collider, _)| self.name(self.physics.colliders[collider].user_data as usize))
+    }
+
+    fn solid_below(&self, from: Vec3) -> Option<(ColliderHandle, f32)> {
         let mut filter = QueryFilter::default();
         if let Some(player) = &self.player {
             filter = filter.exclude_collider(player.collider);
         }
-        let (_, down) = self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 100.0, true, filter)?;
-        Some(from.y - down)
+        let (collider, down) = self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 100.0, true, filter)?;
+        Some((collider, from.y - down))
     }
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.
@@ -535,6 +562,7 @@ impl World {
         self.walk(input);
         self.physics.step();
         self.check_clips();
+        self.find_hits();
         self.grow_grass();
         let mut animators = std::mem::take(&mut self.animators);
         for animate in &mut animators {
@@ -542,6 +570,41 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+    }
+
+    /// The loose things struck in the last frame.
+    pub fn hits(&self) -> &[Hit] {
+        &self.hits
+    }
+
+    fn find_hits(&mut self) {
+        self.hits.clear();
+        let mut pressed = HashMap::new();
+        for pair in self.physics.contact_pairs() {
+            let push = pair.total_impulse_magnitude();
+            if push <= 0.0 {
+                continue;
+            }
+            let key = (pair.collider1, pair.collider2);
+            let jump = push - self.pressed.get(&key).copied().unwrap_or(0.0);
+            pressed.insert(key, push);
+            let loose = [pair.collider1, pair.collider2].into_iter().find_map(|c| {
+                let collider = &self.physics.colliders[c];
+                let body = &self.physics.bodies[collider.parent()?];
+                body.is_dynamic().then_some((collider, body))
+            });
+            let Some((collider, body)) = loose else { continue };
+            let (at, speed) = (body.translation(), jump / body.mass());
+            if speed <= HIT_SPEED {
+                continue;
+            }
+            // one blow for a thing, however many it touches at once
+            match self.hits.iter_mut().find(|h| h.at == at) {
+                Some(hit) => hit.speed = hit.speed.max(speed),
+                None => self.hits.push(Hit { name: self.names[collider.user_data as usize].clone(), at, speed }),
+            }
+        }
+        self.pressed = pressed;
     }
 
     fn grow_grass(&mut self) {
@@ -663,8 +726,16 @@ impl World {
         (eye, target)
     }
 
-    /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z` ...
+    /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`,
+    /// `heard.knock` (times played), `loop.wind` (volume now) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
+        if let Some(sound) = name.strip_prefix("heard.") {
+            return self.sounds.known.get(sound).map(|s| s.played as f32);
+        }
+        if let Some(sound) = name.strip_prefix("loop.") {
+            self.sounds.known.get(sound)?;
+            return Some(self.sounds.loops.get(sound).map_or(0.0, |&(at, volume)| self.hearing(at, volume).1));
+        }
         match name {
             "frame" => return Some(self.frame as f32),
             "clips" => return Some(self.clips.len() as f32),

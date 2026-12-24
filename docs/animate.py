@@ -13,10 +13,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 GAME = ROOT / "target" / "release" / "examples" / ("valley.exe" if sys.platform == "win32" else "valley")
 
 
-def record(name, steps, frame_ms):
+def record(name, steps, frame_ms, first=()):
     """Run the steps, take a picture after each, and join the pictures into an animation."""
     with tempfile.TemporaryDirectory() as folder:
-        lines = ["wait 40"]
+        lines = ["wait 40", *first]
         for number, step in enumerate(steps):
             lines += [step, f"shot {number:04}.png"]
         script = pathlib.Path(folder, "script.txt")
@@ -35,3 +35,5 @@ def record(name, steps, frame_ms):
 record("walk", ["wait 3"] * 8 + ["forward+run 3"] * 44 + ["turn 10"] * 18 + ["wait 3"] * 10, 50)
 # once round the valley
 record("valley", ["turn 5"] * 72, 80)
+# down to the water, then look along the shore
+record("lake", ["turn -2.5"] * 40 + ["wait 3"] * 8, 80, first=["turn -90", "forward+run 360", "wait 30"])

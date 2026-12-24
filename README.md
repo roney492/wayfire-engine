@@ -1,6 +1,6 @@
 <h1 align="center">Wayfire Engine</h1>
 
-<p align="center"><b>A small 3D game engine in Rust that can be tested without watching it.</b></p>
+<p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>
 
 <p align="center">
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white">
@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/walk.webp" width="800" alt="A character runs through a stack of crates into a wall, then turns round to look at them">
+  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates to a cabin door, then turns round to look at the woods">
 </p>
 
 <p align="center"><sub>Every frame here was made by a text script, with no window open.</sub></p>
@@ -20,14 +20,30 @@
 
 | | |
 |---|---|
-| 🏔️ **Terrain** | A 1 km valley from noise seeds, with four ground textures blended by height and slope |
-| 🧱 **Physics** | Walking, jumping, climbing small steps, and crates and balls you can push |
-| ☀️ **Light** | One sun, soft-edged shadows, distance haze |
-| 🎮 **Play** | A third-person camera that stops at walls and hills |
+| 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
+| 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
+| 🧍 **Characters** | Rigged glTF models, with recorded walking and running |
+| 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
+| 🧱 **Physics** | Walking, jumping, small steps, and crates and barrels you can push |
+| ☀️ **Light** | Sun and sky read from a photograph, soft shadows, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
-| 👁️ **Sight in words** | `look` says what is on screen, and why something is not |
-| 🚨 **Clip detection** | Reports two things that stay more than 3 cm inside each other |
+| 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
+| 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint |
+
+## AI-native
+
+Wayfire works best with an AI coding agent. A game runs from a text script with no window and answers in
+text: what is on screen and why something is not, what goes into what, whether expected values hold, and a
+fingerprint of the final state. So an agent can build and test a game without watching it.
+
+Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `CLAUDE.md` and three skills:
+
+| Skill | For |
+|---|---|
+| `/playtest` | script a run, read it, turn a bug into a failing script |
+| `/build-a-game` | make a world with the `World` API |
+| `/measure` | memory and frame cost against the scoreboard |
 
 ## Tests that answer in text
 
@@ -46,11 +62,12 @@ expect z < 149.6     # stopped by the wall, not through it
 What comes back (shortened):
 
 ```text
-see frame=30 name=crate0 screen=500,251 size=35x40 share=0.2% distance=10.2
-see frame=30 name=crate1 share=0% why=covered
-see frame=30 name=wall screen=388,162 size=184x76 share=2.2% distance=15.9
-state frame=490 x=-200.742 y=15.406 z=149.482 grounded=1.000 clips=0.000
-done frames=490 expects=6 failed=0 warnings=0 state=8282650ba242274e
+see frame=30 name=crate0 screen=502,253 size=38x42 share=0.3% distance=9.4
+see frame=30 name=wall screen=383,163 size=194x81 share=1.6% distance=15.1
+see frame=30 name=leaves share=15.0%
+see frame=30 name=grass share=8.6%
+state frame=490 x=-200.602 y=15.406 z=149.482 grounded=1.000 clips=0.000
+done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
 ```
 
 This is made for coding agents and CI: no screenshots to read, and a failed `expect` gives a failing exit code.
@@ -58,11 +75,18 @@ This is made for coding agents and CI: no screenshots to read, and a failed `exp
 ## The valley
 
 <p align="center">
-  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: mountains, a lake, crates and a wall">
+  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a log cabin, pine woods and rocky hills">
+</p>
+
+<p align="center">
+  <img src="docs/lake.webp" width="800" alt="A hiker at a lake shore, with woods on the far bank">
 </p>
 
 The first game on the engine is the valley from *Farpost*, the game it is being built for. The ground is
-checked against heights printed by Godot at 90 points.
+checked against heights printed by Godot at 90 points. The textures and models are CC0.
+
+The hiker and the recorded walk belong to *Farpost* and are not in this repo: without them the player is a
+capsule, and everything else is the same.
 
 ## Try it
 
@@ -97,6 +121,7 @@ flowchart LR
     W --> D["render.rs + shader.wgsl<br/>colour and thing id per pixel"]
     D --> R
     D --> N
+    M["assets.rs, skin.rs<br/>models and characters"] --> W
 ```
 
 A game builds a `World`, then calls `run`:
@@ -116,28 +141,39 @@ wayfire_engine::run(world);
 | `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`) |
 | `turn 90` | turn right, in degrees |
 | `print` | position, grounded, clip count |
-| `look` | each thing on screen, or why it is not seen |
+| `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
+| `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png` | save a picture |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `triangles` after `stats`) |
 
 ## Where it stands
 
-The goal is to match and then beat Godot and Unreal, one measured row at a time. Today it is a small, early
-engine: far behind both on lighting, characters, model loading, sound, editor and platforms.
+The goal is to match and then beat Godot and Unreal, one measured row at a time. It is still a young engine:
+behind both on lighting, animation, sound, editor and platforms.
 
-Where it is ahead of Godot on the same small test scene:
+The valley above, on a GTX 1650:
 
-| Committed memory | Wayfire | Godot 4.6.3 |
+| | |
+|---|---|
+| Game in a window, 1280x720 | 60 frames a second (the screen's limit), 890 MB committed |
+| Drawn at the start | about 1.2 million triangles, 7 ms a frame |
+| Physics test, nothing drawn | 94 MB committed |
+
+Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:
+
+| Committed memory | Wayfire | Godot |
 |---|---|---|
 | Physics test, no window | 28 MB | 343 MB |
 | Game in a window | 424 MB | 883 MB or more |
 
-It does much less than Godot, so these numbers will rise as features arrive. The full table, losses included,
-is in [SCOREBOARD.md](SCOREBOARD.md).
+Godot has not been measured on the full valley, so the first table is not a comparison. The whole list,
+losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## Next
 
-- [ ] Load glTF models
-- [ ] Skinned characters and walking animation
-- [ ] Longer shadows, ambient occlusion, grass
+- [x] glTF models, with normal maps and levels of detail
+- [x] Rigged characters with walking and running
+- [x] Trees, rocks and grass
+- [ ] Shadows beyond 45 m and ambient occlusion
+- [ ] Feet that follow slopes, and jumping
 - [ ] Sound and gamepad

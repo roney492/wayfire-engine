@@ -6,6 +6,7 @@ use std::path::Path;
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3};
 
+use crate::world::Picture;
 use crate::{Mesh, Vertex, World};
 
 pub(crate) const TEXTURE_LIMIT: u32 = 1024;
@@ -24,32 +25,53 @@ pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Er
     Ok((file, buffers))
 }
 
-/// A material's colour picture. A cut-out material whose picture is a JPEG keeps its holes in a
-/// second file named like it with `_alpha_` for `_diff_`, as Poly Haven ships them.
-pub(crate) fn base_color(path: &Path, buffers: &[Vec<u8>], material: &gltf::Material) -> Option<RgbaImage> {
+fn shrunk(picture: image::DynamicImage) -> RgbaImage {
+    let picture = picture.to_rgba8();
+    if picture.width() <= TEXTURE_LIMIT && picture.height() <= TEXTURE_LIMIT {
+        return picture;
+    }
+    image::imageops::resize(&picture, TEXTURE_LIMIT, TEXTURE_LIMIT, image::imageops::FilterType::Triangle)
+}
+
+/// How to read one of a model's pictures later; none when its file is not there.
+/// A cut-out picture that is a JPEG keeps its holes in a second file named like it with `_alpha_`
+/// for `_diff_`, as Poly Haven ships them.
+fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool) -> Option<Picture> {
     let folder = path.parent().unwrap_or(Path::new("."));
-    let source = material.pbr_metallic_roughness().base_color_texture()?.texture().source().source();
-    let (picture, uri) = match source {
+    match texture.source().source() {
         gltf::image::Source::View { view, .. } => {
-            let bytes = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?;
-            (image::load_from_memory(bytes).ok()?, None)
+            let bytes = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec();
+            Some(Box::new(move || image::load_from_memory(&bytes).ok().map(shrunk)))
         }
-        gltf::image::Source::Uri { uri, .. } => (image::open(folder.join(uri)).ok()?, Some(uri)),
-    };
-    let mut picture = picture.to_rgba8();
-    if picture.width() > TEXTURE_LIMIT || picture.height() > TEXTURE_LIMIT {
-        picture = image::imageops::resize(&picture, TEXTURE_LIMIT, TEXTURE_LIMIT, image::imageops::FilterType::Triangle);
-    }
-    if material.alpha_mode() == gltf::material::AlphaMode::Mask
-        && let Some(uri) = uri.filter(|u| u.contains("_diff_"))
-        && let Ok(holes) = image::open(folder.join(uri.replace("_diff_", "_alpha_")))
-    {
-        let holes = holes.resize_exact(picture.width(), picture.height(), image::imageops::FilterType::Triangle).to_luma8();
-        for (pixel, hole) in picture.pixels_mut().zip(holes.pixels()) {
-            pixel.0[3] = hole.0[0];
+        gltf::image::Source::Uri { uri, .. } => {
+            let file = folder.join(uri);
+            if !file.is_file() {
+                return None;
+            }
+            let holes = (cut_out && uri.contains("_diff_")).then(|| folder.join(uri.replace("_diff_", "_alpha_")));
+            Some(Box::new(move || {
+                let mut picture = shrunk(image::open(&file).ok()?);
+                if let Some(holes) = holes.as_ref().and_then(|h| image::open(h).ok()) {
+                    let size = picture.dimensions();
+                    let holes = holes.resize_exact(size.0, size.1, image::imageops::FilterType::Triangle).to_luma8();
+                    for (pixel, hole) in picture.pixels_mut().zip(holes.pixels()) {
+                        pixel.0[3] = hole.0[0];
+                    }
+                }
+                Some(picture)
+            }))
         }
     }
-    Some(picture)
+}
+
+fn color_later(path: &Path, buffers: &[Vec<u8>], material: &gltf::Material) -> Option<Picture> {
+    let texture = material.pbr_metallic_roughness().base_color_texture()?.texture();
+    later(path, buffers, texture, material.alpha_mode() == gltf::material::AlphaMode::Mask)
+}
+
+/// A material's colour picture, read now.
+pub(crate) fn base_color(path: &Path, buffers: &[Vec<u8>], material: &gltf::Material) -> Option<RgbaImage> {
+    color_later(path, buffers, material)?()
 }
 
 /// Every part of a model as a mesh of its own, placed as the file places it.
@@ -81,7 +103,10 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
                 .collect();
             let material = primitive.material();
             let picture = *materials.entry(material.index()).or_insert_with(|| {
-                base_color(path, &buffers, &material).map(|p| world.add_material(p))
+                let id = world.add_material_later(color_later(path, &buffers, &material)?);
+                world.materials[id].normal =
+                    material.normal_texture().and_then(|n| later(path, &buffers, n.texture(), false));
+                Some(id)
             });
             meshes.push(world.add_mesh(Mesh::new(vertices, indices.into_u32().collect(), picture)));
         }

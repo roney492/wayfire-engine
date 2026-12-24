@@ -12,6 +12,7 @@ enum Step {
     Play(Input, u32),
     Print,
     Look,
+    Stats,
     Shot(String),
     Expect { line: usize, name: String, op: String, value: f32 },
 }
@@ -38,6 +39,7 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
             [] => continue,
             ["print"] => Step::Print,
             ["look"] => Step::Look,
+            ["stats"] => Step::Stats,
             ["shot", file] => Step::Shot(file.to_string()),
             ["turn", degrees] => {
                 let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
@@ -92,6 +94,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
     let mut renderer: Option<Renderer> = None;
     let (mut expects, mut failed, mut warned) = (0, 0, 0);
     let mut reported = std::collections::BTreeSet::new();
+    let mut cost = None;
     for step in &steps {
         match step {
             Step::Play(input, frames) => {
@@ -119,6 +122,15 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
             }
+            Step::Stats => {
+                let r = renderer.get_or_insert_with(Renderer::offscreen);
+                let (stats, ms) = r.measure(&world, 1280, 720, 30);
+                println!(
+                    "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size=1280x720",
+                    world.frame, stats.draws, stats.instances, stats.triangles, stats.shadow_triangles,
+                );
+                cost = Some(stats);
+            }
             Step::Shot(file) => {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
                 let frame = r.capture(&world, WIDTH * 2, HEIGHT * 2);
@@ -133,7 +145,13 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 }
             }
             Step::Expect { line, name, op, value } => {
-                let Some(got) = world.value(name) else {
+                // what the last `stats` found can be expected too
+                let found = match (name.as_str(), &cost) {
+                    ("triangles", Some(c)) => Some(c.triangles as f32),
+                    ("draws", Some(c)) => Some(c.draws as f32),
+                    _ => world.value(name),
+                };
+                let Some(got) = found else {
                     eprintln!("line {line}: no value named {name}");
                     return 2;
                 };

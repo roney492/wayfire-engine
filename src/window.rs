@@ -17,8 +17,8 @@ struct Screen {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
+    color: wgpu::TextureView,
     depth: wgpu::TextureView,
-    ids: wgpu::TextureView,
 }
 
 impl Screen {
@@ -29,7 +29,7 @@ impl Screen {
         (self.config.width, self.config.height) = (width, height);
         self.surface.configure(&self.renderer.device, &self.config);
         self.depth = self.renderer.depth_view(width, height);
-        self.ids = self.renderer.id_target(width, height).create_view(&Default::default());
+        self.color = self.renderer.color_view(width, height);
     }
 }
 
@@ -57,7 +57,7 @@ impl ApplicationHandler for App {
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
-        let renderer = Renderer::new(&instance, Some(&surface));
+        let renderer = Renderer::new(&instance, Some(&surface), 4);
         let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -72,13 +72,13 @@ impl ApplicationHandler for App {
         };
         surface.configure(&renderer.device, &config);
         let depth = renderer.depth_view(config.width, config.height);
-        let ids = renderer.id_target(config.width, config.height).create_view(&Default::default());
+        let color = renderer.color_view(config.width, config.height);
         if self.stop_after.is_none() {
             // a check run leaves the mouse alone
             let _ = window.set_cursor_grab(CursorGrabMode::Confined);
             window.set_cursor_visible(false);
         }
-        self.screen = Some(Screen { window, surface, config, renderer, depth, ids });
+        self.screen = Some(Screen { window, surface, config, renderer, color, depth });
         self.last = Instant::now();
         self.started = Instant::now();
     }
@@ -129,9 +129,9 @@ impl ApplicationHandler for App {
                 use wgpu::CurrentSurfaceTexture as Next;
                 match screen.surface.get_current_texture() {
                     Next::Success(texture) | Next::Suboptimal(texture) => {
-                        let color = texture.texture.create_view(&Default::default());
+                        let shown = texture.texture.create_view(&Default::default());
                         let size = (screen.config.width, screen.config.height);
-                        screen.renderer.draw(&self.world, size, &color, &screen.ids, &screen.depth);
+                        screen.renderer.draw(&self.world, size, &screen.color, Some(&shown), None, &screen.depth);
                         screen.renderer.queue.present(texture);
                         self.drawn += 1;
                     }

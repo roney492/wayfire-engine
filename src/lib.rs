@@ -11,7 +11,7 @@ mod world;
 pub use assets::{load_model, simplified};
 pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
-pub use render::Renderer;
+pub use render::{Renderer, Stats};
 pub use script::run_script;
 pub use world::{Batch, DT, Grass, Input, Look, Mesh, Motion, Terrain, Vertex, World};
 

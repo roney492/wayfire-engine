@@ -78,18 +78,6 @@ impl Valley {
     }
 }
 
-/// A picture from the assets, as a material.
-fn material(world: &mut World, assets: &Path, name: &str) -> Option<usize> {
-    let path = assets.join(name);
-    match image::open(&path) {
-        Ok(picture) => Some(world.add_material(picture.to_rgba8())),
-        Err(e) => {
-            eprintln!("using a plain colour: {}: {e}", path.display());
-            None
-        }
-    }
-}
-
 fn textured_box(world: &mut World, half: Vec3, tint: [f32; 3], picture: Option<usize>) -> usize {
     let mut mesh = Mesh::cuboid(half, tint);
     mesh.material = picture;
@@ -98,9 +86,8 @@ fn textured_box(world: &mut World, half: Vec3, tint: [f32; 3], picture: Option<u
 
 /// Birch Cottage: its door wall is where `at` says, and it runs away along +Z.
 fn cabin(world: &mut World, assets: &Path, at: Vec3) {
-    let wood = material(world, assets, "house/wall_wood_color.jpg");
-    let roof = material(world, assets, "house/roof_color.jpg");
-    let stone = material(world, assets, "house/stone_color.jpg");
+    let mut material = |name: &str| Some(world.add_material_file(assets.join(format!("house/{name}_color.jpg"))));
+    let (wood, roof, stone) = (material("wall_wood"), material("roof"), material("stone"));
     let white = [1.0; 3];
 
     let solid = |world: &mut World, name: &str, offset: Vec3, half: Vec3, turn: Quat, picture| {
@@ -174,7 +161,7 @@ fn prop_model(world: &mut World, assets: &Path, name: &str) -> Option<(usize, Ve
 /// Things to run into on the way to the door.
 fn props(world: &mut World, assets: &Path, home: Vec3) {
     let ground = |world: &World, x: f32, z: f32| world.height_at(x, z).unwrap_or(0.0);
-    let wood = material(world, assets, "house/wall_wood_color.jpg");
+    let wood = Some(world.add_material_file(assets.join("house/wall_wood_color.jpg")));
     for (i, (dx, level)) in [(-0.8, 0), (0.0, 0), (0.8, 0), (-0.4, 1), (0.4, 1), (0.0, 2)].into_iter().enumerate() {
         let (x, z) = (home.x + dx, home.z - 6.0);
         let y = ground(world, x, z) + 0.37 + level as f32 * 0.72;

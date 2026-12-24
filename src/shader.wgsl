@@ -16,6 +16,7 @@ struct Frame {
 @group(0) @binding(5) var shadow_map: texture_depth_2d;
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(1) @binding(0) var picture: texture_2d<f32>;
+@group(1) @binding(1) var relief: texture_2d<f32>;
 
 const PI = 3.14159265;
 
@@ -129,6 +130,18 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
     return albedo * (sun + around);
 }
 
+// Tilt a surface by its normal map. The directions the picture runs in are worked out from how
+// position and picture change across the screen, so meshes need no tangents.
+fn bumped(normal: vec3f, tilt: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f) -> vec3f {
+    let p2 = cross(dp2, normal);
+    let p1 = cross(normal, dp1);
+    let side = sign(dot(dp1, p2));
+    let across = (p2 * duv1.x + p1 * duv2.x) * side;
+    let down = (p2 * duv1.y + p1 * duv2.y) * side;
+    let scale = inverseSqrt(max(max(dot(across, across), dot(down, down)), 1e-20));
+    return normalize(across * scale * tilt.x - down * scale * tilt.y + normal * tilt.z);
+}
+
 // ---- the ground ----
 
 fn hash(p: vec2f) -> f32 {
@@ -196,7 +209,14 @@ fn fs_ground(in: Out) -> Targets {
 @fragment
 fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
-    if texel.a < 0.4 {
+    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let dp1 = dpdx(in.pos);
+    let dp2 = dpdy(in.pos);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    // how much of the pixel a cut-out covers: one pixel of soft edge for the window to smooth
+    let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
+    if cover <= 0.0 {
         discard;
     }
     var color: vec3f;
@@ -221,12 +241,13 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         if !front {
             normal = -normal;
         }
+        normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
         color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
     }
     var out: Targets;
-    out.color = vec4f(hazed(color, in.pos), 1.0);
+    out.color = vec4f(hazed(color, in.pos), cover);
     out.id = in.thing.x;
     return out;
 }

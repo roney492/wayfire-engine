@@ -9,6 +9,8 @@ use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
 
 pub const DT: f32 = 1.0 / 60.0;
+/// Side of a square piece of ground that is drawn or left out as one, in cells.
+const TILE: usize = 64;
 /// Overlap a player would see, in metres.
 const CLIP_DEPTH: f32 = 0.03;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
@@ -30,11 +32,20 @@ pub struct Mesh {
     /// A picture from `World::add_material`; none is plain colour.
     pub material: Option<usize>,
     pub(crate) revision: u32,
+    /// Pieces of a large mesh that can be left out on their own; none means all or nothing.
+    pub(crate) chunks: Vec<Chunk>,
+}
+
+/// A run of a mesh's indices, and the ball round what it draws.
+pub(crate) struct Chunk {
+    pub(crate) indices: std::ops::Range<u32>,
+    pub(crate) center: Vec3,
+    pub(crate) radius: f32,
 }
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0 }
+        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -186,12 +197,28 @@ impl Terrain {
                 });
             }
         }
-        for j in 0..self.cells {
-            for i in 0..self.cells {
-                let a = (j * side + i) as u32;
-                let w = side as u32;
-                mesh.indices.extend([a, a + w, a + 1, a + 1, a + w, a + w + 1]);
+        // the cells tile by tile, so that each tile is one run of indices
+        let tiles = self.cells.div_ceil(TILE);
+        for tile in 0..tiles * tiles {
+            let (left, top) = (tile % tiles * TILE, tile / tiles * TILE);
+            let (right, bottom) = ((left + TILE).min(self.cells), (top + TILE).min(self.cells));
+            let from = mesh.indices.len() as u32;
+            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+            for j in top..bottom {
+                for i in left..right {
+                    let a = (j * side + i) as u32;
+                    let w = side as u32;
+                    let cell = [a, a + w, a + 1, a + 1, a + w, a + w + 1];
+                    for corner in cell {
+                        let at = Vec3::from_array(mesh.vertices[corner as usize].pos);
+                        low = low.min(at);
+                        high = high.max(at);
+                    }
+                    mesh.indices.extend(cell);
+                }
             }
+            let indices = from..mesh.indices.len() as u32;
+            mesh.chunks.push(Chunk { indices, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
         }
         mesh
     }
@@ -244,11 +271,30 @@ pub struct Input {
 
 type Animator = Box<dyn FnMut(&mut World)>;
 
+/// How to get a picture's pixels: asked when it is first drawn, and the pixels are not kept, so a
+/// run that draws nothing decodes nothing.
+pub(crate) type Picture = Box<dyn Fn() -> Option<RgbaImage>>;
+
+pub(crate) struct Material {
+    pub(crate) color: Picture,
+    pub(crate) normal: Option<Picture>,
+}
+
+fn from_file(file: PathBuf) -> Picture {
+    Box::new(move || match image::open(&file) {
+        Ok(picture) => Some(picture.to_rgba8()),
+        Err(e) => {
+            eprintln!("using a plain colour: {}: {e}", file.display());
+            None
+        }
+    })
+}
+
 #[derive(Default)]
 pub struct World {
     pub(crate) physics: PhysicsWorld,
     pub(crate) meshes: Vec<Mesh>,
-    pub(crate) materials: Vec<RgbaImage>,
+    pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
     pub(crate) terrain: Option<Terrain>,
@@ -277,7 +323,21 @@ impl World {
     }
 
     pub fn add_material(&mut self, picture: RgbaImage) -> usize {
-        self.materials.push(picture);
+        self.add_material_later(Box::new(move || Some(picture.clone())))
+    }
+
+    /// A material whose picture is read from `file` when it is first drawn.
+    pub fn add_material_file(&mut self, file: impl Into<PathBuf>) -> usize {
+        self.add_material_later(from_file(file.into()))
+    }
+
+    /// Give a material surface relief: a tangent-space normal map in the glTF (OpenGL) convention.
+    pub fn set_normal_map(&mut self, material: usize, file: impl Into<PathBuf>) {
+        self.materials[material].normal = Some(from_file(file.into()));
+    }
+
+    pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
+        self.materials.push(Material { color, normal: None });
         self.materials.len() - 1
     }
 
@@ -638,6 +698,10 @@ mod tests {
         // twisted cells, so that splitting them the other way would show
         world.set_terrain(Terrain::from_fn(8, 2.0, |x, z| (x * 0.7).sin() * 2.0 + (z * 1.1).cos() + x * z * 0.05));
         world.step(&Input::default());
+        // the tiles it is drawn in hold every cell once
+        let ground = Terrain::from_fn(100, 2.0, |_, _| 0.0).mesh();
+        assert_eq!(ground.chunks.iter().map(|c| c.indices.len()).sum::<usize>(), 100 * 100 * 6);
+        assert_eq!(ground.indices.len(), 100 * 100 * 6);
         for i in 0..200 {
             let (x, z) = ((i as f32 * 0.37) % 15.0 - 7.5, (i as f32 * 0.71) % 15.0 - 7.5);
             let ray = Ray::new(Vec3::new(x, 50.0, z), -Vec3::Y);

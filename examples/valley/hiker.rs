@@ -1,16 +1,20 @@
 //! The person you play: Farpost's hiker, moving as its recorded people do.
 //! The model and the clips belong to Farpost and are read from its folder; without them the
-//! player stays a capsule. The retargeting follows farpost/skin.gd.
+//! player stays a capsule. The retargeting follows farpost/skin.gd. On top of the recording,
+//! the legs are bent to put each boot on what is under it, and a jump has its own poses.
 
 use std::error::Error;
 use std::f32::consts::PI;
 use std::path::{Path, PathBuf};
 
 use wayfire_engine::math::{Mat4, Quat, Vec3};
-use wayfire_engine::{DT, Skin, World};
+use wayfire_engine::{DT, Motion, Skin, World};
 
 /// From the top of the head to the joint of the toes.
 const HEIGHT: f32 = 1.78;
+/// How far above the player's feet, and below them, a boot is put. Past this it is a wall or a drop.
+const UP: f32 = 0.45;
+const DOWN: f32 = 0.6;
 const KEYS: &str = "root:3 hips:4 chest:4 head:4 upper_l:3 fore_l:3 upper_r:3 fore_r:3 \
                     thigh_l:3 shin_l:3 thigh_r:3 shin_r:3 foot_l:4 foot_r:4";
 /// Bones that aim where a recorded limb points, in the clips' order, and the joint each points to.
@@ -120,6 +124,60 @@ struct Hiker {
     speed: f32,
     /// How far through the stride, 0..1.
     phase: f32,
+    /// Thigh, shin and foot bones of the left leg and the right.
+    legs: [[usize; 3]; 2],
+    /// The boots' soles at rest. They go with the foot bones.
+    soles: [Vec<Vec3>; 2],
+    /// Under each boot: the ground's height above the player's feet, its rise ahead and to the right.
+    ground: [Vec3; 2],
+    /// The height of the player's feet at the last step.
+    height: f32,
+    /// Seconds off the ground, and whether that is long or fast enough to be a jump or a fall.
+    airtime: f32,
+    flying: bool,
+    /// Metres a second upwards, as last seen while flying.
+    climb: f32,
+    /// How much of the jump pose shows, 0..1.
+    air: f32,
+    /// How hard the last landing was, 0..1, and the seconds since.
+    impact: f32,
+    since: f32,
+}
+
+/// Two bones hanging from `hip` and reaching for `to`: where the joint between them and the far end
+/// come to be, the joint bent towards `pole`. Out of reach, the leg is straight towards it.
+fn reach(hip: Vec3, to: Vec3, thigh: f32, shin: f32, pole: Vec3) -> (Vec3, Vec3) {
+    let along = (to - hip).normalize_or(Vec3::NEG_Y);
+    let far = hip.distance(to).clamp((thigh - shin).abs() + 0.01, thigh + shin - 0.001);
+    let near = (thigh * thigh - shin * shin + far * far) / (2.0 * far);
+    let aside = (pole - along * pole.dot(along)).normalize_or_zero();
+    let knee = hip + along * near + aside * (thigh * thigh - near * near).max(0.0).sqrt();
+    (knee, hip + along * far)
+}
+
+/// The ground under a boot whose ankle is at `at`: its height above `level`, and its rise ahead and
+/// to the right, as rise over run. It is also looked for `ahead` metres in front, for a foot on its way.
+fn under(world: &World, at: Vec3, facing: Quat, level: f32, ahead: f32) -> Vec3 {
+    let (forward, right) = (facing * Vec3::NEG_Z, facing * Vec3::X);
+    let look = |(f, r): (f32, f32)| {
+        let p = at + forward * f + right * r;
+        let y = world.floor_below(Vec3::new(p.x, level + UP + 0.15, p.z)).map_or(0.0, |y| y - level);
+        if (-DOWN..=UP).contains(&y) { y } else { 0.0 }
+    };
+    // the middle, the toe, the heel and both edges
+    let spots = [(0.0, 0.0), (0.15, 0.0), (-0.07, 0.0), (0.0, 0.07), (0.0, -0.07)];
+    let found = spots.map(look);
+    // a slope passes through the middle, 0.07 in from the back look; the edge of a step does not, and
+    // the sole rests on top of it
+    let slope = |front: f32, back: f32, run: f32| {
+        let rise = (front - back) / run;
+        let bend = found[0] - (back + rise * 0.07);
+        if bend.abs() < 0.03 && rise.abs() < 1.2 { rise } else { 0.0 }
+    };
+    let (rise, tilt) = (slope(found[1], found[2], 0.22), slope(found[3], found[4], 0.14));
+    let height = spots.iter().zip(found).map(|(&(f, r), y)| y - rise * f - tilt * r).fold(f32::MIN, f32::max);
+    // what is ahead counts only as far as it stands above the slope here, as a step does
+    Vec3::new(height.max(look((ahead, 0.0)) - rise * ahead), rise, tilt)
 }
 
 impl Hiker {
@@ -191,7 +249,39 @@ impl Hiker {
         let (hip, knee, ankle) = (at(&skin, "LeftUpLeg")?, at(&skin, "LeftLeg")?, at(&skin, "LeftFoot")?);
         let leg = hip.distance(knee) + knee.distance(ankle);
         let middle = (hip + at(&skin, "RightUpLeg")?) * 0.5;
-        Ok(Hiker { skin, drives, stand, walk, run, leg, middle, speed: 0.0, phase: 0.0 })
+        let mut legs = [[0; 3]; 2];
+        for (bones, side) in legs.iter_mut().zip(["Left", "Right"]) {
+            for (bone, part) in bones.iter_mut().zip(["UpLeg", "Leg", "Foot"]) {
+                *bone = find(&skin, &format!("{side}{part}"))?;
+            }
+        }
+        skin.pose(world, &vec![Mat4::IDENTITY; skin.bones.len()]);
+        let soles = [-1.0, 1.0].map(|side| {
+            let vertices = world.mesh(skin.mesh).vertices.iter().map(|v| Vec3::from_array(v.pos));
+            vertices.filter(|p| p.y < 0.06 && p.x * side > 0.0).collect()
+        });
+        let height = world.player_motion().map_or(0.0, |m| m.feet.y);
+        Ok(Hiker {
+            skin,
+            drives,
+            stand,
+            walk,
+            run,
+            leg,
+            middle,
+            speed: 0.0,
+            phase: 0.0,
+            legs,
+            soles,
+            ground: [Vec3::ZERO; 2],
+            height,
+            airtime: 0.0,
+            flying: false,
+            climb: 0.0,
+            air: 0.0,
+            impact: 0.0,
+            since: 9.0,
+        })
     }
 
     /// Where `pose` takes each bone's flesh from rest.
@@ -230,6 +320,108 @@ impl Hiker {
         moves
     }
 
+    /// Notice leaving the ground and coming back to it, `climb` metres a second upwards.
+    fn follow_jump(&mut self, grounded: bool, climb: f32) {
+        self.airtime = if grounded { 0.0 } else { self.airtime + DT };
+        // a jump counts at once; coming off a bump or running down a slope only if it lasts
+        let flying = !grounded && (self.flying || self.airtime > 0.15 || climb > 2.0 || climb < -3.0);
+        self.since += DT;
+        if flying {
+            self.climb = climb;
+        } else if self.flying {
+            self.impact = ((-self.climb - 1.5) / 4.0).clamp(0.0, 1.0);
+            self.since = 0.0;
+        }
+        self.flying = flying;
+        self.air += (flying as u8 as f32 - self.air) * (14.0 * DT);
+    }
+
+    /// Off the ground: legs pushing off on the way up, knees raised at the top, reaching on the way down.
+    fn leap(&self) -> Pose {
+        let up = ((self.climb - 1.0) / 3.0).clamp(0.0, 1.0);
+        let down = ((-self.climb - 0.5) / 3.5).clamp(0.0, 1.0);
+        let at = |pushing: f32, top: f32, landing: f32| pushing * up + top * (1.0 - up - down) + landing * down;
+        // a running jump holds the stride open, the leg that was coming forward in front
+        let lead = usize::from((self.phase + 0.25).fract() >= 0.5);
+        let open = (self.speed / 3.0).min(1.0);
+        let swing = Quat::from_rotation_x;
+        let mut pose = self.stand;
+        for side in 0..2 {
+            let split = if side == lead { open } else { -open };
+            let out = if side == 0 { -1.0 } else { 1.0 };
+            // radians forward of hanging down
+            let thigh = at(0.05, 0.9, 0.35) + 0.45 * split;
+            let shin = at(-0.2, -0.75, -0.15) + 0.25 * split;
+            pose.limbs[4 + 2 * side] = swing(thigh) * self.stand.limbs[4 + 2 * side];
+            pose.limbs[5 + 2 * side] = swing(shin) * self.stand.limbs[5 + 2 * side];
+            pose.turns[3 + side] = swing(at(-0.7, -0.4, 0.1));
+            // arms thrown up, then held out for balance
+            let (raise, elbow) = (at(1.9, 0.9, 0.4), at(0.5, 0.9, 0.6));
+            let wide = Quat::from_rotation_z(out * at(0.2, 0.7, 0.7)) * Vec3::NEG_Y;
+            pose.limbs[2 * side] = swing(raise) * wide;
+            pose.limbs[2 * side + 1] = swing(raise + elbow) * wide;
+        }
+        pose
+    }
+
+    /// Put the boots on what is under them: the hips come down for the lower one and the legs bend
+    /// to suit. `rose` is how far the player's feet went up this step, `give` how far a landing
+    /// pushes the hips down.
+    fn plant(&mut self, world: &World, m: &Motion, mut pose: Pose, run: f32, rose: f32, give: f32) -> Pose {
+        let moves = self.moves(&pose);
+        let joint = |i: usize| moves[i].transform_point3(self.skin.bones[i].rest);
+        let facing = Quat::from_rotation_y(m.facing + PI);
+        let planted = 1.0 - self.air;
+        let low: [f32; 2] = std::array::from_fn(|side| {
+            let carried = moves[self.legs[side][2]];
+            self.soles[side].iter().map(|&p| carried.transform_point3(p).y).fold(f32::MAX, f32::min)
+        });
+        // a foot is always on the ground when walking; a run leaves it, but never goes under
+        let lowest = low[0].min(low[1]);
+        let lift = planted * if lowest < 0.0 { -lowest } else { -lowest * (1.0 - run) };
+
+        // the ground moves no faster than this under a boot, so that nothing snaps at an edge
+        let most = (1.5 + m.speed) * DT;
+        for side in 0..2 {
+            let ankle = joint(self.legs[side][2]);
+            // a foot in its swing looks ahead, so that it is up before a step is there
+            let ahead = 0.4 * ((low[side] + lift) / 0.05).clamp(0.0, 1.0) * m.speed.min(1.0);
+            let found = if self.flying {
+                Vec3::ZERO
+            } else {
+                under(world, m.feet + facing * ankle, facing, m.feet.y, ahead)
+            };
+            let g = &mut self.ground[side];
+            // the ground stays where it is while the player steps up or down over it
+            if m.grounded && self.since > 0.0 {
+                g.x = (g.x - rose).clamp(-DOWN, DOWN);
+            }
+            g.x += (found.x - g.x).clamp(-most, most);
+            g.y += (found.y - g.y) * (12.0 * DT);
+            g.z += (found.z - g.z) * (12.0 * DT);
+        }
+
+        let body = lift + planted * self.ground[0].x.min(self.ground[1].x) - give;
+        for (side, [thigh, shin, foot]) in self.legs.into_iter().enumerate() {
+            let (hip, knee, ankle) = (joint(thigh), joint(shin), joint(foot));
+            let g = self.ground[side];
+            // which way the ground faces, in the model, which looks along -Z
+            let up = Vec3::new(-g.z, 1.0, g.y).normalize();
+            // the recording's ankle, as high above the ground here as it was above level ground
+            let on_it = Vec3::new(ankle.x, g.x + (ankle.y + lift) / up.y, ankle.z);
+            let to = (ankle + Vec3::Y * lift).lerp(on_it, planted);
+            let from = hip + Vec3::Y * body;
+            // the knee keeps the way it bends in the recording, and forwards when the leg is straight
+            let pole = knee - (hip + ankle) * 0.5 + Vec3::NEG_Z * 0.05;
+            let (bent, end) = reach(from, to, hip.distance(knee), knee.distance(ankle), pole);
+            pose.limbs[4 + 2 * side] = (bent - from).normalize();
+            pose.limbs[5 + 2 * side] = (end - bent).normalize();
+            pose.turns[3 + side] = Quat::from_rotation_arc(Vec3::Y, Vec3::Y.lerp(up, planted).normalize()) * pose.turns[3 + side];
+        }
+        pose.root.y += body / self.leg;
+        pose
+    }
+
     fn animate(&mut self, world: &mut World) {
         let Some(m) = world.player_motion() else { return };
         self.speed += (m.speed - self.speed) * (10.0 * DT);
@@ -241,16 +433,25 @@ impl Hiker {
             let metres = stride(&self.walk) + (stride(&self.run) - stride(&self.walk)) * run;
             self.phase = (self.phase + DT * m.speed / metres).fract();
         }
+        let rose = m.feet.y - self.height;
+        self.height = m.feet.y;
+        self.follow_jump(m.grounded, rose / DT);
         let going = self.walk.at(self.phase).mix(&self.run.at(self.phase), run);
-        let pose = self.stand.mix(&going, (self.speed / 1.2).clamp(0.0, 1.0));
-        self.skin.pose(world, &self.moves(&pose));
+        let mut pose = self.stand.mix(&going, (self.speed / 1.2).clamp(0.0, 1.0)).mix(&self.leap(), self.air);
 
-        // a foot is always on the ground when walking; a run leaves it, but never goes under
-        let low = world.mesh(self.skin.mesh).vertices.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
-        let lift = if low < 0.0 { -low } else { -low * (1.0 - run) };
+        // the knees give after a landing: quickly down, more slowly up, deeper the harder it was
+        let x = self.since / 0.1;
+        let dip = self.impact * x * (1.0 - x).exp() * (1.0 - 0.6 * run);
+        pose.turns[1] = Quat::from_rotation_x(-0.5 * dip) * pose.turns[1];
+        for arm in &mut pose.limbs[..4] {
+            *arm = Quat::from_rotation_x(0.6 * dip) * *arm;
+        }
+
+        let pose = self.plant(world, &m, pose, run, rose, 0.2 * dip);
+        self.skin.pose(world, &self.moves(&pose));
         // poses face -Z, the engine's people +Z at a facing of zero
         let facing = Quat::from_rotation_y(m.facing + PI);
-        world.place_player_model(Mat4::from_rotation_translation(facing, m.feet + Vec3::Y * lift));
+        world.place_player_model(Mat4::from_rotation_translation(facing, m.feet));
     }
 }
 
@@ -264,5 +465,25 @@ pub fn add(world: &mut World) {
             world.on_step(move |world| hiker.animate(world));
         }
         Err(e) => eprintln!("no hiker, the player stays a capsule: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_leg_reaches_its_target_and_keeps_its_bones() {
+        let (hip, thigh, shin) = (Vec3::new(0.1, 0.9, 0.0), 0.45, 0.42);
+        for to in [Vec3::new(0.1, 0.1, 0.0), Vec3::new(0.25, 0.4, -0.3), Vec3::new(0.0, 0.5, 0.25), Vec3::new(0.1, -1.0, -0.5)] {
+            let (knee, ankle) = reach(hip, to, thigh, shin, Vec3::NEG_Z);
+            assert!((hip.distance(knee) - thigh).abs() < 1e-5 && (knee.distance(ankle) - shin).abs() < 1e-5, "{to}");
+            assert!((knee - hip.midpoint(ankle)).z < 0.0, "the knee bends forwards: {to}");
+            if hip.distance(to) < thigh + shin - 0.001 {
+                assert!(ankle.distance(to) < 1e-5, "{to} is within reach, not {ankle}");
+            } else {
+                assert!((ankle - hip).normalize().distance((to - hip).normalize()) < 1e-5, "straight towards {to}");
+            }
+        }
     }
 }

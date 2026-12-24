@@ -11,8 +11,12 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const TEXTURE: u32 = 1024;
 const SHADOW_MAP: u32 = 2048;
-/// Half the width of the square round the player that casts shadows, in metres.
-const SHADOW_REACH: f32 = 45.0;
+/// Half the width of the two squares round the player that shadows are drawn for, in metres:
+/// a sharp one close by and a coarse one out to the hills.
+const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
+/// The wide square holds only what never moves, so it is drawn again only when the player has
+/// gone this far.
+const FAR_STEP: f32 = 10.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -20,6 +24,7 @@ struct Uniforms {
     view_proj: [[f32; 4]; 4],
     inverse: [[f32; 4]; 4],
     light: [[f32; 4]; 4],
+    far_light: [[f32; 4]; 4],
     sun: [f32; 4],
     eye: [f32; 4],
     sky_light: [f32; 4],
@@ -93,8 +98,15 @@ pub struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
+    /// The same, with the far square's view where the shadow pass looks for it.
+    far_uniforms: wgpu::Buffer,
+    ao_pipeline: wgpu::RenderPipeline,
+    /// Where the wide shadow picture was drawn from, and how much the world held then.
+    far_drawn: Option<(Vec3, Mat4, usize)>,
     sampler: wgpu::Sampler,
-    shadow_binding: wgpu::BindGroup,
+    shadow_binding: [wgpu::BindGroup; 2],
+    /// Each square's depth picture to draw into, and both together to read.
+    shadow_layers: [wgpu::TextureView; 2],
     shadow_map: wgpu::TextureView,
     instances: wgpu::Buffer,
     bound: Option<Bound>,
@@ -118,12 +130,13 @@ pub(crate) fn model_of(world: &World, thing: usize) -> Mat4 {
 }
 
 /// The sun's view of the square round `at`, moved in whole texels so shadow edges do not crawl.
-fn sun_view(sun: Vec3, at: Vec3) -> Mat4 {
+fn sun_view(sun: Vec3, at: Vec3, reach: f32) -> Mat4 {
     let view = camera::rh::view::look_at_mat4(sun * 100.0, Vec3::ZERO, Vec3::Y);
-    let texel = 2.0 * SHADOW_REACH / SHADOW_MAP as f32;
+    let texel = 2.0 * reach / SHADOW_MAP as f32;
     let c = (view.transform_point3(at) / texel).floor() * texel;
-    let r = SHADOW_REACH;
-    camera::rh::proj::directx::orthographic(c.x - r, c.x + r, c.y - r, c.y + r, -c.z - 150.0, -c.z + 150.0) * view
+    // deep enough for a hill to shade the square from outside it
+    let (r, deep) = (reach, reach + 150.0);
+    camera::rh::proj::directx::orthographic(c.x - r, c.x + r, c.y - r, c.y + r, -c.z - deep, -c.z + deep) * view
 }
 
 /// The six sides of what the camera sees; a point is inside a side when its dot with it is positive.
@@ -354,7 +367,7 @@ impl Renderer {
             entry(2, picture(float, wgpu::TextureViewDimension::D2Array)),
             entry(3, picture(float, wgpu::TextureViewDimension::D2Array)),
             entry(4, picture(float, wgpu::TextureViewDimension::D2)),
-            entry(5, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2)),
+            entry(5, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2Array)),
             entry(6, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
@@ -440,8 +453,10 @@ impl Renderer {
         let shadow_pipeline =
             pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
 
-        let uniforms =
-            buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let uniform_buffer = || {
+            buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
+        };
+        let (uniforms, far_uniforms) = (uniform_buffer(), uniform_buffer());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -451,17 +466,81 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let shadow_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &shadow_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
+        let shadow_binding = [&uniforms, &far_uniforms].map(|uniforms| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &shadow_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                ],
+            })
         });
-        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let shadow_map =
-            target(&device, (SHADOW_MAP, SHADOW_MAP), DEPTH, usage).create_view(&Default::default());
+        let shadows = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: SHADOW_MAP, height: SHADOW_MAP, depth_or_array_layers: 2 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let shadow_layers = [0, 1].map(|layer| {
+            shadows.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            })
+        });
+        let shadow_map = shadows.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        // corners are darkened afterwards, from the depth picture alone
+        let mut ao_code = include_str!("ao.wgsl").to_string();
+        if samples > 1 {
+            ao_code = ao_code.replace("texture_depth_2d", "texture_depth_multisampled_2d");
+        }
+        let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(ao_code.into()),
+        });
+        let darken = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let ao_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &ao_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &ao_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(darken), write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         Renderer {
             device,
@@ -474,8 +553,12 @@ impl Renderer {
             frame_layout,
             picture_layout,
             uniforms,
+            far_uniforms,
+            ao_pipeline,
+            far_drawn: None,
             sampler,
             shadow_binding,
+            shadow_layers,
             shadow_map,
             instances,
             bound: None,
@@ -575,9 +658,9 @@ impl Renderer {
     }
 
     /// What to draw from the camera, and what casts a shadow, as runs over one list of instances.
-    fn gather(&self, world: &World, eye: Vec3, at: Vec3, view_proj: Mat4) -> (Vec<Instance>, Vec<Run>, Vec<Run>) {
+    fn gather(&self, world: &World, eye: Vec3, at: Vec3, view_proj: Mat4) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 2]) {
         let mut all = Vec::new();
-        let (mut visible, mut casters) = (Vec::new(), Vec::new());
+        let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new()]);
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
@@ -598,16 +681,22 @@ impl Renderer {
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
                 if thing.look != Look::Water {
-                    push(&mut casters, thing.mesh, false, one.clone());
+                    push(&mut casters[0], thing.mesh, false, one.clone());
+                    // ponytail: what can move casts no shadow beyond the close square
+                    if world.physics.bodies[thing.body].is_fixed() {
+                        push(&mut casters[1], thing.mesh, false, one.clone());
+                    }
                 }
                 push(&mut visible, thing.mesh, ground, one);
                 continue;
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                if center.distance(at) < SHADOW_REACH + chunk.radius {
-                    push(&mut casters, thing.mesh, false, one.clone());
-                    casters.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                for (square, reach) in casters.iter_mut().zip(SHADOW_REACH) {
+                    if center.distance(at) < reach + chunk.radius {
+                        push(square, thing.mesh, false, one.clone());
+                        square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                    }
                 }
                 if seen(&frustum, center, chunk.radius) {
                     push(&mut visible, thing.mesh, ground, one.clone());
@@ -618,7 +707,7 @@ impl Renderer {
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
-            let mut shade = Vec::new();
+            let mut shade = [Vec::new(), Vec::new()];
             for model in &batch.instances {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
@@ -627,15 +716,20 @@ impl Renderer {
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look));
                 }
-                if batch.shadows && place.distance(at) < SHADOW_REACH + radius {
-                    shade.push(instance(*model, id, batch.look));
+                for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
+                    if batch.shadows && place.distance(at) < reach + radius {
+                        square.push(instance(*model, id, batch.look));
+                    }
                 }
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
                 push(&mut visible, mesh, false, found);
             }
-            // shadows are soft, so a middle level of detail will do for them
-            push(&mut casters, batch.levels[batch.levels.len().min(2) - 1].0, false, shade);
+            // shadows are soft, so a middle level of detail will do close by, and the coarsest far off
+            let casting = [batch.levels.len().min(2) - 1, batch.levels.len() - 1];
+            for ((square, found), level) in casters.iter_mut().zip(shade).zip(casting) {
+                push(square, batch.levels[level].0, false, found);
+            }
         }
         if let Some(grass) = &world.grass {
             let id = world.things.len() + 1 + world.batches.len();
@@ -666,7 +760,7 @@ impl Renderer {
         let (eye, at) = world.camera();
         let view_proj = projection(eye, at, width as f32 / height as f32);
         let (instances, visible, casters) = self.gather(world, eye, at, view_proj);
-        for run in visible.iter().chain(&casters) {
+        for run in visible.iter().chain(casters.iter().flatten()) {
             if self.meshes[run.mesh].buffers.is_none() {
                 let mesh = &world.meshes[run.mesh];
                 let vertices = bytemuck::cast_slice(&mesh.vertices);
@@ -686,16 +780,27 @@ impl Renderer {
 
         let Some(bound) = &self.bound else { return };
         let day = &bound.daylight;
-        let uniforms = Uniforms {
+        let held = world.things.len() + world.batches.len();
+        let kept = self.far_drawn.filter(|&(from, _, then)| then == held && from.distance(at) < FAR_STEP);
+        let far_view = kept.map_or_else(|| sun_view(day.sun, at, SHADOW_REACH[1]), |(_, view, _)| view);
+        if kept.is_none() {
+            self.far_drawn = Some((at, far_view, held));
+        }
+        let near_light = sun_view(day.sun, at, SHADOW_REACH[0]).to_cols_array_2d();
+        let far_light = far_view.to_cols_array_2d();
+        let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
-            light: sun_view(day.sun, at).to_cols_array_2d(),
+            light: near_light,
+            far_light,
             sun: day.sun.extend(world.frame as f32 * crate::DT).to_array(),
             eye: eye.extend(1.0).to_array(),
             sky_light: day.sky.extend(1.0).to_array(),
             ground_light: day.ground.extend(1.0).to_array(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        uniforms.light = far_light;
+        self.queue.write_buffer(&self.far_uniforms, 0, bytemuck::bytes_of(&uniforms));
 
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
@@ -714,19 +819,20 @@ impl Renderer {
                 stencil_ops: None,
             })
         };
-        {
+        let passes = if kept.is_some() { 1 } else { 2 };
+        for ((layer, binding), casting) in self.shadow_layers.iter().zip(&self.shadow_binding).zip(&casters).take(passes) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[],
-                depth_stencil_attachment: clear_depth(&self.shadow_map),
+                depth_stencil_attachment: clear_depth(layer),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.shadow_pipeline);
-            pass.set_bind_group(0, &self.shadow_binding, &[]);
+            pass.set_bind_group(0, binding, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            for run in &casters {
+            for run in casting {
                 draw(&mut pass, run);
             }
         }
@@ -763,6 +869,32 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
+        {
+            let ao = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.ao_pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: resolve.unwrap_or(color),
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.ao_pipeline);
+            pass.set_bind_group(0, &ao, &[]);
+            pass.draw(0..3, 0..1);
+        }
         self.queue.submit([encoder.finish()]);
 
         let count = |runs: &[Run]| {
@@ -776,7 +908,7 @@ impl Renderer {
             draws: visible.len() as u32 + 1,
             instances: visible.iter().map(|r| r.to - r.from).sum(),
             triangles: count(&visible),
-            shadow_triangles: count(&casters),
+            shadow_triangles: casters.iter().take(passes).map(|c| count(c)).sum(),
         };
     }
 
@@ -798,7 +930,10 @@ impl Renderer {
                 sample_count: self.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                usage: match format {
+                    DEPTH => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    _ => wgpu::TextureUsages::RENDER_ATTACHMENT,
+                },
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })

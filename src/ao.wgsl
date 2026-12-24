@@ -1,0 +1,88 @@
+// Corners: how much of the sky each pixel can see past the things near it, from the depth picture
+// alone. The result is multiplied over the finished frame.
+// In the window the depth picture is many-sampled, so render.rs renames its type below.
+
+struct Frame {  // the start of shader.wgsl's
+    view_proj: mat4x4f,
+    inverse: mat4x4f,
+    light: mat4x4f,
+    far_light: mat4x4f,
+    sun: vec4f,
+    eye: vec4f,
+}
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(0) @binding(1) var depth: texture_depth_2d;
+
+const PI = 3.14159265;
+
+@vertex
+fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 1.0, 1.0);
+}
+
+// Where in the world the depth picture says this pixel is.
+fn found_at(pixel: vec2f, d: f32, size: vec2f) -> vec3f {
+    let ndc = vec2f(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+    let world = frame.inverse * vec4f(ndc, d, 1.0);
+    return world.xyz / world.w;
+}
+
+const REACH = 0.7;  // metres
+const TAPS = 10;
+
+// After Alchemy ambient obscurance: points near by that rise above the surface hide it.
+fn open_share(pixel: vec2f, size: vec2f) -> f32 {
+    let p = vec2i(pixel);
+    let limit = vec2i(size) - 1;
+    let d = textureLoad(depth, p, 0);
+    if d >= 1.0 {
+        return 1.0;  // sky
+    }
+    let pos = found_at(pixel, d, size);
+    let away = length(frame.eye.xyz - pos);
+    if away > 60.0 {
+        return 1.0;  // haze hides corners far off
+    }
+    // the surface's direction from the neighbours, taking on each axis the one nearer in depth
+    var side: array<vec3f, 2>;
+    for (var axis = 0; axis < 2; axis++) {
+        let step = select(vec2i(0, 1), vec2i(1, 0), axis == 0);
+        let after = textureLoad(depth, min(p + step, limit), 0);
+        let before = textureLoad(depth, max(p - step, vec2i(0)), 0);
+        if abs(after - d) < abs(before - d) {
+            side[axis] = found_at(pixel + vec2f(step), after, size) - pos;
+        } else {
+            side[axis] = pos - found_at(pixel - vec2f(step), before, size);
+        }
+    }
+    var normal = normalize(cross(side[1], side[0]));
+    if dot(normal, frame.eye.xyz - pos) < 0.0 {
+        normal = -normal;
+    }
+    // the reach in pixels, for a 60 degree view
+    let radius = min(REACH / away * size.y * 0.866, size.y * 0.12);
+    if radius < 2.0 {
+        return 1.0;
+    }
+    // each pixel turns its ring of samples differently, so that they do not band
+    let spin = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) * 2.0 * PI;
+    var hidden = 0.0;
+    for (var i = 0; i < TAPS; i++) {
+        let t = (f32(i) + 0.5) / f32(TAPS);
+        let turn = spin + t * 2.0 * PI * 5.0;
+        let q = clamp(vec2i(pixel + vec2f(cos(turn), sin(turn)) * radius * t), vec2i(0), limit);
+        let other = found_at(vec2f(q) + 0.5, textureLoad(depth, q, 0), size) - pos;
+        let square = dot(other, other);
+        if square < REACH * REACH * 2.0 {
+            hidden += max(dot(other, normal) - 0.015 - 0.002 * away, 0.0) / (square + 0.04);
+        }
+    }
+    let shade = clamp(1.0 - hidden * 0.9 / f32(TAPS), 0.4, 1.0);
+    return mix(shade, 1.0, smoothstep(30.0, 60.0, away));
+}
+
+@fragment
+fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    return vec4f(vec3f(open_share(at.xy, vec2f(textureDimensions(depth)))), 1.0);
+}

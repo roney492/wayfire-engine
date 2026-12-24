@@ -428,6 +428,16 @@ impl World {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
     }
 
+    /// The height of whatever solid is under a point, the player aside: ground, a step, a crate.
+    pub fn floor_below(&self, from: Vec3) -> Option<f32> {
+        let mut filter = QueryFilter::default();
+        if let Some(player) = &self.player {
+            filter = filter.exclude_collider(player.collider);
+        }
+        let (_, down) = self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 100.0, true, filter)?;
+        Some(from.y - down)
+    }
+
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.
     pub fn level_at(&self, x: f32, z: f32) -> f32 {
         let h = |x, z| self.height_at(x, z).unwrap_or(0.0);
@@ -732,6 +742,8 @@ mod tests {
         assert!(world.value("grounded") == Some(1.0));
         let floor = world.player_motion().expect("a player").feet.y;
         assert!(floor.abs() < 0.005, "the feet are on the floor, not {floor} above it");
+        let crate_top = world.floor_below(Vec3::new(0.0, 5.0, world.value("crate.z").unwrap())).unwrap();
+        assert!((crate_top - 1.0).abs() < 0.02, "the crate is what is under a point above it: {crate_top}");
     }
 
     #[test]

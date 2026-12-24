@@ -1,7 +1,8 @@
 struct Frame {
     view_proj: mat4x4f,
     inverse: mat4x4f,
-    light: mat4x4f,
+    light: mat4x4f,       // the sun's view of the square close by
+    far_light: mat4x4f,   // and of the wide one
     sun: vec4f,           // direction to the sun; w is seconds since the start
     eye: vec4f,
     sky_light: vec4f,     // light falling from above
@@ -13,7 +14,7 @@ struct Frame {
 @group(0) @binding(2) var ground_color: texture_2d_array<f32>;  // moss, rock, sand, snow
 @group(0) @binding(3) var ground_normal: texture_2d_array<f32>;
 @group(0) @binding(4) var sky: texture_2d<f32>;                 // already toned for the screen
-@group(0) @binding(5) var shadow_map: texture_depth_2d;
+@group(0) @binding(5) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
@@ -85,22 +86,38 @@ fn fs_shadow(in: ShadowOut) {
     }
 }
 
-// 1 in the sun, 0 in shadow, softened over nine samples; past the map's edge all is lit.
-fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
-    let clip = frame.light * vec4f(pos + normal * 0.03, 1.0);
+// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture.
+fn compared(clip: vec4f, layer: i32, bias: f32) -> f32 {
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
     let texel = 1.0 / f32(textureDimensions(shadow_map).x);
     var sum = 0.0;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let at = uv + vec2f(f32(x), f32(y)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, clip.z - 0.0002);
+            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, layer, clip.z - bias);
         }
     }
-    if any(uv < vec2f(0.0)) || any(uv > vec2f(1.0)) || clip.z > 1.0 {
-        return 1.0;
-    }
     return sum / 9.0;
+}
+
+// The sharp square close by, then the wide one; past both all is lit. Each is only read where it
+// is wanted.
+fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
+    let close = frame.light * vec4f(pos + normal * 0.03, 1.0);
+    let out_of_close = max(max(abs(close.x), abs(close.y)), abs(close.z * 2.0 - 1.0));
+    if out_of_close < 0.85 {
+        return compared(close, 0, 0.0002);
+    }
+    let wide = frame.far_light * vec4f(pos + normal * 0.25, 1.0);
+    let out_of_wide = max(max(abs(wide.x), abs(wide.y)), abs(wide.z * 2.0 - 1.0));
+    // one soft sample is plenty out there
+    let uv = wide.xy * vec2f(0.5, -0.5) + 0.5;
+    var shade = textureSampleCompareLevel(shadow_map, shadow_smp, uv, 1, wide.z - 0.0004);
+    shade = mix(shade, 1.0, smoothstep(0.85, 1.0, out_of_wide));
+    if out_of_close < 0.98 {
+        shade = mix(compared(close, 0, 0.0002), shade, smoothstep(0.85, 0.98, out_of_close));
+    }
+    return shade;
 }
 
 // ---- light, sky and haze ----

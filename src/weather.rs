@@ -233,6 +233,36 @@ mod tests {
         assert!(under < 50 && open > 15_000, "lying snow: {under} under the roof, {open} in the open");
     }
 
+    /// What is taken out of a batch leaves no dry patch behind it, and what is put in makes one.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn snow_lies_where_scenery_was_and_not_under_what_is_new() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+        let crown = world.add_mesh(crate::Mesh::cuboid(Vec3::new(14.0, 0.2, 14.0), [0.5; 3]));
+        let over = Mat4::from_translation(Vec3::Y * 4.0);
+        let trees = world.add_batch(crate::Batch {
+            name: "crown".into(),
+            levels: vec![(crown, 100.0)],
+            instances: vec![over],
+            look: crate::Look::Plain,
+            shadows: true,
+        });
+        world.camera.fixed = Some((Vec3::new(0.0, 1.6, -6.0), Vec3::new(0.0, 0.6, 0.0)));
+        world.weather = Weather { snowed: 1.0, ..Default::default() };
+        let mut renderer = Renderer::offscreen();
+        let mut white = |world: &World| {
+            let seen = renderer.capture(world, 320, 180);
+            (100 * 320..180 * 320).filter(|i| (0..3).all(|c| seen.rgba[4 * i + c] > 150)).count()
+        };
+        let before = white(&world);
+        world.set_instance(trees, 0, Mat4::ZERO);
+        let felled = white(&world);
+        world.set_instance(trees, 0, over);
+        let again = white(&world);
+        assert!(before < 50 && felled > 15_000 && again < 50, "{before} {felled} {again}");
+    }
+
     /// Lightning lights a night from its own side.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]

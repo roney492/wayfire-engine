@@ -206,17 +206,23 @@ fn fs_shadow(in: ShadowOut) {
     }
 }
 
-// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture.
+// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture. Each of the
+// nine is a blend of two by two texels, so they weigh four by four, by 1 - f, 1, 1 and f each way:
+// four samples set between those give the same.
 fn compared(clip: vec4f, layer: i32, bias: f32) -> f32 {
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
-    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let at = uv + vec2f(f32(x), f32(y)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, layer, clip.z - bias);
-        }
-    }
+    let size = f32(textureDimensions(shadow_map).x);
+    let place = uv * size - 0.5;
+    let f = fract(place);
+    let first = (floor(place) - 0.5 + 1.0 / (2.0 - f)) / size;
+    let last = (floor(place) + 1.5 + f / (1.0 + f)) / size;
+    let a = 2.0 - f;
+    let b = 1.0 + f;
+    let z = clip.z - bias;
+    let sum = textureSampleCompareLevel(shadow_map, shadow_smp, first, layer, z) * a.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(last.x, first.y), layer, z) * b.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(first.x, last.y), layer, z) * a.x * b.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, last, layer, z) * b.x * b.y;
     return sum / 9.0;
 }
 

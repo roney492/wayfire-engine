@@ -22,7 +22,7 @@ const LIMBS: usize = 128;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 /// How open each pixel's corner is, before it is smoothed.
-const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const TEXTURE: u32 = 1024;
 const SHADOW_MAP: u32 = 2048;
 /// Half the width of the two squares round the player that shadows are drawn for, in metres:
@@ -1267,8 +1267,8 @@ impl Renderer {
         let Some((_, shade)) = &self.shade else { return };
         let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
         let inputs = [
-            [wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            [seen, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen],
+            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
         ];
         let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
         for (i, ((pipeline, entries), onto)) in shading.enumerate() {

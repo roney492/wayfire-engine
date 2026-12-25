@@ -14,7 +14,7 @@ cargo run --release --example valley -- --run examples/valley/walk.txt
 Without `--run` a window opens.
 
 Exit code: 0 every `expect` held, 1 one did not, 2 the script or a `shot` could not be used.
-**A `warn` line alone still exits 0**, so put `expect clips 0` in every script.
+**A `warn` line alone still exits 0**, so put `expect clips 0` or `expect warnings 0` in every script.
 
 ## Script words
 
@@ -39,13 +39,15 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
+| `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |
+| `shot a.png raw` | the picture as the window draws it, 4x smoothed, in place of the bigger one scaled down |
 | `expect z > 149` | `==` `!=` `<` `<=` `>` `>=`; `==` may be left out: `expect grounded true` |
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
 once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
 `paused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
-`camera.pitch` (degrees), and, after a `stats`, `triangles` and `draws`. A mistyped
+`camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -90,6 +92,11 @@ done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
 - `warn frame=N clip a=X b=Y depth=D`: X and Y stayed more than 3 cm inside each other for 3 frames; each
   pair is told once. It covers the player and loose things. **Fixed against fixed is never checked**, and
   what has no shape is not solid.
+- `warn frame=N kind=through a=anna b=bough at=x,y,z`: something drawn passes through a person's middle or
+  head, solid or not. Leaves (`Look::Foliage`) and what the game says `bends` give way, so are not told; the
+  game says `allow("through", name)` for what is meant, as a tool in a hand.
+- `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says
+  where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
 - `text`: `at` is the line's left top corner on the 1280x720 screen, `size` its em.
 - `state=`: a fingerprint of where every thing is. The same script on the same build gives the same one, so
   a change that should not alter behaviour must leave it alone.

@@ -9,6 +9,7 @@ mod render;
 mod script;
 mod skin;
 mod sound;
+mod watch;
 mod ways;
 mod window;
 mod world;

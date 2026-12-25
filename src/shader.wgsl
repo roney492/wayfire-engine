@@ -21,6 +21,15 @@ struct Frame {
     horizon: vec4f,       // w is how far into the night it is
     glow: vec4f,          // toward a low sun
     real_sun: vec4f,
+    people: vec4u,        // whom leaves give way to: x is how many
+    balls: array<vec4f, 8>,  // round each of them
+    spans: array<vec4u, 8>,  // where each one's limbs are: first, count
+    limbs: array<Limb, 128>,
+}
+
+struct Limb {
+    a: vec4f,  // w is its radius
+    b: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -35,6 +44,8 @@ struct Frame {
 @group(1) @binding(1) var relief: texture_2d<f32>;
 
 const PI = 3.14159265;
+const BENDS = 8u;    // on thing.y, over the look
+const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
     @location(0) pos: vec3f,
@@ -57,11 +68,66 @@ struct Out {
     @location(4) @interpolate(flat) thing: vec2u,
 }
 
+// How far `p` is from the middle line of a limb, and the nearest point on it.
+fn nearest(p: vec3f, limb: Limb) -> vec3f {
+    let along = limb.b.xyz - limb.a.xyz;
+    let t = clamp(dot(p - limb.a.xyz, along) / max(dot(along, along), 0.0001), 0.0, 1.0);
+    return limb.a.xyz + along * t;
+}
+
+// Out of any limb it is in or near, to the side it is already
+// on, and down a little, but not into the ground the plant at `root` grows from.
+fn aside(start: vec3f, root: vec3f) -> vec3f {
+    var p = start;
+    for (var g = 0u; g < frame.people.x; g++) {
+        if distance(p, frame.balls[g].xyz) > frame.balls[g].w + CLEAR {
+            continue;
+        }
+        let span = frame.spans[g];
+        for (var i = span.x; i < span.x + span.y; i++) {
+            let limb = frame.limbs[i];
+            let on = nearest(p, limb);
+            let off = p - on;
+            let r = limb.a.w + CLEAR;
+            if dot(off, off) >= r * r {
+                continue;
+            }
+            var away = off.xz;
+            if dot(away, away) < 0.000001 {
+                away = p.xz - root.xz + vec2f(0.001, 0.0);
+            }
+            let to = on.xz + normalize(away) * sqrt(max(r * r - off.y * off.y, 0.0));
+            let moved = distance(to, p.xz);
+            p = vec3f(to.x, max(p.y - moved * 0.55, min(p.y, root.y + 0.02)), to.y);
+        }
+    }
+    return p;
+}
+
+// Whether a point is inside somebody: what was not bent out of the way is not drawn there.
+fn inside(p: vec3f) -> bool {
+    for (var g = 0u; g < frame.people.x; g++) {
+        if distance(p, frame.balls[g].xyz) > frame.balls[g].w {
+            continue;
+        }
+        let span = frame.spans[g];
+        for (var i = span.x; i < span.x + span.y; i++) {
+            if distance(p, nearest(p, frame.limbs[i])) < frame.limbs[i].a.w {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 fn placed(in: In) -> vec3f {
     var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.pos, 1.0)).xyz;
-    if in.thing.y == 3u {  // grass leans with the wind, more at the tip
+    if (in.thing.y & 7u) == 3u {  // grass leans with the wind, more at the tip
         let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
         world += vec3f(sway, 0.0, sway * 0.6);
+    }
+    if (in.thing.y & BENDS) != 0u {
+        world = aside(world, in.m3.xyz);
     }
     return world;
 }
@@ -311,12 +377,13 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let duv2 = dpdy(in.uv);
     // how much of the pixel a cut-out covers: one pixel of soft edge for the window to smooth
     let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
-    if cover <= 0.0 {
+    if cover <= 0.0 || ((in.thing.y & BENDS) != 0u && inside(in.pos)) {
         discard;
     }
+    let look = in.thing.y & 7u;
     var color: vec3f;
     let view = normalize(frame.eye.xyz - in.pos);
-    if in.thing.y == 2u {  // water: dark below, the sky off the top, more of it at a low angle
+    if look == 2u {  // water: dark below, the sky off the top, more of it at a low angle
         let t = frame.sun.w;
         let p = in.pos.xz;
         let ripple = vec2f(
@@ -328,12 +395,12 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         bounce.y = abs(bounce.y);
         let glint = 0.3 * pow(max(dot(bounce, frame.sun.xyz), 0.0), 600.0) * sunlit(in.pos, normal);
         color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror) + vec3f(glint);
-    } else if in.thing.y == 3u {  // grass: darker at the root, lit as the ground it stands on
+    } else if look == 3u {  // grass: darker at the root, lit as the ground it stands on
         let albedo = in.color * mix(0.45, 1.35, in.uv.y);
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
     } else {
         var normal = normalize(in.normal);
-        if !front && in.thing.y != 4u {
+        if !front && look != 4u {
             normal = -normal;
         }
         normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);

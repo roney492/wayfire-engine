@@ -11,6 +11,13 @@ use crate::{Lamp, Look, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
+/// Added to the look of what gives way to people.
+const BENDS: u32 = 8;
+/// As many people as leaves give way to at once, the nearest to the camera, no farther off than
+/// this, and as many capsules as they have between them.
+const PEOPLE: usize = 8;
+const NEAR_PEOPLE: f32 = 45.0;
+const LIMBS: usize = 128;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const TEXTURE: u32 = 1024;
@@ -54,6 +61,40 @@ struct Uniforms {
     horizon: [f32; 4],
     glow: [f32; 4],
     real_sun: [f32; 4],
+    /// What leaves give way to: how many people, a ball round each, where each one's capsules are
+    /// in the list (first and count), and the list: an end and the radius, then the other end.
+    people: [u32; 4],
+    balls: [[f32; 4]; PEOPLE],
+    spans: [[u32; 4]; PEOPLE],
+    limbs: [[[f32; 4]; 2]; LIMBS],
+}
+
+/// Those nearest the eye, as `Uniforms` takes them.
+type Bodies = ([u32; 4], [[f32; 4]; PEOPLE], [[u32; 4]; PEOPLE], [[[f32; 4]; 2]; LIMBS]);
+
+fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32)>>, eye: Vec3) -> Bodies {
+    let far = |body: &[(Vec3, Vec3, f32)]| body.first().map_or(f32::MAX, |&(a, ..)| a.distance(eye));
+    bodies.retain(|body| far(body) < NEAR_PEOPLE);
+    bodies.sort_by(|a, b| far(a).total_cmp(&far(b)));
+    let (mut balls, mut spans) = ([[0.0; 4]; PEOPLE], [[0; 4]; PEOPLE]);
+    let mut limbs = [[[0.0; 4]; 2]; LIMBS];
+    let (mut people, mut used) = (0, 0);
+    for body in bodies.iter().take(PEOPLE) {
+        let count = body.len().min(LIMBS - used);
+        if count == 0 {
+            continue;
+        }
+        let middle = body.iter().map(|&(a, b, _)| (a + b) * 0.5).sum::<Vec3>() / body.len() as f32;
+        let mut reach = 0.0f32;
+        for (to, &(a, b, r)) in limbs[used..].iter_mut().zip(&body[..count]) {
+            reach = reach.max(a.distance(middle).max(b.distance(middle)) + r);
+            *to = [a.extend(r).to_array(), b.extend(0.0).to_array()];
+        }
+        balls[people] = middle.extend(reach).to_array();
+        spans[people] = [used as u32, count as u32, 0, 0];
+        (people, used) = (people + 1, used + count);
+    }
+    ([people as u32, 0, 0, 0], balls, spans, limbs)
 }
 
 /// Whether a pane at `at` shows a lamp's light: it does in the wall of a room with a lamp,
@@ -799,16 +840,17 @@ impl Renderer {
                 runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, part: None, skinned: false });
             }
         };
-        let instance = |model: Mat4, id: usize, look: Look| {
+        let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
             let at = model.w_axis.truncate();
             let lit = look == Look::Glass && night > 0.0 && pane_lit(&world.lamps, at, eye);
             let look = if lit { LIT_PANE } else { look as u32 };
+            let look = if bends { look | BENDS } else { look };
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let frustum = sides(view_proj);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
-            let mut one = vec![instance(model, i + 1, thing.look)];
+            let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 one[0].bones = (UNMOVED + bones.len()) as u32;
@@ -861,6 +903,7 @@ impl Renderer {
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
+            let bends = world.gives_way(&batch.name, batch.look);
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new()];
             for model in &batch.instances {
@@ -869,11 +912,11 @@ impl Renderer {
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
                 if seen(&frustum, place, radius) {
-                    near[level].push(instance(*model, id, batch.look));
+                    near[level].push(instance(*model, id, batch.look, bends));
                 }
                 for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
                     if batch.shadows && batch.look != Look::Glass && place.distance(at) < reach + radius {
-                        square.push(instance(*model, id, batch.look));
+                        square.push(instance(*model, id, batch.look, bends));
                     }
                 }
             }
@@ -897,7 +940,7 @@ impl Renderer {
                 let (x, z) = ((x as f32 + 0.5) * grass.cell, (z as f32 + 0.5) * grass.cell);
                 let middle = Vec3::new(x, world.height_at(x, z).unwrap_or(0.0), z);
                 if seen(&frustum, middle, grass.cell * 1.5) {
-                    found.extend(tufts.iter().map(|&m| instance(m, id, Look::Grass)));
+                    found.extend(tufts.iter().map(|&m| instance(m, id, Look::Grass, false)));
                 }
             }
             push(&mut visible, grass.mesh, false, found);
@@ -962,6 +1005,7 @@ impl Renderer {
         let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
         let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
+        let (people, balls, spans, limbs) = people_near(world.bodies(), eye);
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
@@ -979,6 +1023,10 @@ impl Renderer {
             horizon: hourly(|d| d.horizon, night),
             glow: hourly(|d| d.glow, 0.0),
             real_sun: hourly(|d| d.sun, 0.0),
+            people,
+            balls,
+            spans,
+            limbs,
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         uniforms.light = far_light;
@@ -1176,6 +1224,25 @@ impl Renderer {
         target(&self.device, (w, h), IDS, usage)
     }
 
+    /// One that draws as a window does, many samples to a pixel, for pictures that show what a
+    /// player sees. It cannot say what is where.
+    pub(crate) fn as_window() -> Renderer {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Renderer::new(&instance, None, 4)
+    }
+
+    /// A picture at its own size, drawn as `as_window` draws.
+    pub(crate) fn capture_as_window(&mut self, world: &World, width: u32, height: u32) -> RgbaImage {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let out = target(&self.device, (width, height), self.format, usage);
+        let (color, depth) = (self.color_view(width, height), self.depth_view(width, height));
+        self.draw(world, (width, height), &color, Some(&out.create_view(&Default::default())), None, &depth);
+        self.overlay(world, &out);
+        let mut rgba = self.read(&out, width, height);
+        rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
+        RgbaImage::from_raw(width, height, rgba).expect("a whole picture")
+    }
+
     /// Draw with no window and bring the pixels back.
     pub fn capture(&mut self, world: &World, width: u32, height: u32) -> Frame {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
@@ -1326,6 +1393,39 @@ mod tests {
         let frame = Renderer::offscreen().capture(&world, 320, 180);
         let seen = |x: usize| frame.ids[90 * 320 + x];
         assert_eq!((seen(160), seen(98)), (2, 1), "the unposed one in the middle, the posed one aside");
+    }
+
+    /// Leaves give way to a body: nothing of them is drawn inside it, and all of them without one.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn leaves_are_not_drawn_inside_a_body() {
+        let mut world = World::new();
+        // a wall of leaves, seen face on, with someone standing in it
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(2.0, 2.0, 0.005), [1.0; 3]));
+        let at = Mat4::from_translation(Vec3::new(0.0, 1.0, 4.0));
+        let leaves = crate::Batch {
+            name: "leaves".into(),
+            levels: vec![(mesh, 100.0)],
+            instances: vec![at],
+            look: Look::Foliage,
+            shadows: false,
+        };
+        world.add_batch(leaves);
+        world.camera.fixed = Some((Vec3::new(0.0, 1.0, 0.0), Vec3::new(0.0, 1.0, 4.0)));
+        let mut renderer = Renderer::offscreen();
+        let middle = |f: &Frame| f.ids[90 * 320 + 160];
+        assert_eq!(middle(&renderer.capture(&world, 320, 180)), 1);
+        world.add_walker("anna", Vec3::new(0.0, 0.0, 4.0), 0.0);
+        // the walker itself is left out, to see what is drawn of the leaves where it is
+        world.place_thing("anna", Mat4::from_scale(Vec3::ZERO));
+        let frame = renderer.capture(&world, 320, 180);
+        assert_eq!(middle(&frame), 0, "leaves inside the body");
+        // ids are things first, so the leaves are number 2 now that there is a walker
+        assert_eq!(frame.ids[90 * 320 + 110], 2, "and the rest of them as they were");
+        // limbs the game gives take the place of the capsule
+        world.set_limbs("anna", &[(Vec3::new(-0.6, 1.0, 4.0), Vec3::new(0.6, 1.0, 4.0), 0.1)]);
+        let frame = renderer.capture(&world, 320, 180);
+        assert_eq!((middle(&frame), frame.ids[50 * 320 + 160]), (0, 2));
     }
 
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.

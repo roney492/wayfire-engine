@@ -35,6 +35,8 @@ const TILT: f32 = 1.8;
 /// through both, so that it does not fight its own frame.
 const FIXED: Group = Group::GROUP_1;
 const HINGED: Group = Group::GROUP_2;
+/// And of what is solid to people and loose things but not to the camera.
+const UNSEEN: Group = Group::GROUP_3;
 /// The camera is a ball of this size, so that it does not see past the corner of a wall.
 const CAMERA_RADIUS: f32 = 0.22;
 /// How fast a hinged thing loses its swing.
@@ -323,6 +325,18 @@ struct Walker {
     /// In a pose set by `hold_walker`, solid along its limbs in place of its capsule.
     held: bool,
     limbs: Vec<ColliderHandle>,
+    /// What the game said leaves give way to, measured from the middle of the body.
+    soft: Vec<(Vec3, Vec3, f32)>,
+}
+
+/// A walker as the script watchers and the leaves see them.
+pub(crate) struct Person<'a> {
+    pub name: &'a str,
+    pub feet: Vec3,
+    pub to: Option<Vec3>,
+    pub held: bool,
+    /// The limbs of one held in a pose.
+    pub limbs: Vec<(Vec3, Vec3, f32)>,
 }
 
 /// What a walker is told to do, until told otherwise. For the player it adds to the controls.
@@ -335,6 +349,8 @@ pub struct Steer {
     pub face: Option<f32>,
     /// Leave the ground at the next step, if on it. Asked once.
     pub jump: bool,
+    /// Where it means to end up. Nothing moves it there: a script warns of one who gets no nearer.
+    pub to: Option<Vec3>,
 }
 
 /// The camera: behind the player, unless `fixed` takes it over.
@@ -355,6 +371,15 @@ impl Default for Camera {
     fn default() -> Camera {
         Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None }
     }
+}
+
+/// A camera a script has placed, which wins over the game's.
+#[derive(Clone)]
+pub(crate) enum Eye {
+    /// Where it is and what it looks at.
+    Fixed(Vec3, Vec3),
+    /// Looking at a walker or a thing, from a yaw, a pitch and so many metres off.
+    At(String, f32, f32, f32),
 }
 
 /// A loose thing struck hard this frame.
@@ -525,6 +550,11 @@ pub struct World {
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
     reports: BTreeMap<String, f32>,
+    /// Names of what gives way to people, besides leaves.
+    soft: BTreeSet<String>,
+    /// Warnings the game has said it does not want: the kind and what is met.
+    allowed: BTreeSet<(String, String)>,
+    pub(crate) eye: Option<Eye>,
 }
 
 impl World {
@@ -587,6 +617,101 @@ impl World {
         let id = self.name_id(name);
         let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(fixed_groups());
         self.physics.insert_collider(collider, None);
+    }
+
+    /// The same, but the camera sees through it: the woody middle of a bush, which people and loose
+    /// things meet and which would jerk the camera about if it stopped there.
+    pub fn add_thicket(&mut self, name: &str, shape: SharedShape, at: Pose) {
+        let id = self.name_id(name);
+        let groups = InteractionGroups::new(FIXED | UNSEEN, Group::ALL, InteractionTestMode::And);
+        let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(groups);
+        self.physics.insert_collider(collider, None);
+    }
+
+    /// Make whatever is drawn under this name give way to people near it, as leaves do.
+    pub fn bends(&mut self, name: &str) {
+        self.soft.insert(name.into());
+    }
+
+    pub(crate) fn gives_way(&self, name: &str, look: Look) -> bool {
+        look == Look::Foliage || self.soft.contains(name)
+    }
+
+    /// Say that walking through what has this name is meant, so a script does not warn of it.
+    /// `kind` is the warning's: `through`.
+    pub fn allow(&mut self, kind: &str, name: &str) {
+        self.allowed.insert((kind.into(), name.into()));
+    }
+
+    pub(crate) fn allowed(&self, kind: &str, name: &str) -> bool {
+        self.allowed.iter().any(|(k, n)| k == kind && n == name)
+    }
+
+    /// Where the limbs of a walker's body are, as capsules (two ends and a radius in the world):
+    /// leaves and whatever else bends give way to these. A walker that is never told has the capsule
+    /// it walks as. Call it each step the pose moves.
+    pub fn set_limbs(&mut self, name: &str, limbs: &[(Vec3, Vec3, f32)]) {
+        let Some(body) = self.walker(name).map(|w| w.body) else { return };
+        let middle = self.physics.bodies[body].translation();
+        if let Some(w) = self.walker_mut(name) {
+            w.soft.clear();
+            w.soft.extend(limbs.iter().map(|&(a, b, r)| (a - middle, b - middle, r)));
+        }
+    }
+
+    /// The limbs a held walker is solid along.
+    fn held_limbs(&self, w: &Walker) -> Vec<(Vec3, Vec3, f32)> {
+        let at = self.physics.bodies[w.body].translation();
+        w.limbs
+            .iter()
+            .filter_map(|&c| {
+                let capsule = self.physics.colliders[c].shape().as_capsule()?;
+                Some((capsule.segment.a + at, capsule.segment.b + at, capsule.radius))
+            })
+            .collect()
+    }
+
+    /// Every walker's body, as what bends gives way to it.
+    pub(crate) fn bodies(&self) -> Vec<Vec<(Vec3, Vec3, f32)>> {
+        self.walkers
+            .iter()
+            .map(|w| {
+                let middle = self.physics.bodies[w.body].translation();
+                if !w.soft.is_empty() {
+                    w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
+                } else if w.held {
+                    self.held_limbs(w)
+                } else {
+                    vec![(middle - Vec3::Y * 0.6, middle + Vec3::Y * 0.6, 0.3)]
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn people(&self) -> Vec<Person<'_>> {
+        self.walkers
+            .iter()
+            .map(|w| Person {
+                name: &w.name,
+                feet: self.physics.bodies[w.body].translation() - Vec3::Y * (0.9 + HOVER),
+                to: w.steer.to,
+                held: w.held,
+                limbs: self.held_limbs(w),
+            })
+            .collect()
+    }
+
+    pub(crate) fn is_person(&self, body: RigidBodyHandle) -> bool {
+        self.walkers.iter().any(|w| w.body == body)
+    }
+
+    /// The names of loose things whose middles are within `reach` metres of a point over the ground.
+    pub(crate) fn loose_near(&self, at: Vec3, reach: f32) -> impl Iterator<Item = &str> {
+        self.things.iter().filter_map(move |t| {
+            let body = &self.physics.bodies[t.body];
+            let p = body.translation() - at;
+            (body.is_dynamic() && Vec2::new(p.x, p.z).length() < reach && p.y.abs() < 2.0).then_some(t.name.as_str())
+        })
     }
 
     /// Something that stays put, drawn at `at`, solid if it has a shape.
@@ -808,6 +933,7 @@ impl World {
             steer: Steer::default(),
             held: false,
             limbs: Vec::new(),
+            soft: Vec::new(),
         });
     }
 
@@ -1362,7 +1488,8 @@ impl World {
     /// loose things do not, or it would jump about.
     fn clear_behind(&self, from: Vec3, way: Vec3, far: f32) -> f32 {
         let stops = |_: ColliderHandle, c: &Collider| {
-            c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed() || self.hinges.iter().any(|h| h.body == b))
+            !c.collision_groups().memberships.contains(UNSEEN)
+                && c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed() || self.hinges.iter().any(|h| h.body == b))
         };
         let filter = QueryFilter::default().predicate(&stops);
         let queries = self.physics.query_pipeline_with_filter(filter);
@@ -1385,6 +1512,16 @@ impl World {
     /// Where the camera is and what it looks at.
     pub(crate) fn camera(&self) -> (Vec3, Vec3) {
         let camera = self.camera;
+        match &self.eye {
+            Some(Eye::Fixed(eye, target)) => return (*eye, *target),
+            Some(Eye::At(name, yaw, pitch, far)) => {
+                if let Some(target) = self.middle_of(name) {
+                    let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+                    return (target - look * *far, target);
+                }
+            }
+            None => {}
+        }
         if let Some(fixed) = camera.fixed {
             return fixed;
         }
@@ -1399,6 +1536,15 @@ impl World {
             eye.y = eye.y.max(ground + 0.3);
         }
         (eye, target)
+    }
+
+    /// The point a script's camera looks at for a walker or a thing: the chest, or where it is drawn.
+    pub(crate) fn middle_of(&self, name: &str) -> Option<Vec3> {
+        let found = self.things.iter().position(|t| t.name == name)?;
+        match self.walker(name) {
+            Some(w) => Some(self.physics.bodies[w.body].translation() + Vec3::Y * 0.3),
+            None => Some(model_of(self, found).w_axis.truncate()),
+        }
     }
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`

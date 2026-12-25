@@ -1,8 +1,9 @@
 //! Finding the way: a grid of open and solid squares over a patch of ground, and the turning points
 //! of the shortest path across it.
 
+use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use rapier3d::glamx::{IVec2, Vec2};
 
@@ -75,8 +76,7 @@ impl Ways {
 
     /// Can you walk straight from one to the other?
     pub fn clear(&self, a: Vec2, b: Vec2) -> bool {
-        let steps = (a.distance(b) / (self.cell * 0.5)).ceil().max(1.0);
-        (0..=steps as u32).all(|i| self.open_at(a.lerp(b, i as f32 / steps)))
+        along(a, b, self.cell).all(|p| self.open_at(p))
     }
 
     fn nearest_free(&self, at: Vec2) -> IVec2 {
@@ -96,13 +96,12 @@ impl Ways {
     }
 
     /// The squares of the shortest path (A*), or towards as near the goal as can be got.
-    fn path(&self, from: IVec2, to: IVec2, shut: &[usize]) -> Vec<IVec2> {
+    fn path(&self, from: IVec2, to: IVec2, free: &dyn Fn(IVec2) -> bool) -> Vec<IVec2> {
         // costs in tenths of a square: 10 straight, 14 across
         let guess = |id: IVec2| {
             let d = (id - to).abs();
             10 * d.x.max(d.y) + 4 * d.x.min(d.y)
         };
-        let free = |id: IVec2| self.free(id) && !shut.contains(&self.index(id));
         let mut cost = vec![i32::MAX; self.open.len()];
         let mut back = vec![usize::MAX; self.open.len()];
         let mut waiting = BinaryHeap::new();
@@ -145,55 +144,72 @@ impl Ways {
         out
     }
 
-    fn points(&self, from: Vec2, to: Vec2, shut: &[usize]) -> Vec<Vec2> {
-        let ids = self.path(self.nearest_free(from), self.nearest_free(to), shut);
-        let straight = |a: IVec2, b: IVec2| {
-            let (a, b) = (self.centre(a), self.centre(b));
-            let steps = (a.distance(b) / (self.cell * 0.5)).ceil().max(1.0);
-            (0..=steps as u32).all(|i| {
-                let id = self.square(a.lerp(b, i as f32 / steps));
-                self.free(id) && !shut.contains(&self.index(id))
-            })
-        };
+    /// The turning points, and whether the path got to the goal. `free` says which squares may be
+    /// trodden.
+    fn points(&self, from: Vec2, to: Vec2, free: &dyn Fn(IVec2) -> bool) -> (Vec<Vec2>, bool) {
+        let target = self.nearest_free(to);
+        let ids = self.path(self.nearest_free(from), target, free);
+        let got = ids.last() == Some(&target);
+        let walkable = |a: Vec2, b: Vec2| along(a, b, self.cell).all(|p| free(self.square(p)));
         // pull the string tight: go straight to the farthest point that can be seen
         let mut out = Vec::new();
         let mut i = 0;
         while i + 1 < ids.len() {
             let mut j = ids.len() - 1;
-            while j > i + 1 && !straight(ids[i], ids[j]) {
+            while j > i + 1 && !walkable(self.centre(ids[i]), self.centre(ids[j])) {
                 j -= 1;
             }
             out.push(self.centre(ids[j]));
             i = j;
         }
+        // The goal itself in place of the last square's middle, if it can be walked to from the
+        // point before; after it, if it is hard against something. Never through a wall to it.
         if out.last().is_none_or(|last| last.distance(to) < self.cell * 3.0) {
-            out.pop();
-            out.push(to);
+            let before = if out.len() > 1 { out[out.len() - 2] } else { from };
+            if !out.is_empty() && walkable(before, to) {
+                out.pop();
+                out.push(to);
+            } else if got || walkable(out.last().copied().unwrap_or(from), to) {
+                out.push(to);
+            }
         }
-        out
+        (out, got)
     }
 
     /// Turning points from `from` to `to`. `to` itself is the last, even hard against something,
     /// unless there is no getting near it, when the path ends as near as it can.
     pub fn route(&self, from: Vec2, to: Vec2) -> Vec<Vec2> {
-        self.points(from, to, &[])
+        self.points(from, to, &|id| self.free(id)).0
     }
 
     /// The same with the ground within `radius` of `at` taken for this once: someone stands there.
     /// With no way round them it is the plain route, to be walked when they have gone.
     pub fn route_round(&self, from: Vec2, to: Vec2, at: Vec2, radius: f32) -> Vec<Vec2> {
-        let (low, high) = (self.square(at - radius), self.square(at + radius));
-        let shut: Vec<usize> = (low.y..=high.y)
-            .flat_map(|y| (low.x..=high.x).map(move |x| IVec2::new(x, y)))
-            .filter(|&id| {
-                let p = self.centre(id);
-                p.distance(at) < radius && p.distance(from) > 0.35
-            })
-            .map(|id| self.index(id))
-            .collect();
-        let round = self.points(from, to, &shut);
-        if round.last() == Some(&to) { round } else { self.route(from, to) }
+        let round = self.route_past(from, to, |p| p.distance(at) < radius);
+        round.unwrap_or_else(|| self.route(from, to))
     }
+
+    /// A route that keeps off every square whose middle `blocked` says is taken for this once, as by
+    /// people standing about or what has been pushed into the way, or none if there is no such way.
+    /// `blocked` is asked once a square at most, and never within 0.35 m of `from`.
+    pub fn route_past(&self, from: Vec2, to: Vec2, blocked: impl Fn(Vec2) -> bool) -> Option<Vec<Vec2>> {
+        let asked = RefCell::new(HashMap::new());
+        let free = |id: IVec2| {
+            self.free(id)
+                && *asked.borrow_mut().entry(self.index(id)).or_insert_with(|| {
+                    let p = self.centre(id);
+                    p.distance(from) <= 0.35 || !blocked(p)
+                })
+        };
+        let (way, got) = self.points(from, to, &free);
+        got.then_some(way)
+    }
+}
+
+/// Points from `a` to `b` half a square apart, both ends among them.
+fn along(a: Vec2, b: Vec2, cell: f32) -> impl Iterator<Item = Vec2> {
+    let steps = (a.distance(b) / (cell * 0.5)).ceil().max(1.0);
+    (0..=steps as u32).map(move |i| a.lerp(b, i as f32 / steps))
 }
 
 #[cfg(test)]
@@ -239,5 +255,28 @@ mod tests {
         // someone filling the only gap: the way through it all the same, not a dead end
         let (from, to, gap) = (Vec2::new(2.0, 2.0), Vec2::new(2.0, 8.0), Vec2::new(9.0, 5.0));
         assert_eq!(ways.route_round(from, to, gap, 1.6), ways.route(from, to));
+        // and `route_past` says there is none
+        assert_eq!(ways.route_past(from, to, |p| p.distance(gap) < 1.6), None);
+        assert_eq!(ways.route_past(from, to, |_| false), Some(ways.route(from, to)));
+    }
+
+    #[test]
+    fn a_goal_just_past_a_thin_wall_is_not_walked_to_through_it() {
+        let from = Vec2::new(2.0, 2.0);
+        // the wall right across, and the goal less than three squares beyond where one can get to
+        let mut shut = walled();
+        shut.block(Vec2::new(0.0, 5.0), Vec2::new(10.0, 5.0), 0.3);
+        let to = Vec2::new(2.0, 5.3);
+        let route = shut.route(from, to);
+        assert!(walks(&shut, from, &route), "{route:?}");
+        assert!(route.last().unwrap().y < 4.75 && route.last() != Some(&to), "{route:?}");
+        assert_eq!(shut.route_past(from, to, |_| false), None);
+        // with the gap open, it is got to the long way round, every leg of it clear
+        let ways = walled();
+        let route = ways.route(from, to);
+        assert!(route.last() == Some(&to) && walks(&ways, from, &route), "{route:?}");
+        // and a goal hard against the wall is still ended on
+        let hard = Vec2::new(2.0, 4.8);
+        assert_eq!(ways.route(from, hard).last(), Some(&hard));
     }
 }

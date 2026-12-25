@@ -1,11 +1,26 @@
 //! Play a game from a text file and answer in text.
 
+use std::collections::BTreeMap;
+use std::io::Write;
+
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
 use rapier3d::prelude::Pose;
 
 use crate::render::{Frame, Renderer, model_of, projection};
+use crate::watch::Watch;
 use crate::window::dead_zone;
+use crate::world::Eye;
 use crate::{Input, World};
+
+/// `println!`, but a reader that has gone, as with `| head`, ends nothing.
+macro_rules! say {
+    ($($line:tt)*) => {{ let _ = writeln!(std::io::stdout(), $($line)*); }};
+}
+
+/// `eprintln!` in the same way.
+macro_rules! complain {
+    ($($line:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($line)*); }};
+}
 
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
@@ -19,7 +34,10 @@ enum Step {
     Listen,
     /// What the window's close button does.
     Close,
-    Shot(String, (u32, u32)),
+    /// A picture, at its size; drawn as the window draws it if `raw`.
+    Shot(String, (u32, u32), bool),
+    /// The camera placed by the script, or given back.
+    Camera { line: usize, eye: Option<Eye> },
     Expect { line: usize, name: String, op: String, value: f32 },
     /// A thing put somewhere, turned so many degrees about the upright.
     Put { line: usize, name: String, at: Vec3, degrees: f32 },
@@ -125,8 +143,28 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Step::Put { line: line_number, name: name.to_string(), at, degrees }
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
-            ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
-            ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
+            ["shot", file, rest @ ..] => {
+                let (rest, raw) = match rest {
+                    [rest @ .., "raw"] => (rest, true),
+                    _ => (rest, false),
+                };
+                let size = match rest {
+                    [] => (WIDTH, HEIGHT),
+                    [size] => picture_size(size).ok_or_else(bad)?,
+                    _ => return Err(bad()),
+                };
+                Step::Shot(file.to_string(), size, raw)
+            }
+            ["camera", "follow"] => Step::Camera { line: line_number, eye: None },
+            ["camera", "at", name, yaw, pitch, far] => {
+                let eye = Eye::At(name.to_string(), number(yaw)?.to_radians(), number(pitch)?.to_radians(), number(far)?);
+                Step::Camera { line: line_number, eye: Some(eye) }
+            }
+            ["camera", x, y, z, tx, ty, tz] => {
+                let from = Vec3::new(number(x)?, number(y)?, number(z)?);
+                let to = Vec3::new(number(tx)?, number(ty)?, number(tz)?);
+                Step::Camera { line: line_number, eye: Some(Eye::Fixed(from, to)) }
+            }
             ["turn", degrees] => {
                 let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
                 Step::Play(Input { turn, ..Default::default() }, Vec::new(), 1)
@@ -194,7 +232,9 @@ mod tests {
         assert!(super::parse("wait 1\nfly 3").is_err());
         assert!(super::parse("expect z ~ 1").is_err());
         assert!(super::parse("listen\nexpect heard.knock > 0\nexpect loop.wind >= 0.1").is_ok());
-        assert!(super::parse("shot a.png 1280x720").is_ok());
+        assert!(super::parse("shot a.png 1280x720\nshot a.png raw\nshot a.png 64x64 raw").is_ok());
+        assert!(super::parse("camera follow\ncamera at anna 90 -20 3\ncamera 0 1 2 3 4 5").is_ok());
+        assert!(super::parse("camera at anna 90").is_err() && super::parse("shot a.png raw 64x64").is_err());
         assert!(super::parse("forward+KeyE+Digit1+F12+Space+MouseLeft+PadDPadUp 3").is_ok());
         for wrong in ["KeyEE 1", "Keye 1", "F25 1", "PadA 1", "Shift 1"] {
             assert!(super::parse(wrong).is_err(), "{wrong}");
@@ -294,13 +334,17 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
     let steps = match parse(text) {
         Ok(steps) => steps,
         Err(e) => {
-            eprintln!("{e}");
+            complain!("{e}");
             return 2;
         }
     };
     // Only pictures need the graphics card, so a physics-only script stays small.
     let mut renderer: Option<Renderer> = None;
-    let (mut expects, mut failed, mut warned) = (0, 0, 0);
+    let mut as_window: Option<Renderer> = None;
+    let (mut expects, mut failed) = (0, 0);
+    // how many warnings of each kind
+    let mut warned: BTreeMap<&str, u32> = BTreeMap::new();
+    let mut watch = Watch::default();
     let mut reported = std::collections::BTreeSet::new();
     let mut cost = None;
     for step in &steps {
@@ -315,25 +359,27 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                     }
                     world.step(input);
                     if world.quitting {
-                        println!("quit frame={}", world.frame);
+                        say!("quit frame={}", world.frame);
                     }
                     for (&(a, b), depth) in &world.clips {
                         if reported.insert((a, b)) {
-                            warned += 1;
+                            *warned.entry("clip").or_default() += 1;
                             let (a, b) = (world.name(a), world.name(b));
-                            println!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                            say!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
                         }
+                    }
+                    for (kind, rest) in watch.step(&world) {
+                        *warned.entry(kind).or_default() += 1;
+                        say!("warn frame={} kind={kind} {rest}", world.frame);
                     }
                 }
             }
             Step::Print => {
-                print!("state frame={}", world.frame);
-                for name in ["x", "y", "z", "grounded", "clips"] {
-                    if let Some(v) = world.value(name) {
-                        print!(" {name}={v:.3}");
-                    }
-                }
-                println!();
+                let values: String = ["x", "y", "z", "grounded", "clips"]
+                    .iter()
+                    .filter_map(|name| world.value(name).map(|v| format!(" {name}={v:.3}")))
+                    .collect();
+                say!("state frame={}{values}", world.frame);
             }
             Step::Look => {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
@@ -342,7 +388,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
             Step::Stats => {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
                 let (stats, ms) = r.measure(&world, 1280, 720, 30);
-                println!(
+                say!(
                     "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size=1280x720",
                     world.frame, stats.draws, stats.instances, stats.triangles, stats.shadow_triangles,
                 );
@@ -352,13 +398,13 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
             Step::Close => {
                 if !world.quitting {
                     world.close();
-                    println!("quit frame={}", world.frame);
+                    say!("quit frame={}", world.frame);
                 }
             }
             Step::Put { line, name, at, degrees } => {
                 let turned = Quat::from_rotation_y(degrees.to_radians());
                 if !world.move_thing(name, Pose::from_parts(*at, turned)) {
-                    eprintln!("line {line}: nothing to move named {name}");
+                    complain!("line {line}: nothing to move named {name}");
                     return 2;
                 }
                 // the camera goes round with the player, so that `forward` is the way they face
@@ -372,7 +418,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
             Step::Wheel(notches) => world.wheel_new += notches,
             Step::Read => {
                 for (at, size, text) in world.texts() {
-                    println!("text frame={} at={:.0},{:.0} size={size} {text:?}", world.frame, at.x, at.y);
+                    say!("text frame={} at={:.0},{:.0} size={size} {text:?}", world.frame, at.x, at.y);
                 }
             }
             Step::ExpectText { line, text, there } => {
@@ -381,37 +427,55 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 if found.iter().any(|seen| seen.contains(text.as_str())) != *there {
                     failed += 1;
                     let not = if *there { "" } else { "no " };
-                    println!("fail frame={} line={line} expect=\"{not}text {text:?}\" got={found:?}", world.frame);
+                    say!("fail frame={} line={line} expect=\"{not}text {text:?}\" got={found:?}", world.frame);
                 }
             }
-            Step::Shot(file, (width, height)) => {
+            Step::Shot(file, (width, height), raw) => {
                 let (width, height) = (*width, *height);
-                let r = renderer.get_or_insert_with(Renderer::offscreen);
-                // the world at twice the size, for smooth edges; then the game's text and rectangles
-                // at the size saved, so that they stay sharp
-                let draws = std::mem::take(&mut world.hud.draws);
-                let frame = r.capture(&world, width * 2, height * 2);
-                world.hud.draws = draws;
-                let big = image::RgbaImage::from_raw(width * 2, height * 2, frame.rgba).expect("a whole picture");
-                let mut small = image::imageops::resize(&big, width, height, image::imageops::FilterType::Triangle);
-                r.overlay_picture(&world, &mut small);
-                match small.save(file) {
-                    Ok(()) => println!("shot frame={} file={file}", world.frame),
+                let picture = if *raw {
+                    as_window.get_or_insert_with(Renderer::as_window).capture_as_window(&world, width, height)
+                } else {
+                    let r = renderer.get_or_insert_with(Renderer::offscreen);
+                    // the world at twice the size, for smooth edges; then the game's text and
+                    // rectangles at the size saved, so that they stay sharp
+                    let draws = std::mem::take(&mut world.hud.draws);
+                    let frame = r.capture(&world, width * 2, height * 2);
+                    world.hud.draws = draws;
+                    let big = image::RgbaImage::from_raw(width * 2, height * 2, frame.rgba).expect("a whole picture");
+                    let mut small = image::imageops::resize(&big, width, height, image::imageops::FilterType::Triangle);
+                    r.overlay_picture(&world, &mut small);
+                    small
+                };
+                match picture.save(file) {
+                    Ok(()) => say!("shot frame={} file={file}", world.frame),
                     Err(e) => {
-                        eprintln!("cannot save {file}: {e}");
+                        complain!("cannot save {file}: {e}");
                         return 2;
                     }
                 }
+            }
+            Step::Camera { line, eye } => {
+                if let Some(Eye::At(name, ..)) = eye
+                    && world.middle_of(name).is_none()
+                {
+                    complain!("line {line}: nothing to look at named {name}");
+                    return 2;
+                }
+                world.eye = eye.clone();
             }
             Step::Expect { line, name, op, value } => {
                 // what the last `stats` found can be expected too
                 let found = match (name.as_str(), &cost) {
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
+                    ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
+                    ("warnings.clip" | "warnings.through" | "warnings.stuck", _) => {
+                        Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
+                    }
                     _ => world.value(name),
                 };
                 let Some(got) = found else {
-                    eprintln!("line {line}: no value named {name}");
+                    complain!("line {line}: no value named {name}");
                     return 2;
                 };
                 let held = match op.as_str() {
@@ -425,14 +489,15 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 expects += 1;
                 if !held {
                     failed += 1;
-                    println!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
+                    say!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
                 }
             }
         }
     }
-    println!(
-        "done frames={} expects={expects} failed={failed} warnings={warned} state={:016x}",
+    say!(
+        "done frames={} expects={expects} failed={failed} warnings={} state={:016x}",
         world.frame,
+        warned.values().sum::<u32>(),
         world.fingerprint()
     );
     i32::from(failed > 0)
@@ -442,7 +507,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
 fn listen(world: &mut World) {
     let line = |kind: &str, frame: u64, name: &str, distance: f32, volume: f32, pan: f32| {
         // adding zero turns -0.00 into 0.00
-        println!("{kind} frame={frame} name={name} distance={distance:.1} volume={volume:.2} pan={:.2}", pan + 0.0);
+        say!("{kind} frame={frame} name={name} distance={distance:.1} volume={volume:.2} pan={:.2}", pan + 0.0);
     };
     for h in std::mem::take(&mut world.sounds.new) {
         line("hear", h.frame, &h.name, h.distance, h.volume, h.pan);
@@ -473,7 +538,7 @@ fn look(world: &World, frame: &Frame) {
         let model = model_of(world, index);
         let name = &thing.name;
         if pixels > 0 {
-            println!(
+            say!(
                 "see frame={} name={name} screen={left},{top} size={}x{} share={:.1}% distance={:.1}",
                 world.frame,
                 right - left + 1,
@@ -496,7 +561,7 @@ fn look(world: &World, frame: &Frame) {
             } else {
                 "covered"
             };
-            println!("see frame={} name={name} share=0% why={why}", world.frame);
+            say!("see frame={} name={name} share=0% why={why}", world.frame);
         }
     }
     // scenery is too much to list one by one: one line for each kind that shows
@@ -506,6 +571,6 @@ fn look(world: &World, frame: &Frame) {
     }
     kinds.insert("grass", seen[ids - 1].0);
     for (name, pixels) in kinds.into_iter().filter(|&(_, pixels)| pixels > 0) {
-        println!("see frame={} name={name} share={:.1}%", world.frame, share(pixels));
+        say!("see frame={} name={name} share={:.1}%", world.frame, share(pixels));
     }
 }

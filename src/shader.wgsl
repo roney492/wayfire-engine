@@ -324,6 +324,16 @@ fn bump(uv: vec2f, n: i32) -> vec3f {
     return textureSample(ground_normal, smp, uv, n).rgb;
 }
 
+// The rock's relief from all three sides, as its colour is: what each side's normal map tilts, as
+// directions in the world. Projected from above only, it smears down a steep face.
+// `dx` and `dy` are how `pos` changes to the next pixel, so that it can be asked for on rock alone.
+fn crags(pos: vec3f, dx: vec3f, dy: vec3f, w: vec3f, across: f32) -> vec3f {
+    let x = textureSampleGrad(ground_normal, smp, pos.zy / across, 1, dx.zy / across, dy.zy / across).rgb * 2.0 - 1.0;
+    let y = textureSampleGrad(ground_normal, smp, pos.xz / across, 1, dx.xz / across, dy.xz / across).rgb * 2.0 - 1.0;
+    let z = textureSampleGrad(ground_normal, smp, pos.xy / across, 1, dx.xy / across, dy.xy / across).rgb * 2.0 - 1.0;
+    return vec3f(0.0, -x.y, x.x) * w.x + vec3f(y.x, 0.0, -y.y) * w.y + vec3f(z.x, -z.y, 0.0) * w.z;
+}
+
 struct Targets {
     @location(0) color: vec4f,
     @location(1) id: u32,
@@ -339,7 +349,8 @@ fn fs_ground(in: Out) -> Targets {
     let broad = noise(p * 0.017);
     var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
     moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
-    var w = pow(abs(base), vec3f(4.0));
+    // the picture from above is the one most stretched on a face, so it gives way first
+    var w = pow(max(abs(base) - vec3f(0.0, 0.25, 0.0), vec3f(0.0)), vec3f(8.0));
     w /= w.x + w.y + w.z;
     let near_rock = layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z;
     let far_rock = layer(pos.zy / 47.0, 1) * w.x + layer(p / 47.0, 1) * w.y + layer(pos.xy / 47.0, 1) * w.z;
@@ -347,16 +358,33 @@ fn fs_ground(in: Out) -> Targets {
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
     let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
     let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
-    var color = mix(moss, rock, rocky);
+    // rock has ledges as broad as a house, grain a hand can feel, and the level beds it was laid
+    // down in: the same picture drawn out sideways
+    var broken = vec3f(0.0);
+    let dx = dpdx(pos);
+    let dy = dpdy(pos);
+    if rocky > 0.0 {
+        let bed = vec3f(0.3, 1.0, 0.3);
+        broken = crags(pos, dx, dy, w, 11.0) + crags(pos, dx, dy, w, 2.3) * 0.6 + crags(pos, dx, dy, w, 37.0) * 1.3
+            + crags(pos * bed, dx * bed, dy * bed, w, 4.5) * 1.2;
+        broken -= base * dot(broken, base);
+    }
+    // moss catches on the ledges, and it is dim under them
+    var stone = mix(rock, moss * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
+    stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
+    var color = mix(moss, stone, rocky);
     color = mix(color, layer(p / 4.0, 2) * 0.8, sandy);
     color = mix(color, layer(p / 8.0, 3), snowy);
 
+    // moss, sand and snow lie on what is level enough, and are tilted from above
     var tilt = mix(bump(p / 6.0, 0), bump(p / 11.0, 1), rocky);
     tilt = mix(tilt, bump(p / 4.0, 2), sandy);
     tilt = mix(tilt, bump(p / 8.0, 3), snowy) * 2.0 - 1.0;
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
-    let normal = normalize(tangent * tilt.x + bitangent * tilt.y + base * max(tilt.z, 0.2));
+    let flat_way = tangent * tilt.x + bitangent * tilt.y;
+    let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
+    let normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
 
     let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y));  // wet at the waterline
     var out: Targets;

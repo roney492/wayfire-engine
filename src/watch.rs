@@ -1,5 +1,6 @@
-//! What a scripted run watches for besides clips: something drawn through somebody, and somebody
-//! on their way somewhere who gets no nearer. Only `--run` pays for it.
+//! What a scripted run watches for besides clips: something drawn through somebody, somebody on
+//! their way somewhere who gets no nearer, and somebody upright on a face too steep for that: not
+//! on hands and feet, or said to be and drawn standing. Only `--run` pays for it.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -26,6 +27,10 @@ const PATIENCE: f32 = 8.0;
 const NEARER: f32 = 0.25;
 const ROAM: f32 = 2.0;
 const LOST: f32 = 45.0;
+/// Ground steeper than this, in degrees, is not stood upright on: whoever is, for this many
+/// seconds, is told.
+const STEEP: f32 = 42.0;
+const UPRIGHT: f32 = 0.5;
 /// Scenery is filed by squares of ground of this side.
 const CELL: f32 = 4.0;
 
@@ -54,6 +59,8 @@ pub(crate) struct Watch {
     scenery: HashMap<(i32, i32), Vec<(usize, usize)>>,
     batches: usize,
     going: HashMap<String, Going>,
+    /// Since which frame each walker has been upright on a steep face.
+    upright: HashMap<String, u64>,
     told: BTreeSet<(&'static str, String, String)>,
 }
 
@@ -65,6 +72,7 @@ impl Watch {
         let mut out = Vec::new();
         if world.paused {
             self.going.clear();
+            self.upright.clear();
             return out;
         }
         if world.crowded && self.told.insert(("posed", String::new(), String::new())) {
@@ -72,6 +80,7 @@ impl Watch {
             out.push(("posed", format!("bones={posed} limit={}", crate::render::POSABLE)));
         }
         self.stuck(world, &mut out);
+        self.upright(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
         }
@@ -111,6 +120,40 @@ impl Watch {
                     if near.is_empty() { "nothing".into() } else { near.join(",") },
                 )));
             }
+        }
+    }
+
+    fn upright(&mut self, world: &World, out: &mut Vec<Warning>) {
+        for person in world.people() {
+            let feet = person.feet;
+            let normal = world.normal_at(feet.x, feet.z);
+            let level = normal.y;
+            let slope = level.acos().to_degrees();
+            // a round body rests this far over the middle of a slope
+            let rests = 0.3 * (1.0 / level.max(0.2) - 1.0) + 0.2;
+            let stands = world.height_at(feet.x, feet.z).is_some_and(|ground| feet.y - ground < rests);
+            // one on hands and feet has some of the body they were posed as on the face above them,
+            // further up it than a toe or a knee gets
+            let up = (Vec3::Y - normal * normal.y).normalize_or_zero();
+            let touches = person.limbs.iter().flat_map(|&(a, b, r)| [(a, r), (b, r)]).any(|(p, r)| {
+                let off = |ground: f32| (p.y - ground) * level - r;
+                (p - feet).dot(up) > 0.35 && world.height_at(p.x, p.z).is_some_and(|ground| off(ground) < 0.08)
+            });
+            let on_all_fours = person.climbing && (person.limbs.is_empty() || touches);
+            if person.held || on_all_fours || !stands || slope <= STEEP {
+                self.upright.remove(person.name);
+                continue;
+            }
+            let since = *self.upright.entry(person.name.into()).or_insert(world.frame);
+            // once for a walker and a stretch of hillside
+            let place = format!("{:.0},{:.0}", feet.x / 8.0, feet.z / 8.0);
+            if ((world.frame - since) as f32) * crate::DT < UPRIGHT
+                || world.allowed("upright", person.name)
+                || !self.told.insert(("upright", person.name.into(), place))
+            {
+                continue;
+            }
+            out.push(("upright", format!("a={} at={:.1},{:.1},{:.1} slope={slope:.0}", person.name, feet.x, feet.y, feet.z)));
         }
     }
 
@@ -193,7 +236,7 @@ impl Watch {
             }
         }
         for person in world.people() {
-            let body: Vec<_> = if person.held {
+            let body: Vec<_> = if person.held || !person.limbs.is_empty() {
                 person.limbs.iter().map(|&(a, b, r)| (a, b, r * HELD)).collect()
             } else {
                 vec![(person.feet + Vec3::Y * (FROM + CORE), person.feet + Vec3::Y * (TO - CORE), CORE)]
@@ -283,6 +326,34 @@ mod tests {
         world.add_static("away", mesh, Mat4::from_scale(Vec3::ZERO), None);
         world.add_player(Vec3::ZERO, 0.0);
         assert_eq!(run_script(world, "wait 10\nexpect warnings 1\nexpect warnings.through 1"), 0);
+    }
+
+    #[test]
+    fn one_upright_on_a_steep_face_is_told() {
+        // a face of 55 degrees, and someone put on it who is drawn standing: said to be on hands
+        // and feet, but no part of them touches the face above their feet
+        let face = || {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(32, 1.0, |_, z| (z * 1.43).clamp(-20.0, 20.0)));
+            world.add_player(Vec3::new(0.0, 0.5, 0.0), 0.0);
+            world
+        };
+        let posed = |reach: Vec3| {
+            let mut world = face();
+            world.on_step(move |w| {
+                let at = w.walker_motion("player").expect("the player").feet;
+                w.set_limbs("player", &[(at + Vec3::Y, at + reach, 0.06)]);
+            });
+            world
+        };
+        assert_eq!(run_script(face(), "wait 90\nexpect climbing 1\nexpect warnings 0"), 0);
+        assert_eq!(run_script(posed(Vec3::new(0.0, 0.93, 0.6)), "wait 90\nexpect warnings 0"), 0);
+        assert_eq!(run_script(posed(Vec3::Y * 1.7), "wait 90\nexpect warnings.upright 1"), 0);
+        // past what can be held, one is left standing, and told
+        let mut wall = World::new();
+        wall.set_terrain(Terrain::from_fn(32, 0.25, |_, z| (z * 8.0).clamp(-20.0, 20.0)));
+        wall.add_player(Vec3::new(0.0, 1.5, 0.0), 0.0);
+        assert_eq!(run_script(wall, "wait 40\nexpect climbing 0"), 0);
     }
 
     #[test]

@@ -13,7 +13,7 @@ pub(crate) const TEXTURE_LIMIT: u32 = 1024;
 
 /// A .gltf or .glb file with the bytes of its buffers.
 pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Error>> {
-    let file = gltf::Gltf::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = document(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut buffers = Vec::new();
     for buffer in file.buffers() {
         buffers.push(match buffer.source() {
@@ -22,6 +22,23 @@ pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Er
         });
     }
     Ok((file, buffers))
+}
+
+/// The file's document. It may require KHR_mesh_quantization, which the glTF reader does not know
+/// and so turns away. The extension only lets an attribute be stored smaller, and many tools ask for
+/// it on tangents alone, which are not read here; positions and normals must still be floats.
+fn document(path: &Path) -> Result<gltf::Gltf, Box<dyn Error>> {
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&std::fs::read(path)?)?;
+    let mut json = document.into_json();
+    json.extensions_required.retain(|name| name != "KHR_mesh_quantization");
+    let document = gltf::Document::from_json(json)?;
+    for (semantic, stored) in document.meshes().flat_map(|m| m.primitives()).flat_map(|p| p.attributes()) {
+        let read = matches!(semantic, gltf::Semantic::Positions | gltf::Semantic::Normals);
+        if read && stored.data_type() != gltf::accessor::DataType::F32 {
+            return Err("quantized positions and normals are not read".into());
+        }
+    }
+    Ok(gltf::Gltf { document, blob })
 }
 
 /// What a URI in the model at `path` names: a file beside it, or what a `data:` URI carries.
@@ -245,5 +262,17 @@ mod tests {
         let picture = world.mesh(meshes[1]).material.expect("a picture");
         let picture = (world.materials[picture].color)().expect("decoded");
         assert_eq!(picture.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_model_may_require_quantization_but_not_of_its_positions() {
+        let file = std::env::temp_dir().join(format!("wayfire-quantized-{}.gltf", std::process::id()));
+        let required = MODEL.replacen('{', r#"{"extensionsRequired":["KHR_mesh_quantization"],"#, 1);
+        std::fs::write(&file, &required).expect("written");
+        load_model(&mut World::new(), &file).expect("its attributes are floats");
+        let packed = required.replacen(r#""componentType":5126"#, r#""componentType":5123"#, 1);
+        std::fs::write(&file, packed).expect("written");
+        assert!(load_model(&mut World::new(), &file).is_err());
+        std::fs::remove_file(&file).expect("removed");
     }
 }

@@ -14,6 +14,7 @@ text script with no window and answers in text.
 - `src/report.rs` the F8 bug report: what a player did, written down as a script
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
+- `src/weather.rs` rain, snow, cloud, wet ground and wet clothes; `src/water.rs` water, its rings and spray
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)

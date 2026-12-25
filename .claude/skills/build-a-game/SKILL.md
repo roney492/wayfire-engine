@@ -67,6 +67,17 @@ quiet and dull; all of that is by itself. `bubbles(at, count, spread)` is not: c
 `Look::Weed` sways slowly by `uv.y` (0 root, 1 tip); `Look::Fish` wags by `uv.y` (0 nose, 1 tail) and swims along +Z.
 `move_batch(name, transforms)` moves a school every step.
 
+## Weather
+
+`world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again
+whenever it changes: the engine draws it and decides nothing, so what follows what, how fast, and the sounds are the game's.
+Rain and snow fall round the camera on whatever is topmost and fixed there: not under a roof, nor on the ground below one.
+Leaves let them through, and none is seen under water. It costs nothing while it is all 0. `wet` darkens ground and what faces up, with puddles
+where it is level; `snowed` is how much snow lies; let both change slowly. `flash` is lightning, from
+`flash_from`. `set_worn(name, Worn { line, soak, top, legs })` shows a `Skin` character wet up to a height or all
+over, and snowy on top and on the legs. Whether somebody is under a roof is the game's to say.
+For tests, let the game take its weather from a script: `world.told("weather")` gives what `tell weather rain` said, once.
+
 ## Playing it
 
 Game logic goes in `on_step(|world| ...)`.

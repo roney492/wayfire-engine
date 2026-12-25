@@ -165,7 +165,7 @@ impl Soak {
             let Some(feet) = floor(world, Vec3::new(x, target.y + 1.0, z)) else { continue };
             let ground = world.height_at(x, z)?;
             let gentle = feet.y > ground + 0.1 || world.normal_at(x, z).y > GENTLE;
-            if gentle && world.water_depth(feet) < 0.6 && world.room_at(feet, 0.4) {
+            if gentle && world.water_depth(feet) < 0.6 && free(world, feet) && world.room_at(feet, 0.4) {
                 return Some(put("player", feet + Vec3::Y * 0.02, target));
             }
         }
@@ -224,8 +224,7 @@ impl Soak {
         let there = feet + way * 1.8;
         let there = floor(world, there + Vec3::Y)?;
         // wide enough for a crate too, and nobody there
-        let free = world.people().iter().all(|p| p.feet.distance(there) > 1.0);
-        (free && world.room_at(there, 0.6)).then_some((there, feet))
+        (free(world, there) && world.room_at(there, 0.6)).then_some((there, feet))
     }
 
     fn in_the_way(&mut self, world: &World) -> Option<String> {
@@ -317,6 +316,18 @@ impl Soak {
 fn floor(world: &World, from: Vec3) -> Option<Vec3> {
     let y = world.floor_below(from)?;
     (y < from.y - 0.01).then_some(Vec3::new(from.x, y, from.z))
+}
+
+/// Whether nobody stands there, no door swings there, and it is level: on a chair one would be in the
+/// table, whose top is no higher over the seat than a step.
+fn free(world: &World, feet: Vec3) -> bool {
+    let doors = world.hinged();
+    let level = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z]
+        .iter()
+        .all(|way| world.floor_below(feet + *way * 0.35 + Vec3::Y).is_some_and(|y| (y - feet.y).abs() < 0.25));
+    level
+        && world.people().iter().all(|p| p.name == "player" || p.feet.distance(feet) > 1.0)
+        && doors.iter().filter_map(|d| world.thing_pose(d)).all(|d| d.translation.distance(feet) > 1.3)
 }
 
 fn folder() -> PathBuf {

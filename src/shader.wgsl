@@ -271,8 +271,15 @@ fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
     let away = pos - frame.eye.xyz;
     let fog = 1.0 - exp(-pow(length(away) * 0.0021, 1.6));
-    let flat_way = normalize(vec3f(away.x, 0.0, away.z));
-    return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
+    let way = normalize(away.xz);
+    if frame.zenith.w > 0.5 {
+        // worked_sky() that little over the horizon, where all that changes is the way to the sun
+        const UP = 0.0598923;
+        let toward = max(dot(way, normalize(frame.real_sun.xz + vec2f(1e-5))), 0.0);
+        let base = mix(frame.horizon.rgb, frame.zenith.rgb, pow(UP, 0.45));
+        return mix(color, base + frame.glow.rgb * toward * toward * toward * pow(1.0 - UP, 3.0), fog);
+    }
+    return mix(color, sky_at(normalize(vec3f(way.x, 0.06, way.y))), fog);
 }
 
 fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {

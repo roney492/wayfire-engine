@@ -31,6 +31,8 @@ const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
 /// The wide square holds only what never moves, so it is drawn again only when the player has
 /// gone this far.
 const FAR_STEP: f32 = 10.0;
+/// How far past a square's side its shadows are looked for, toward the light and away.
+const SHADOW_DEEP: f32 = 150.0;
 /// As many lamps as are lit at once, the nearest to the camera: fully to the first of these
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
@@ -329,7 +331,7 @@ fn sun_view(sun: Vec3, at: Vec3, reach: f32) -> Mat4 {
     let texel = 2.0 * reach / SHADOW_MAP as f32;
     let c = (view.transform_point3(at) / texel).floor() * texel;
     // deep enough for a hill to shade the square from outside it
-    let (r, deep) = (reach, reach + 150.0);
+    let (r, deep) = (reach, reach + SHADOW_DEEP);
     camera::rh::proj::directx::orthographic(c.x - r, c.x + r, c.y - r, c.y + r, -c.z - deep, -c.z + deep) * view
 }
 
@@ -342,6 +344,20 @@ fn sides(view_proj: Mat4) -> [Vec4; 6] {
 
 fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
     sides.iter().all(|p| p.truncate().dot(at) + p.w > -radius)
+}
+
+/// Whether the shadow of something at `at` can fall on anything the camera sees: whether what it
+/// sweeps, away from the light and as far as the close square is deep, comes into view.
+fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3) -> bool {
+    let end = at - sun * 2.0 * (SHADOW_REACH[0] + SHADOW_DEEP);
+    // the edge is soft, and looked for a little off the surface
+    let radius = radius + 0.5;
+    sides.iter().all(|p| p.truncate().dot(at).max(p.truncate().dot(end)) + p.w > -radius)
+}
+
+/// Whether something at `at` is near enough to somebody to be bent out of their way.
+fn beside_people((people, balls, ..): &Bodies, at: Vec3, radius: f32) -> bool {
+    balls[..people[0] as usize].iter().any(|&[x, y, z, r]| at.distance(Vec3::new(x, y, z)) < r + radius + 0.1)
 }
 
 fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -962,7 +978,8 @@ impl Renderer {
         eye: Vec3,
         at: Vec3,
         view_proj: Mat4,
-        night: f32,
+        (sun, night): (Vec3, f32),
+        bodies: &Bodies,
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 2], Vec<[[f32; 4]; 4]>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
@@ -984,8 +1001,12 @@ impl Renderer {
         let frustum = sides(view_proj);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
-            let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
+            let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
+            let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
+            let bends = world.gives_way(&thing.name, thing.look)
+                && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
+            let mut one = vec![instance(model, i + 1, thing.look, bends)];
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 one[0].bones = (UNMOVED + bones.len()) as u32;
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
@@ -993,8 +1014,6 @@ impl Renderer {
             let ground = thing.look == Look::Ground;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
-                let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
-                let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
                 if skinned {
                     // its bones may size it, and a pose may reach past where it stood at rest
                     let size = thing.bones.first().map_or(1.0, |b| b.x_axis.truncate().length());
@@ -1006,7 +1025,8 @@ impl Renderer {
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, (square, reach)) in casters.iter_mut().zip(SHADOW_REACH).enumerate() {
                         // half as far again as the square's side reaches, for its corners
-                        if (k == 0 || stays) && center.distance(at) < reach * 1.5 + radius {
+                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { stays };
+                        if falls && center.distance(at) < reach * 1.5 + radius {
                             push(square, thing.mesh, false, one.clone());
                             square.last_mut().expect("just pushed").skinned = skinned;
                         }
@@ -1024,8 +1044,9 @@ impl Renderer {
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                for (square, reach) in casters.iter_mut().zip(SHADOW_REACH) {
-                    if thing.look != Look::Water && center.distance(at) < reach + chunk.radius {
+                for (k, (square, reach)) in casters.iter_mut().zip(SHADOW_REACH).enumerate() {
+                    let falls = k > 0 || shades_seen(&frustum, center, chunk.radius, sun);
+                    if falls && thing.look != Look::Water && center.distance(at) < reach + chunk.radius {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -1048,11 +1069,16 @@ impl Renderer {
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
+                let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
-                for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
-                    if batch.shadows && batch.look != Look::Glass && place.distance(at) < reach + radius {
+                for (k, (square, reach)) in shade.iter_mut().zip(SHADOW_REACH).enumerate() {
+                    if batch.shadows
+                        && batch.look != Look::Glass
+                        && place.distance(at) < reach + radius
+                        && (k > 0 || shades_seen(&frustum, place, radius, sun))
+                    {
                         square.push(instance(*model, id, batch.look, bends));
                     }
                 }
@@ -1103,7 +1129,10 @@ impl Renderer {
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let day = world.hour.map(crate::day::at_hour);
         let night = day.as_ref().map_or(0.0, |d| d.night);
-        let (instances, visible, casters, bones) = self.gather(world, eye, at, view_proj, night);
+        let Some(photo) = self.bound.as_ref().map(|b| &b.daylight) else { return };
+        let sun = day.as_ref().map_or(photo.sun, |d| d.to_light);
+        let bodies = people_near(world.bodies(), eye);
+        let (instances, visible, casters, bones) = self.gather(world, eye, at, view_proj, (sun, night), &bodies);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1129,7 +1158,6 @@ impl Renderer {
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
-        let sun = day.as_ref().map_or(photo.sun, |d| d.to_light);
         let held = world.still;
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
@@ -1143,7 +1171,7 @@ impl Renderer {
         let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
         let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
-        let (people, balls, spans, limbs) = people_near(world.bodies(), eye);
+        let (people, balls, spans, limbs) = bodies;
         let (water, rings, contacts) = world.water_told(eye);
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {

@@ -1555,6 +1555,16 @@ impl World {
             .map_or(from, |(_, hit)| start.y - hit.time_of_impact + 0.6)
     }
 
+    /// Whether there is something to stand on under the middle of a walker, their feet at `feet`,
+    /// no further than `below` them.
+    fn footed(&self, body: RigidBodyHandle, feet: Vec3, below: f32) -> bool {
+        let filter = QueryFilter::default().exclude_rigid_body(body);
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        let options = ShapeCastOptions { max_time_of_impact: 0.3 + below, ..Default::default() };
+        let from = Pose::from_translation(feet + Vec3::Y * 0.4);
+        queries.cast_shape(&from, -Vec3::Y, &Ball::new(0.1), options).is_some()
+    }
+
     /// Take hold of a steep face, keep hold of it, or let go, before a walker moves. True if
     /// `jump` was spent in letting go.
     fn take_hold(&mut self, i: usize, wish: Vec3, jump: bool) -> bool {
@@ -1613,7 +1623,13 @@ impl World {
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
         let let_go = self.take_hold(i, wish, order.jump);
         let jump = order.jump && !let_go;
+        // the round of a capsule can rest on an edge with nothing under the middle: one who is not
+        // getting anywhere like that slides off it, rather than standing on air. One on the move
+        // may be part way up a step, which is higher than what one standing still can be over
         let w = &self.walkers[i];
+        let below = if wish == Vec3::ZERO { 0.25 } else { 0.4 };
+        let slow = w.climbing.is_none() && w.fall <= 0.0 && w.speed < 0.3;
+        let hanging = slow && !self.footed(w.body, feet, below);
         let body = w.body;
         // on hands and feet: so far over the ground, for so far along the face, and as high as a
         // body resting on it there
@@ -1636,6 +1652,10 @@ impl World {
         }
         w.fall = if climbed.is_some() { 0.0 } else { w.fall - 9.81 * DT };
         let mut controller = w.controller;
+        if hanging {
+            (controller.max_slope_climb_angle, controller.min_slope_slide_angle) = (0.0, 0.0);
+            (controller.snap_to_ground, controller.autostep) = (None, None);
+        }
         let desired = match climbed {
             Some(along) => {
                 let steep = 89f32.to_radians();
@@ -1674,7 +1694,8 @@ impl World {
             queries.bodies[body].set_angvel(spin, false);
         }
 
-        w.grounded = climbed.is_some() || moved.grounded;
+        // (one wedged, who cannot slide down at all, stands where they are)
+        w.grounded = climbed.is_some() || (moved.grounded && (!hanging || moved.translation.y > -1e-4));
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
@@ -2362,6 +2383,17 @@ mod tests {
         assert!(world.first_hit(Vec3::new(0.0, 1.0, 1.0), Vec3::Z, 3.0).is_none());
         let (eye, target) = world.camera();
         assert!(eye.y - target.y > 1.0 && eye.z > -0.5, "above, not in or past the wall: {eye} {target}");
+    }
+
+    #[test]
+    fn a_walker_does_not_hang_on_an_edge_by_the_round_of_their_capsule() {
+        // let go of with the middle 0.2 m past the edge of something 0.9 high: the round of the capsule
+        // is on the edge and nothing is under them, so they slide off and fall the rest of the way
+        let mut world = flat();
+        world.add_box("cabinet", Vec3::new(0.7, 0.45, 0.0), Vec3::new(0.5, 0.45, 0.5), [1.0; 3], false);
+        world.add_player(Vec3::new(0.0, 1.0, 0.0), 0.0);
+        let script = "wait 150\nexpect grounded true\nexpect y < 0.97\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

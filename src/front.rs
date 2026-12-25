@@ -33,35 +33,102 @@ fn inside(by: f32) -> f32 {
     (0.5 - by).clamp(0.0, 1.0)
 }
 
-/// How far a point is from the line from `a` to `b`.
-fn stroke(p: Vec2, a: Vec2, b: Vec2) -> f32 {
-    let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
-    p.distance(a + (b - a) * t)
+// The mark's shapes, in a square from -100 to 100 with y down. The flame starts at its tip; each
+// curve on from there is two control points and an end.
+const TIP: [f32; 2] = [8.0, -74.0];
+const FLAME: [[[f32; 2]; 3]; 6] = [
+    [[10.0, -48.0], [48.0, -30.0], [48.0, 14.0]],
+    [[48.0, 46.0], [26.0, 68.0], [0.0, 68.0]],
+    [[-28.0, 68.0], [-48.0, 46.0], [-48.0, 18.0]],
+    [[-48.0, -2.0], [-38.0, -16.0], [-27.0, -27.0]],
+    [[-27.0, -12.0], [-19.0, -4.0], [-10.0, -2.0]],
+    [[-22.0, -32.0], [-12.0, -58.0], TIP],
+];
+/// The `>` and the `_` of the prompt.
+const ARROW: [[f32; 2]; 6] = [[-28.0, 8.0], [-18.0, -2.0], [6.0, 22.0], [-18.0, 46.0], [-28.0, 36.0], [-14.0, 22.0]];
+const CURSOR: [[f32; 2]; 4] = [[6.0, 36.0], [30.0, 36.0], [30.0, 48.0], [6.0, 48.0]];
+
+fn flame() -> Vec<[f32; 2]> {
+    let mut at = Vec2::from(TIP);
+    let mut outline = Vec::new();
+    for [a, b, end] in FLAME {
+        let (a, b, end) = (Vec2::from(a), Vec2::from(b), Vec2::from(end));
+        outline.extend((1..=32).map(|i| {
+            let t = i as f32 / 32.0;
+            let u = 1.0 - t;
+            (at * (u * u * u) + a * (3.0 * u * u * t) + b * (3.0 * u * t * t) + end * (t * t * t)).to_array()
+        }));
+        at = end;
+    }
+    outline
 }
 
-/// Wayfire's mark, an orange hexagon with a prompt, `>_`, on it: `n` by `n` pixels of RGBA.
-pub fn logo(n: u32) -> Vec<u8> {
+/// How much of each pixel of an `n` by `n` picture lies inside an outline given in pixels: found on
+/// four lines through each row, and exactly along each.
+fn cover(n: u32, outline: &[Vec2]) -> Vec<f32> {
+    let mut covered = vec![0.0; (n * n) as usize];
+    let mut crossed = Vec::new();
+    for line in 0..n * 4 {
+        let y = (line as f32 + 0.5) / 4.0;
+        crossed.clear();
+        for (i, a) in outline.iter().enumerate() {
+            let b = outline[(i + 1) % outline.len()];
+            if (a.y <= y) != (b.y <= y) {
+                crossed.push(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x));
+            }
+        }
+        crossed.sort_by(f32::total_cmp);
+        for &[from, to] in crossed.as_chunks().0 {
+            for x in (from.max(0.0) as u32)..(to.ceil().max(0.0) as u32).min(n) {
+                let along = (to.min(x as f32 + 1.0) - from.max(x as f32)).max(0.0);
+                covered[(line / 4 * n + x) as usize] += along * 0.25;
+            }
+        }
+    }
+    covered
+}
+
+/// The mark, with or without the prompt's cursor.
+fn mark(n: u32, cursor: bool) -> Vec<u8> {
+    let (dark, white) = ([10.0, 12.0, 16.0], [245.0, 245.0, 245.0]);
+    let (top, foot) = ([255.0, 205.0, 60.0], [232.0, 70.0, 14.0]);
     let half = n as f32 * 0.5;
-    let (top, foot, ink) = ([251.0, 191.0, 36.0], [234.0, 88.0, 12.0], [10.0, 14.0, 23.0]);
-    let tip = Vec2::new(-0.05, 0.02);
+    // A small one has no ring, which would only blur, and its flame is made to fill the disc.
+    let (grow, drop) = if n <= 48 { (1.3, 3.0) } else { (1.0, 0.0) };
+    let shape = |outline: &[[f32; 2]], snap: bool| {
+        let pixels = |&p: &[f32; 2]| ((Vec2::from(p) + Vec2::new(0.0, drop)) * grow / 100.0 + Vec2::ONE) * half;
+        let pixels = outline.iter().map(pixels).map(|p| if snap { p.round() } else { p });
+        cover(n, &pixels.collect::<Vec<_>>())
+    };
+    // the smallest have a larger prompt, or it is lost, and a cursor on whole pixels, or it is grey
+    let large = if n <= 24 { 1.2 } else { 1.0 };
+    let prompt = |outline: &[[f32; 2]], snap: bool| {
+        let grown: Vec<_> = outline.iter().map(|&[x, y]| [1.0 + (x - 1.0) * large, 24.0 + (y - 24.0) * large]).collect();
+        shape(&grown, snap && n <= 24)
+    };
+    let (flame, arrow) = (shape(&flame(), false), prompt(&ARROW, false));
+    let under = if cursor { prompt(&CURSOR, true) } else { vec![0.0; arrow.len()] };
+    let mix = |a: [f32; 3], b: [f32; 3], share: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * share);
     (0..n * n)
         .flat_map(|i| {
             // -1 to 1 across the picture, y down
             let p = Vec2::new((i % n) as f32 + 0.5, (i / n) as f32 + 0.5) / half - Vec2::ONE;
-            let q = p.abs();
-            let hexagon = q.x.max(q.x * 0.5 + q.y * 0.866) - 0.866 * 0.99;
-            let mark = stroke(p, Vec2::new(-0.43, -0.34), tip)
-                .min(stroke(p, tip, Vec2::new(-0.43, 0.38)))
-                .min(stroke(p, Vec2::new(0.1, 0.39), Vec2::new(0.47, 0.39)));
-            let cut = inside((mark - 0.085) * half);
-            let down = p.y * 0.5 + 0.5;
-            let [r, g, b] = std::array::from_fn(|k| {
-                let orange: f32 = top[k] + (foot[k] - top[k]) * down;
-                (orange + (ink[k] - orange) * cut) as u8
-            });
-            [r, g, b, (inside(hexagon * half) * 255.0) as u8]
+            let out = p.length();
+            let ring = if n <= 48 { 0.0 } else { inside(((out - 0.8725).abs() - 0.0275) * half) };
+            // lighter at the flame's top than at its foot
+            let down = ((p.y * 100.0 / grow - drop + 64.0) / 128.0).clamp(0.0, 1.0);
+            let i = i as usize;
+            let colour = mix(mix(dark, white, ring), mix(top, foot, down), flame[i].min(1.0));
+            let [r, g, b] = mix(colour, dark, (arrow[i] + under[i]).min(1.0)).map(|c| c.round() as u8);
+            [r, g, b, (inside((out - 0.99) * half) * 255.0) as u8]
         })
         .collect()
+}
+
+/// Wayfire's mark, a flame with a prompt, `>_`, in it, in a ringed black disc (no ring at 48
+/// pixels and below): `n` by `n` pixels of RGBA.
+pub fn logo(n: u32) -> Vec<u8> {
+    mark(n, true)
 }
 
 /// The splash's colour behind everything.
@@ -95,6 +162,8 @@ pub(crate) struct Moment {
 /// The splash's pictures, made once for a window `height` pixels high and then only moved.
 pub(crate) struct Art {
     icon: Arc<RgbaImage>,
+    /// The engine's own icon with its cursor out, so that the cursor can blink.
+    unlit: Option<Arc<RgbaImage>>,
     mark: Option<Arc<RgbaImage>>,
     /// The icon's own colour, for the glow, the ring and the bar.
     accent: [f32; 3],
@@ -103,12 +172,18 @@ pub(crate) struct Art {
 impl Art {
     pub(crate) fn new(front: &Front, height: u32) -> Art {
         // drawn at the number of pixels it is shown at
-        let drawn = |icon: fn(u32) -> Vec<u8>, side: f32| {
-            let n = (side * height as f32 / 720.0).round().clamp(8.0, 1024.0) as u32;
-            Arc::new(RgbaImage::from_raw(n, n, icon(n)).expect("an icon of n by n pixels"))
-        };
-        let icon = drawn(front.icon, ICON);
-        Art { accent: accent(&icon), mark: (!front.note.is_empty()).then(|| drawn(logo, MARK)), icon }
+        let pixels = |side: f32| (side * height as f32 / 720.0).round().clamp(8.0, 1024.0) as u32;
+        let drawn = |n: u32, rgba: Vec<u8>| Arc::new(RgbaImage::from_raw(n, n, rgba).expect("an icon of n by n pixels"));
+        let (n, small) = (pixels(ICON), pixels(MARK));
+        let icon = drawn(n, (front.icon)(n));
+        // a game's icon is not ours to change: only the engine's own has a cursor to blink
+        let own = (front.icon)(64) == logo(64);
+        Art {
+            accent: accent(&icon),
+            unlit: own.then(|| drawn(n, mark(n, false))),
+            mark: (!front.note.is_empty()).then(|| drawn(small, logo(small))),
+            icon,
+        }
     }
 }
 
@@ -143,7 +218,9 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
     let out = (at.t / 1.6).fract();
     let (from, side, radius) = around(ICON + 150.0 * out);
     world.draw_border(from, side, radius, 2.0, [r, g, b, 0.55 * (1.0 - out) * (1.0 - out)]);
-    world.draw_picture(art.icon.clone(), centre - Vec2::splat(ICON * 0.5), Vec2::splat(ICON));
+    // the cursor blinks as a terminal's does
+    let icon = art.unlit.as_ref().filter(|_| (at.t / 1.06).fract() >= 0.5).unwrap_or(&art.icon);
+    world.draw_picture(icon.clone(), centre - Vec2::splat(ICON * 0.5), Vec2::splat(ICON));
 
     let centred = |world: &mut World, text: &str, y: f32, size: f32, color| {
         let taken = world.text_size(text, size);
@@ -223,7 +300,7 @@ mod tests {
     fn the_splash_shows_the_mark_the_name_and_the_note_and_moves() {
         let front = Front { note: "made with Wayfire Engine".into(), ..Front::default() };
         let mut renderer = Renderer::offscreen();
-        let moments = [(0.0, 0.05, 0), (0.5, 0.3, 0), (1.1, 0.55, 0), (2.0, 0.8, 1)];
+        let moments = [(0.0, 0.05, 0), (0.7, 0.3, 0), (1.1, 0.55, 0), (2.0, 0.8, 1)];
         let pictures = moments.map(|(t, done, stage)| {
             let mut picture = RgbaImage::new(640, 360);
             front.splash_over(&mut renderer, &mut picture, Moment { t, done, doing: STAGES[stage].0, solid: 1.0 });
@@ -277,14 +354,28 @@ mod tests {
         assert_eq!(accent(&RgbaImage::from_pixel(4, 4, image::Rgba([90, 90, 90, 255]))), [0.66, 0.71, 0.8]);
     }
 
+    /// `LOGO=file` saves it at 512 pixels, as the README shows it.
     #[test]
-    fn the_mark_is_a_hexagon_with_a_prompt() {
-        let picture = RgbaImage::from_raw(100, 100, logo(100)).expect("a square");
-        let at = |x: u32, y: u32| picture.get_pixel(x, y).0;
-        assert_eq!(at(2, 2)[3], 0, "the corners are clear");
-        assert_eq!(at(50, 8)[3], 255, "and the top point is not");
-        // orange above, deeper orange below, and the prompt dark: its tip and its underscore
-        assert!(at(50, 12)[1] > at(50, 88)[1] + 50);
-        assert!(at(47, 51)[0] < 30 && at(64, 69)[0] < 30, "{:?} {:?}", at(47, 51), at(64, 69));
+    fn the_mark_is_a_flame_with_a_prompt_in_a_ringed_disc() {
+        let picture = |n: u32, rgba| RgbaImage::from_raw(n, n, rgba).expect("a square");
+        // at 200 pixels a pixel is one unit of the drawing
+        let big = picture(200, logo(200));
+        let at = |x: u32, y: u32| big.get_pixel(x, y).0;
+        let (dark, white) = ([10, 12, 16, 255], [245, 245, 245, 255]);
+        assert_eq!(at(3, 3)[3], 0, "the corners are clear");
+        assert_eq!((at(100, 3), at(100, 13)), (dark, white), "the disc and its ring");
+        // orange, lighter above than below
+        assert!(at(110, 60)[0] > 220 && at(110, 60)[1] > at(100, 160)[1] + 50 && at(100, 160)[2] < 40);
+        // the notch beside the tongue, and the prompt: its point and its cursor
+        assert_eq!((at(78, 80), at(96, 122), at(118, 142)), (dark, dark, dark));
+        assert!(picture(200, mark(200, false)).get_pixel(118, 142).0[0] > 220, "a cursor that can blink");
+        // no ring at 48 pixels and below, and the flame nearly fills the disc
+        let small = picture(32, logo(32));
+        assert_eq!(small.get_pixel(2, 16).0, dark);
+        assert!(picture(64, logo(64)).get_pixel(4, 32).0[0] > 200, "the ring is back above 48");
+        assert!(small.get_pixel(17, 2).0[0] > 150, "{:?}", small.get_pixel(17, 2));
+        if let Some(file) = std::env::var_os("LOGO") {
+            picture(512, logo(512)).save(file).expect("the logo");
+        }
     }
 }

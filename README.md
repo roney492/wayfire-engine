@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" width="160" alt="Wayfire Engine's logo: an orange flame with a terminal prompt in it, in a ringed black disc">
+</p>
+
 <h1 align="center">Wayfire Engine</h1>
 
 <p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>

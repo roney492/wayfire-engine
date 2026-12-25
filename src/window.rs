@@ -281,15 +281,16 @@ impl ApplicationHandler for App {
             return;
         }
         self.started = Instant::now();
+        // no more pixels than they are shown at, so that an icon can leave out what would only blur
         let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
         // unseen until the splash is on it, so that it does not open blank
         let attributes = Window::default_attributes()
             .with_title(self.front.title.clone())
-            .with_window_icon(icon(64))
+            .with_window_icon(icon(32))
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
             .with_visible(false);
         #[cfg(windows)]
-        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(256));
+        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(48));
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");

@@ -164,6 +164,7 @@ impl Skin {
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();
         let material = material_of(world, path, &buffers, &part.material());
         let mut mesh = Mesh::new(rest.clone(), indices, material);
+        mesh.parts = crate::body::fit(&bones, &rest, &pulls);
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
         let mesh = world.add_mesh(mesh);
         Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY })

@@ -87,6 +87,8 @@ pub struct Mesh {
     pub(crate) chunks: Vec<Chunk>,
     /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
     pub(crate) pulled: Vec<Pulled>,
+    /// A skinned mesh's body, a capsule to a bone, for the script watcher.
+    pub(crate) parts: Vec<crate::body::Part>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -106,7 +108,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -564,6 +566,31 @@ pub(crate) type Picture = Box<dyn Fn() -> Option<RgbaImage>>;
 pub(crate) struct Material {
     pub(crate) color: Picture,
     pub(crate) normal: Option<Picture>,
+    /// None is matte: nothing has said how it shines.
+    pub(crate) surface: Option<Surface>,
+    /// Roughness in its green and metalness in its blue, as glTF packs them; they scale `surface`'s.
+    pub(crate) shine_map: Option<Picture>,
+    /// Colours that scale `surface.glow`.
+    pub(crate) glow_map: Option<Picture>,
+}
+
+/// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
+/// material is matte.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Surface {
+    /// 0 is a mirror, 1 has no highlight to speak of.
+    pub rough: f32,
+    /// 0 is paint, wood or cloth; 1 is bare metal, whose colour is all in what it reflects.
+    pub metal: f32,
+    /// Light it gives off of its own, linear red, green and blue. It lights nothing round it: for
+    /// that add a `Lamp` there.
+    pub glow: [f32; 3],
+}
+
+impl Default for Surface {
+    fn default() -> Surface {
+        Surface { rough: 1.0, metal: 0.0, glow: [0.0; 3] }
+    }
 }
 
 fn from_file(file: PathBuf) -> Picture {
@@ -708,6 +735,24 @@ impl World {
         self.add_material_later(from_file(file.into()))
     }
 
+    /// Say how a material shines and glows. Set it before the material is first drawn.
+    pub fn set_surface(&mut self, material: usize, surface: Surface) {
+        // ponytail: read when first drawn; a glow that switches on and off needs two meshes
+        let count = self.materials.len();
+        match self.materials.get_mut(material) {
+            Some(found) => found.surface = Some(surface),
+            None => self.mistake(format!("set_surface: there is no material {material}, of {count}")),
+        }
+    }
+
+    /// A material with no picture, only a way of shining, for a mesh coloured by its vertices:
+    /// polished, metal, or glowing.
+    pub fn add_surface(&mut self, surface: Surface) -> usize {
+        let id = self.add_material_later(Box::new(|| None));
+        self.materials[id].surface = Some(surface);
+        id
+    }
+
     /// Give a material surface relief: a tangent-space normal map in the glTF (OpenGL) convention.
     pub fn set_normal_map(&mut self, material: usize, file: impl Into<PathBuf>) {
         let (file, count) = (file.into(), self.materials.len());
@@ -718,7 +763,7 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
-        self.materials.push(Material { color, normal: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None });
         self.materials.len() - 1
     }
 
@@ -800,8 +845,12 @@ impl World {
         look == Look::Foliage || self.soft.contains(name)
     }
 
-    /// Say that walking through what has this name is meant, so a script does not warn of it.
-    /// `kind` is the warning's: `through`.
+    /// Say that what has this name is meant to be where it is, so a script does not warn of it.
+    /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
+    /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
+    /// meant to stand on steep ground; `pop`: it comes, goes or leaps in view; `float`: it stays in
+    /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
+    /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.insert((kind.into(), name.into()));
     }
@@ -1053,6 +1102,13 @@ impl World {
         let not_a_walker = |c: ColliderHandle, collider: &Collider| !self.is_walker(c) && !self.in_hands(collider);
         let filter = QueryFilter::default().predicate(&not_a_walker);
         self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
+    }
+
+    /// Whether anything solid is met within `reach` of a point going `way`, walkers and `but` aside.
+    pub(crate) fn solid_near(&self, from: Vec3, way: Vec3, reach: f32, but: Option<RigidBodyHandle>) -> bool {
+        let other = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && but.is_none_or(|b| co.parent() != Some(b));
+        let filter = QueryFilter::default().predicate(&other);
+        self.physics.cast_ray(&Ray::new(from, way), reach, true, filter).is_some()
     }
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.

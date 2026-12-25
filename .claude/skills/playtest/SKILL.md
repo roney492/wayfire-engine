@@ -65,10 +65,11 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `clock 1766000000` | the seconds since 1970 that the game's `clock()` tells, which start at 0 |
 | `expect state 18a8c73ef96e185d` | the `state=` fingerprint is this |
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
-| `read` | a `text` line for each line of text on screen; needs no graphics card |
+| `read` | a `text` line for each line of text on screen and an `image` line for each picture; needs no graphics card |
 | `close` | what the window's close button does: the game gets one step with `closing()` true, then no more are played |
 | `focus off`, `focus on` | the window loses the focus (the game's `focused()`), letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
+| `expect image "coin"` | the game's picture of this name is on screen; `expect no image "coin"` that it is not |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel), then `cpu_ms` and, if the card can time them, `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms` and `smooth_ms` |
@@ -88,7 +89,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 (how wet their clothes are and up to where, and the snow on them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -136,6 +137,24 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 - `warn frame=N kind=through a=anna b=bough at=x,y,z`: something drawn passes through a person's middle or
   head, solid or not. Leaves (`Look::Foliage`) and what the game says `bends` give way, so are not told; the
   game says `allow("through", name)` for what is meant, as a tool in a hand.
+- `warn frame=N kind=body a=anna.LeftHand b=anna.LeftUpLeg depth=0.05 at=x,y,z`: a hand, forearm or head of a
+  skinned character is more than 5.5 cm under the skin of its own body or another's, or 4 cm into a thing that is
+  drawn (of a hand only the palm: fingers go round what they hold). A capsule is fitted to each bone as the model
+  is loaded and posed as `Skin::bend` poses it, to say where to look; the posed skin itself then says whether.
+  The game does nothing; hands and heads are known by the bones' names. It says `allow("hand", name)` for what a
+  hand holds or lies on (what it allows `through` counts too), and `allow("head", name)` for what is worn.
+  Looked at ten times a second, so a touch shorter than that may go by. On a day with two dozen characters
+  it took about a third of a scripted run's time; nothing when the game is played.
+- `warn frame=N kind=pop a=crate how=jumped at=x,y,z`: within 15 m and in view, a thing moved more than 0.4 m in
+  one frame (`jumped`), or `appeared` or `vanished` further than 1.2 m from everybody (nearer is taken up or put
+  down). Nothing is said for a second after a `put`, a change of hour or a leap of the player's, nor of what comes
+  and goes as scenery changes. Walls in the way are not looked at. `allow("pop", name)` for what is meant to.
+- `warn frame=N kind=float a=rod at=x,y,z`: a thing the game has moved or placed has neither moved nor turned for
+  2 s, or a skinned character has stayed put for 1 s, with nothing within 5 cm under it (ground, water, something
+  solid or drawn), nothing over its top to hang from, and no hand or body at it. Loose things are not asked: they
+  lie on something. `allow("float", name)` for what stays in the air.
+- `warn frame=N kind=waded a=anna b=bush at=x,y,z`: somebody's legs are in the middle of a bush: scenery drawn as
+  `Look::Foliage`, 0.7 to 2.5 m high. `add_thicket` keeps people out; `allow("waded", name)` for what is meant.
 - `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
 - `warn frame=N kind=posed bones=4000 limit=3840`: more bones are posed (`Skin::bend`) than the card takes, and

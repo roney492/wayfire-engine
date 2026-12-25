@@ -6,6 +6,8 @@ use std::f32::consts::TAU;
 
 use rapier3d::glamx::Vec3;
 
+use crate::Weather;
+
 pub(crate) struct Day {
     /// Toward whatever lights the world, the sun or the moon, and never so low that shadows run
     /// past the shadow map.
@@ -21,6 +23,25 @@ pub(crate) struct Day {
     pub(crate) sun: Vec3,
     /// 0 by day, 1 at night.
     pub(crate) night: f32,
+}
+
+impl Day {
+    /// The same hour under cloud: a grey sky, little left of the sun or the moon, and what light
+    /// there is spread evenly.
+    pub(crate) fn under(mut self, weather: &Weather) -> Day {
+        let (over, gloom) = (weather.overcast.clamp(0.0, 1.0), weather.gloom.clamp(0.0, 1.0));
+        let (up, by_day) = (self.sun.y, smooth(-0.1, 0.25, self.sun.y));
+        let grey = Vec3::new(0.0014, 0.0018, 0.003).lerp(Vec3::new(0.32, 0.355, 0.41), by_day) * (1.0 - 0.72 * gloom);
+        self.zenith = self.zenith.lerp(grey * 0.65, over);
+        self.horizon = self.horizon.lerp(grey, over);
+        self.glow *= (1.0 - over) * (1.0 - gloom);
+        self.light *= if up < -0.03 { 1.0 - 0.75 * over } else { weather.sun_left() };
+        // cloud hides the moon but spreads what light there is, so a dull night can still be walked in
+        let spread = 1.4 + (0.1 - 0.3 * gloom) * by_day;
+        let level = self.sky_light.dot(Vec3::new(0.21, 0.72, 0.07));
+        self.sky_light = self.sky_light.lerp(level * spread * Vec3::new(0.94, 1.0, 1.1), over);
+        self
+    }
 }
 
 /// Heights of the sun (the sine of its angle up) at which the sky's colours are given: night, first
@@ -89,6 +110,17 @@ pub(crate) fn at_hour(hour: f32) -> Day {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_dims_the_day_and_not_the_night() {
+        let storm = Weather { overcast: 1.0, gloom: 1.0, ..Default::default() };
+        let ground = |d: &Day| (d.sky_light + d.light * d.to_light.y).dot(Vec3::new(0.21, 0.72, 0.07));
+        let of = |hour, weather: &Weather| ground(&at_hour(hour).under(weather));
+        assert_eq!(of(12.0, &Weather::default()), ground(&at_hour(12.0)), "a clear day is as it was");
+        assert!(of(12.0, &storm) < of(12.0, &Weather::default()) * 0.5);
+        assert!(of(12.0, &storm) > of(0.0, &storm) * 1.5, "a storm by day is no night");
+        assert!(of(0.0, &storm) > of(0.0, &Weather::default()) * 0.7, "and a stormy night can be walked in");
+    }
 
     #[test]
     fn the_sun_goes_round_and_the_night_is_dim_but_lit() {

@@ -44,6 +44,8 @@ pub(crate) enum Step {
     Put { line: usize, name: String, at: Vec3, degrees: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
+    /// Something for the game to know at its next step, by name.
+    Tell(String, String),
     /// The lines of text on screen.
     Read,
     /// Whether some line of text on screen holds these words.
@@ -153,6 +155,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Step::Put { line: line_number, name: name.to_string(), at, degrees }
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
+            ["tell", name, what] => Step::Tell(name.to_string(), what.to_string()),
             ["shot", file, rest @ ..] => {
                 let (rest, raw) = match rest {
                     [rest @ .., "raw"] => (rest, true),
@@ -463,6 +466,9 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                 }
             }
             Step::Hour(hour) => world.hour = Some(*hour),
+            Step::Tell(name, what) => {
+                world.told.insert(name.clone(), what.clone());
+            }
             Step::Mouse(at) => world.mouse = Some(*at),
             Step::Stick(side, at) => world.sticks[*side] = *at,
             Step::Focus(has) => world.focus(*has),

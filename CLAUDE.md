@@ -6,6 +6,7 @@ text script with no window and answers in text.
 ## Layout
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
+- `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad

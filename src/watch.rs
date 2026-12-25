@@ -55,9 +55,9 @@ struct Going {
 #[derive(Default)]
 pub(crate) struct Watch {
     shapes: HashMap<usize, Shape>,
-    /// Which (batch, instance) reach into each square, and how many batches there were.
+    /// Which (batch, instance) reach into each square, and how many batches and changes there were.
     scenery: HashMap<(i32, i32), Vec<(usize, usize)>>,
-    batches: usize,
+    filed: (usize, u64),
     going: HashMap<String, Going>,
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
@@ -216,8 +216,9 @@ impl Watch {
     }
 
     fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
-        if self.batches != world.batches.len() {
-            self.batches = world.batches.len();
+        let now = (world.batches.len(), world.scenery.version);
+        if self.filed != now {
+            self.filed = now;
             self.scenery.clear();
             for (b, batch) in world.batches.iter().enumerate() {
                 if world.gives_way(&batch.name, batch.look) || batch.look == Look::Glass {

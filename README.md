@@ -321,7 +321,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
-| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |
+| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |

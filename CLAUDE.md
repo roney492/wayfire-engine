@@ -15,6 +15,7 @@ text script with no window and answers in text.
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
+- `examples/planted` a small scene with twelve bugs to try `wayfire soak` on
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
 

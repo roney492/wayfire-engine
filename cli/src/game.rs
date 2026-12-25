@@ -254,6 +254,11 @@ impl Games {
                 let before = arguments["before"].as_f64().unwrap_or(0.0).max(0.0);
                 self.open_report(arguments["name"].as_str(), arguments["how"].as_str().unwrap_or("replay"), before)
             }
+            "soak" => {
+                let number = |name: &str, or: u64| arguments[name].as_u64().unwrap_or(or);
+                let words = |name: &str| arguments[name].as_str().unwrap_or_default();
+                self.soak(number("seconds", 300), number("seed", 1), number("jobs", 3), words("keys"), words("before"))
+            }
             "status" => Ok(vec![text(self.status())]),
             "stop" => {
                 self.game = None;
@@ -293,12 +298,18 @@ impl Games {
         // beside the program, so that what a game looks for near itself is still there
         let ours = format!("{stem}.live-{}-{}{}", std::process::id(), self.copies, std::env::consts::EXE_SUFFIX);
         let copy = program.with_file_name(ours);
-        // sweep up after servers that could not: one still running keeps its own from being removed
+        // sweep up after servers that could not, but only what is a day old: another server may be about
+        // to start its own, or have let its game go to sleep
+        let old_enough = |file: &std::fs::DirEntry| {
+            let about = file.metadata().ok();
+            let made = about.and_then(|m| Some(m.created().ok()?.max(m.modified().ok()?)));
+            made.and_then(|m| m.elapsed().ok()).is_some_and(|age| age.as_secs() > 24 * 3600)
+        };
         let left = program.parent().and_then(|folder| std::fs::read_dir(folder).ok());
         for old in left.into_iter().flatten().flatten() {
             let name = old.file_name().to_string_lossy().into_owned();
             let in_use = self.program.as_ref().is_some_and(|(p, _)| *p == old.path());
-            if name.starts_with(&format!("{stem}.live-")) && !in_use {
+            if name.starts_with(&format!("{stem}.live-")) && !in_use && old_enough(&old) {
                 let _ = std::fs::remove_file(old.path());
             }
         }
@@ -504,6 +515,74 @@ impl Games {
         if failed { Err(content) } else { Ok(content) }
     }
 
+    /// Random play in games of its own, with no window, from as many seeds as `jobs`: what it met, and a
+    /// script for each thing found that does it again. `before` is what gets a game past its menus.
+    pub fn soak(&mut self, seconds: u64, seed: u64, jobs: u64, keys: &str, before: &str) -> Outcome {
+        self.compile().map_err(error)?;
+        std::fs::create_dir_all(&self.work).map_err(|e| error(e.to_string()))?;
+        let (program, _) = self.program.as_ref().expect("just built");
+        let runs: Vec<(u64, PathBuf)> = (seed..seed + jobs.clamp(1, 6))
+            .map(|seed| (seed, self.work.join(format!("soak-{seed}.txt"))))
+            .collect();
+        for (seed, script) in &runs {
+            std::fs::write(script, format!("{}\nsoak {seconds} {seed} {keys}\n", before.trim_end())).map_err(|e| error(e.to_string()))?;
+        }
+        let (mut said, mut found) = (String::new(), Vec::new());
+        for ((seed, _), (told, _)) in runs.iter().zip(side_by_side(program, runs.iter().map(|(_, s)| s.clone()).collect())) {
+            let lines = |start: &str| told.lines().filter(|l| l.starts_with(start)).map(|l| format!("{l}\n")).collect::<String>();
+            said += &(lines("cover ") + &lines("soaked "));
+            found.extend(told.lines().filter_map(|l| Some(PathBuf::from(l.strip_prefix("found ")?.split_once("script=")?.1))));
+            if !told.contains("\nsoaked ") {
+                let stopped = Path::new("found").join(format!("running-{seed}.txt"));
+                if !stopped.exists() {
+                    return Err(error(format!("{said}the game did not get as far as the soak\n{told}")));
+                }
+                let crash = stopped.with_file_name(format!("crash-{seed}.txt"));
+                let _ = std::fs::rename(&stopped, &crash);
+                let _ = std::fs::rename(long(&stopped), long(&crash));
+                found.push(crash);
+                said += &format!("seed={seed} crashed\n");
+            }
+        }
+        // the same thing met from two seeds is one thing
+        let mut kept: Vec<(String, PathBuf)> = Vec::new();
+        for script in found {
+            let what = std::fs::read_to_string(&script).unwrap_or_default().lines().next().map(what).unwrap_or_default();
+            let crash = is_crash(&script);
+            if !crash && kept.iter().any(|(other, _)| *other == what) {
+                let _ = std::fs::remove_file(long(&script));
+                let _ = std::fs::remove_file(script);
+            } else {
+                kept.push((what, script));
+            }
+        }
+        // each again in a fresh game: the last episode alone if that is enough
+        let again: Vec<PathBuf> = kept.iter().flat_map(|(_, s)| [s.clone(), long(s)]).collect();
+        let went = side_by_side(program, again);
+        for ((what_was, script), went) in kept.iter().zip(went.chunks(2)) {
+            let same = |(told, code): &(String, Option<i32>)| {
+                if is_crash(script) {
+                    !matches!(code, Some(0..=2))
+                } else {
+                    told.lines().any(|l| l.starts_with("warn ") && what(l) == *what_was)
+                }
+            };
+            let why = |told: &str| told.lines().find(|l| l.contains("panicked at")).unwrap_or("").to_string();
+            let what = if is_crash(script) { why(&went[1].0) } else { what_was.clone() };
+            if same(&went[0]) {
+                let _ = std::fs::remove_file(long(script));
+                said += &format!("found {what} script={}\n", script.display());
+            } else if same(&went[1]) {
+                let _ = std::fs::rename(long(script), script);
+                said += &format!("found {what} script={} (the whole run up to it)\n", script.display());
+            } else {
+                said += &format!("found {what_was}, which did not come again: {}\n", long(script).display());
+            }
+        }
+        said += &format!("{} found in {} s of play from {} seeds\n", kept.len(), seconds * runs.len() as u64, runs.len());
+        if kept.is_empty() { Ok(vec![text(said)]) } else { Err(vec![text(said)]) }
+    }
+
     /// Where the lines played are written: a script that `--run` plays.
     fn script(&self) -> PathBuf {
         self.work.join("played.txt")
@@ -552,6 +631,45 @@ impl Games {
         }
         said + &format!("played: {}, in {}", count(self.played.len()), self.script().display())
     }
+}
+
+/// The script with all that was played, beside the short one.
+fn long(script: &Path) -> PathBuf {
+    script.with_extension("long.txt")
+}
+
+fn is_crash(script: &Path) -> bool {
+    script.file_name().is_some_and(|n| n.to_string_lossy().starts_with("crash-"))
+}
+
+/// What a `warn` line is about, less when, where and how much.
+fn what(line: &str) -> String {
+    let keeps = |w: &&str| *w == "clip" || ["kind=", "a=", "b="].iter().any(|k| w.starts_with(k));
+    line.split(' ').filter(keeps).collect::<Vec<_>>().join(" ")
+}
+
+/// Run scripts in games of their own, a few at a time; what each said, errors last, and its exit code.
+fn side_by_side(program: &Path, scripts: Vec<PathBuf>) -> Vec<(String, Option<i32>)> {
+    let lanes = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done = Mutex::new(vec![(String::new(), None); scripts.len()]);
+    std::thread::scope(|scope| {
+        for _ in 0..lanes {
+            scope.spawn(|| {
+                while let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                    && let Some(script) = scripts.get(i)
+                {
+                    let ran = command(program).arg("--run").arg(script).stdin(Stdio::null()).output();
+                    let told = ran.map_or_else(
+                        |e| (e.to_string(), Some(2)),
+                        |o| (String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr), o.status.code()),
+                    );
+                    done.lock().expect("no panic while held")[i] = told;
+                }
+            });
+        }
+    });
+    done.into_inner().expect("no panic while held")
 }
 
 /// The folder of a report by its name in `reports` or its path; the newest if not said.

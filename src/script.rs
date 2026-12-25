@@ -1,12 +1,14 @@
 //! Play a game from a text file and answer in text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
+use std::time::Instant;
 
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
 use rapier3d::prelude::Pose;
 
 use crate::render::{Frame, Renderer, Stats, model_of, projection};
+use crate::soak::Soak;
 use crate::watch::Watch;
 use crate::window::dead_zone;
 use crate::world::Eye;
@@ -62,6 +64,8 @@ pub(crate) enum Step {
     /// Whether the fingerprint is this.
     ExpectState { line: usize, state: u64 },
     Focus(bool),
+    /// Random play for so many seconds, from a seed, with these keys; and the lines before it.
+    Soak { seconds: u32, seed: u64, keys: Vec<String>, before: String },
     /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
     Mark(usize),
 }
@@ -210,6 +214,15 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 let from = Vec3::new(number(x)?, number(y)?, number(z)?);
                 let to = Vec3::new(number(tx)?, number(ty)?, number(tz)?);
                 Step::Camera { line: line_number, eye: Some(Eye::Fixed(from, to)) }
+            }
+            ["soak", seconds, seed, keys @ ..] if keys.len() <= 1 => {
+                let keys: Vec<String> = keys.iter().flat_map(|k| k.split('+')).map(String::from).collect();
+                if !keys.iter().all(|k| is_key(k)) {
+                    return Err(bad());
+                }
+                let before = text.trim_start_matches('\u{feff}').lines().take(line_number - 1).map(|l| format!("{}\n", l.trim_end())).collect();
+                let (seconds, seed) = (seconds.parse().map_err(|_| bad())?, seed.parse().map_err(|_| bad())?);
+                Step::Soak { seconds, seed, keys, before }
             }
             ["turn", degrees] => {
                 let turn = number(degrees)?.to_radians();
@@ -441,9 +454,25 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
     let mut watch = Watch::default();
     let mut reported = std::collections::BTreeSet::new();
     let mut cost = None;
-    for step in steps {
+    let mut steps = steps.into_iter();
+    // the lines a soak has thought of come before those of the script that are left
+    let (mut soak, mut thought): (Option<Soak>, VecDeque<Step>) = (None, VecDeque::new());
+    loop {
+        if thought.is_empty()
+            && let Some(soaking) = &mut soak
+        {
+            match soaking.next(&world) {
+                Ok(lines) => thought = parse(&lines).expect("a soak writes what can be read").into(),
+                Err(told) => {
+                    say!("{told}");
+                    soak = None;
+                }
+            }
+        }
+        let Some(step) = thought.pop_front().or_else(|| steps.next()) else { break };
         let step = &step;
         match step {
+            Step::Soak { seconds, seed, keys, before } => soak = Some(Soak::new(*seconds, *seed, keys, before, &world)),
             Step::Mark(line) => say!("\u{1e}{line} {} {:016x}", world.frame, world.fingerprint()),
             Step::Play(input, keys, frames) => {
                 // held from line to line if both name it, so it is not pressed again
@@ -453,7 +482,11 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     if world.quitting {
                         break;
                     }
+                    let began = Instant::now();
                     world.step(input);
+                    if let Some(soak) = &mut soak {
+                        soak.took(began.elapsed().as_secs_f32() * 1000.0, world.frame);
+                    }
                     if world.quitting {
                         say!("quit frame={}", world.frame);
                     }
@@ -461,12 +494,20 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                         if reported.insert((a, b)) {
                             *warned.entry("clip").or_default() += 1;
                             let (a, b) = (world.name(a), world.name(b));
-                            say!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                            let told = format!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                            say!("{told}");
+                            if let Some(soak) = &mut soak {
+                                soak.warned("clip", told);
+                            }
                         }
                     }
                     for (kind, rest) in watch.step(&world) {
                         *warned.entry(kind).or_default() += 1;
-                        say!("warn frame={} kind={kind} {rest}", world.frame);
+                        let told = format!("warn frame={} kind={kind} {rest}", world.frame);
+                        say!("{told}");
+                        if let Some(soak) = &mut soak {
+                            soak.warned(kind, told);
+                        }
                     }
                 }
             }
@@ -571,7 +612,8 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright", _) => {
+                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
+                    | "warnings.trapped" | "warnings.fell", _) => {
                         Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
                     }
                     _ => world.value(name),

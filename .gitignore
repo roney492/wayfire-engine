@@ -1,4 +1,5 @@
 /target
+/found
 /*.png
 # left behind by the Godot comparison
 bench/godot/.godot/

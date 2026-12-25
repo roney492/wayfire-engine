@@ -12,6 +12,7 @@ mod render;
 mod report;
 mod script;
 mod skin;
+mod soak;
 mod sound;
 mod watch;
 mod water;

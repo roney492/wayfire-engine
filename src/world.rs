@@ -619,6 +619,8 @@ pub struct World {
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
+    /// The way the player was last asked to go, over the ground; none while they are held.
+    pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
@@ -804,6 +806,17 @@ impl World {
             .collect()
     }
 
+    /// The names of what turns on a hinge.
+    pub(crate) fn hinged(&self) -> Vec<&str> {
+        let hinged = |t: &&Thing| self.hinges.iter().any(|h| h.body == t.body);
+        self.things.iter().filter(hinged).map(|t| t.name.as_str()).collect()
+    }
+
+    /// How far the ground goes from the middle.
+    pub(crate) fn ground_half(&self) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
+    }
+
     pub(crate) fn is_person(&self, body: RigidBodyHandle) -> bool {
         self.walkers.iter().any(|w| w.body == body)
     }
@@ -902,6 +915,14 @@ impl World {
             }
             if (at_end && slow) || angle > high + 0.002 || angle < low - 0.002 {
                 body.set_rotation(hinge.shut * Quat::from_rotation_y(angle.clamp(low, high)), false);
+                // its shape at once too: walkers move before the next step would bring it along, and
+                // one leaning on it would sink into it
+                let at = *body.position();
+                for &collider in body.colliders() {
+                    let collider = &mut self.physics.colliders[collider];
+                    let local = collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+                    collider.set_position(at * local);
+                }
             }
         }
     }
@@ -1579,6 +1600,7 @@ impl World {
         camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
         let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
+        self.wish = Vec3::ZERO;
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
             if w.held {
@@ -1590,6 +1612,7 @@ impl World {
                 order.go += forward * input.forward + right * input.right;
                 order.run |= input.run;
                 order.jump |= input.jump;
+                self.wish = order.go;
             }
             self.advance(i, order);
         }
@@ -2407,6 +2430,15 @@ mod tests {
         let script = "wait 30\nput player 0.2 0.05 2.45\nwait 30\nKeyO 1\nwait 300\n\
                       expect door.swung < -5\nexpect door.swung > -12\nexpect clips 0";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_door_at_its_stop_is_not_sunk_into() {
+        // open as far as it goes, and walked along by someone who leans on it
+        let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.2 -25\nforward 60\nexpect door.swung < -99\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
+        let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.6 -60\nforward+run 60\nexpect door.swung < -99\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
     }
 
     #[test]

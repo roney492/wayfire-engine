@@ -1,6 +1,7 @@
 //! What a scripted run watches for besides clips: something drawn through somebody, somebody on
 //! their way somewhere who gets no nearer, and somebody upright on a face too steep for that: not
-//! on hands and feet, or said to be and drawn standing. Only `--run` pays for it.
+//! on hands and feet, or said to be and drawn standing; a player who cannot get out of a spot; and what
+//! has gone through the ground. Only `--run` pays for it.
 
 use std::collections::{BTreeSet, HashMap};
 
@@ -31,6 +32,11 @@ const LOST: f32 = 45.0;
 /// seconds, is told.
 const STEEP: f32 = 42.0;
 const UPRIGHT: f32 = 0.5;
+/// A player who has tried this many frames each way of the four and is still this near is trapped.
+const TRIED: u32 = 60;
+const SPOT: f32 = 0.6;
+/// Metres under the ground at which a thing has fallen through it.
+const UNDER: f32 = 1.0;
 /// Scenery is filed by squares of ground of this side.
 const CELL: f32 = 4.0;
 
@@ -61,6 +67,9 @@ pub(crate) struct Watch {
     going: HashMap<String, Going>,
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
+    /// Where the player was when they last got anywhere, and the frames they have tried since, by way.
+    spot: Vec3,
+    tried: [u32; 4],
     told: BTreeSet<(&'static str, String, String)>,
 }
 
@@ -73,6 +82,7 @@ impl Watch {
         if world.paused {
             self.going.clear();
             self.upright.clear();
+            self.tried = [0; 4];
             return out;
         }
         if world.crowded && self.told.insert(("posed", String::new(), String::new())) {
@@ -81,6 +91,8 @@ impl Watch {
         }
         self.stuck(world, &mut out);
         self.upright(world, &mut out);
+        self.trapped(world, &mut out);
+        self.fell(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
         }
@@ -154,6 +166,43 @@ impl Watch {
                 continue;
             }
             out.push(("upright", format!("a={} at={:.1},{:.1},{:.1} slope={slope:.0}", person.name, feet.x, feet.y, feet.z)));
+        }
+    }
+
+    fn trapped(&mut self, world: &World, out: &mut Vec<Warning>) {
+        let Some(player) = world.people().into_iter().find(|p| p.name == "player") else { return };
+        let feet = player.feet;
+        // on hands and feet one goes slowly, and in somebody's arms not at all
+        if player.held || player.climbing || feet.distance(self.spot) > SPOT {
+            (self.spot, self.tried) = (feet, [0; 4]);
+            return;
+        }
+        if world.wish.length() < 0.5 {
+            return;
+        }
+        let quarter = (world.wish.x.atan2(world.wish.z) / std::f32::consts::FRAC_PI_2).round().rem_euclid(4.0);
+        self.tried[quarter as usize] += 1;
+        if self.tried.iter().all(|&frames| frames >= TRIED) {
+            self.tried = [0; 4];
+            let place = format!("{:.0},{:.0}", feet.x, feet.z);
+            if self.told.insert(("trapped", String::new(), place)) {
+                out.push(("trapped", format!("a=player at={:.1},{:.1},{:.1}", feet.x, feet.y, feet.z)));
+            }
+        }
+    }
+
+    fn fell(&mut self, world: &World, out: &mut Vec<Warning>) {
+        for thing in &world.things {
+            let body = &world.physics.bodies[thing.body];
+            if body.is_fixed() {
+                continue;
+            }
+            let at = body.translation();
+            let ground = world.height_at(at.x, at.z);
+            let under = !at.is_finite() || ground.is_some_and(|ground| at.y < ground - UNDER) || (ground.is_none() && at.y < -50.0);
+            if under && !world.allowed("fell", &thing.name) && self.told.insert(("fell", thing.name.clone(), String::new())) {
+                out.push(("fell", format!("a={} at={:.1},{:.1},{:.1}", thing.name, at.x, at.y, at.z)));
+            }
         }
     }
 
@@ -372,6 +421,34 @@ mod tests {
         });
         let script = "wait 400\nexpect warnings.stuck 0\nwait 200\nexpect warnings.stuck 1\nwait 600\nexpect warnings 1";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_player_who_cannot_get_out_is_told_and_one_in_a_corner_is_not() {
+        let walls = |sides: usize| {
+            let mut world = flat();
+            for (i, (x, z)) in [(0.0, 0.75), (0.75, 0.0), (0.0, -0.75), (-0.75, 0.0)].into_iter().take(sides).enumerate() {
+                let half = if x == 0.0 { Vec3::new(1.0, 1.5, 0.2) } else { Vec3::new(0.2, 1.5, 0.5) };
+                world.add_box(&format!("wall{i}"), Vec3::new(x, 1.5, z), half, [1.0; 3], false);
+            }
+            world.add_player(Vec3::ZERO, 0.0);
+            world
+        };
+        let every_way = "wait 10\nforward 70\nright 70\nback 70\nleft 70\nforward 70\n";
+        assert_eq!(run_script(walls(4), &format!("{every_way}expect warnings.trapped 1\nexpect warnings 1")), 0);
+        assert_eq!(run_script(walls(3), &format!("{every_way}expect warnings 0")), 0);
+        // standing still is not being shut in
+        assert_eq!(run_script(walls(4), "wait 600\nforward 200\nexpect warnings 0"), 0);
+    }
+
+    #[test]
+    fn what_is_under_the_ground_is_told() {
+        let mut world = flat();
+        world.add_box("crate", Vec3::new(0.0, -3.0, 0.0), Vec3::splat(0.3), [1.0; 3], true);
+        world.add_box("buried", Vec3::new(4.0, -3.0, 0.0), Vec3::splat(0.3), [1.0; 3], false);
+        world.add_box("anchor", Vec3::new(-4.0, -3.0, 0.0), Vec3::splat(0.3), [1.0; 3], true);
+        world.allow("fell", "anchor");
+        assert_eq!(run_script(world, "wait 30\nexpect warnings.fell 1"), 0);
     }
 
     #[test]

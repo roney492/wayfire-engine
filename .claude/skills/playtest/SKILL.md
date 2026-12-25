@@ -37,6 +37,7 @@ things a few lines at a time instead of running a whole script again.
   result differs: expected where you changed behaviour, a bug anywhere else. The old world stays while the
   code does not compile. `resume: false` starts afresh.
 - `rewind`: to a frame, by playing the lines again up to it.
+- `soak`: random play that looks for bugs: see the skill `hunt-bugs`.
 - `open_report`: a bug a player saved with F8, played again: see the skill `fix-a-report`.
 - `status`, `stop`.
 
@@ -85,7 +86,7 @@ once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound ha
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.trapped`, `warnings.fell`), `climbing` (and `anna.climbing`: 1 while on hands and feet), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -137,6 +138,10 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
 - `warn frame=N kind=posed bones=4000 limit=3840`: more bones are posed (`Skin::bend`) than the card takes, and
   the characters past that are drawn at rest. Told once.
+- `warn frame=N kind=trapped a=player at=x,y,z`: the player has tried all four ways for a second each and is
+  still within 0.6 m of the spot. Not while held or climbing.
+- `warn frame=N kind=fell a=crate0 at=x,y,z`: something that moves is a metre under the ground, or nowhere at
+  all. `allow("fell", name)` for what the game keeps down there.
 - `warn frame=N kind=upright a=anna at=x,y,z slope=NN`: a walker stands on its feet on ground steeper than 42 degrees
   for half a second. A walker with `set_limbs` is on all fours only if one of them reaches up the face to the ground;
   the game says `allow("upright", name)` for one that is meant to.

@@ -91,7 +91,7 @@ fn names(listed: &Value) -> Vec<&str> {
     listed["result"]["tools"].as_array().expect("tools").iter().filter_map(|t| t["name"].as_str()).collect()
 }
 
-const TOOLS: [&str; 6] = ["play", "build", "rewind", "open_report", "status", "stop"];
+const TOOLS: [&str; 7] = ["play", "build", "rewind", "open_report", "soak", "status", "stop"];
 
 #[test]
 fn it_speaks_both_handshakes() {

@@ -25,6 +25,9 @@ struct Frame {
     balls: array<vec4f, 8>,  // round each of them
     spans: array<vec4u, 8>,  // where each one's limbs are: first, count
     limbs: array<Limb, 128>,
+    water: vec4f,                // its level, 1 when there is water, how many rings and contacts
+    rings: array<vec4f, 48>,     // x, z, seconds old, strength: above zero it threw spray
+    contacts: array<vec4f, 24>,  // x, z, how thick: where someone stands through the surface
 }
 
 struct Limb {
@@ -303,6 +306,38 @@ fn bumped(normal: vec3f, tilt: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2:
 
 // ---- the ground ----
 
+// Under the water, or -1 where there is none.
+fn under_water(pos: vec3f) -> f32 {
+    return select(-1.0, frame.water.x - pos.y, frame.water.y > 0.5);
+}
+
+// The colour of deep water under this sky, as toned as what it is mixed with.
+fn murk() -> vec3f {
+    let light = frame.sky_light.rgb * 1.2 + frame.sun_color.rgb * max(frame.sun.y, 0.0) * 0.4;
+    return toned(vec3f(0.018, 0.075, 0.07) * light);
+}
+
+// What is seen through water fades into its colour, red first, by how far through it the eye
+// looks and how deep it lies.
+fn drowned(color: vec3f, pos: vec3f) -> vec3f {
+    let under = under_water(pos);
+    let eye_under = under_water(frame.eye.xyz);
+    if frame.water.y < 0.5 || (under <= 0.0 && eye_under <= 0.0) {
+        return color;
+    }
+    // the share of the way from the eye that is in the water
+    var share = 1.0;
+    if under <= 0.0 || eye_under <= 0.0 {
+        share = max(under, eye_under) / max(abs(frame.eye.y - pos.y), 0.001);
+    }
+    let through = distance(pos, frame.eye.xyz) * share;
+    // an eye under the water sees farther through it than one looking down into it
+    let thick = select(1.0, 0.35, eye_under > 0.0);
+    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + max(under, 0.0) * vec3f(0.75, 0.4, 0.33)) * thick);
+    let deep = murk();
+    return deep + (color - deep) * left;
+}
+
 fn hash(p: vec2f) -> f32 {
     // whole numbers in, whole-number hash: a sin() hash leaves seams between cells on some cards
     let q = vec2u(vec2i(round(p))) * vec2u(1597334673u, 3812015801u);
@@ -334,7 +369,18 @@ struct Targets {
 fn fs_ground(in: Out) -> Targets {
     let base = normalize(in.normal);
     let pos = in.pos;
-    let p = pos.xz;
+    var p = pos.xz;
+    let under = under_water(pos);
+    var ripples_of_light = 1.0;
+    if under > 0.0 {
+        let t = frame.sun.w;
+        let sway = vec2f(noise(p * 1.6 + vec2f(t * 0.9, 0.0)), noise(p * 1.6 + vec2f(31.0, t * 0.8))) - 0.5;
+        let a = noise(p * 2.1 + t * vec2f(0.55, 0.35));
+        let b = noise(p * 2.3 - t * vec2f(0.4, 0.6));
+        let lines = pow(1.0 - abs(a - b), 14.0);
+        ripples_of_light += (lines - 0.1) * exp(-under * 1.1) * smoothstep(0.0, 0.2, under);
+        p += sway * 0.22 * min(under, 1.0);
+    }
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
     var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
@@ -358,14 +404,14 @@ fn fs_ground(in: Out) -> Targets {
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let normal = normalize(tangent * tilt.x + bitangent * tilt.y + base * max(tilt.z, 0.2));
 
-    let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y));  // wet at the waterline
+    let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
     var out: Targets;
-    out.color = vec4f(hazed(toned(lit(albedo, normal, pos, 0.0)), pos), 1.0);
+    out.color = vec4f(hazed(drowned(toned(lit(albedo, normal, pos, 0.0)), pos), pos), 1.0);
     out.id = in.thing.x;
     return out;
 }
 
-// ---- models, grass and water ----
+// ---- models and grass ----
 
 @fragment
 fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
@@ -382,20 +428,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     }
     let look = in.thing.y & 7u;
     var color: vec3f;
-    let view = normalize(frame.eye.xyz - in.pos);
-    if look == 2u {  // water: dark below, the sky off the top, more of it at a low angle
-        let t = frame.sun.w;
-        let p = in.pos.xz;
-        let ripple = vec2f(
-            noise(p * 0.9 + vec2f(t * 0.35, t * 0.2)) - noise(p * 1.7 - vec2f(t * 0.3, 0.0)),
-            noise(p * 1.1 - vec2f(t * 0.25, t * 0.4)) - noise(p * 1.9 + vec2f(0.0, t * 0.3)));
-        let normal = normalize(vec3f(ripple.x * 0.14, 1.0, ripple.y * 0.14));
-        let mirror = 0.03 + 0.97 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
-        var bounce = reflect(-view, normal);
-        bounce.y = abs(bounce.y);
-        let glint = 0.3 * pow(max(dot(bounce, frame.sun.xyz), 0.0), 600.0) * sunlit(in.pos, normal);
-        color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror) + vec3f(glint);
-    } else if look == 3u {  // grass: darker at the root, lit as the ground it stands on
+    if look == 3u {  // grass: darker at the root, lit as the ground it stands on
         let albedo = in.color * mix(0.45, 1.35, in.uv.y);
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
     } else {
@@ -409,7 +442,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
     }
     var out: Targets;
-    out.color = vec4f(hazed(color, in.pos), cover);
+    out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
     out.id = in.thing.x;
     return out;
 }
@@ -435,6 +468,189 @@ fn fs_glass(in: Out) -> Targets {
     var out: Targets;
     out.color = vec4f(hazed(color, in.pos), cover);
     out.id = in.thing.x;
+    return out;
+}
+
+// ---- water ----
+
+const DROPS = 40u;  // of spray to a splash, at most
+
+// Value noise with its slope: x is the value, yz how fast it rises each way.
+fn sloped(p: vec2f) -> vec3f {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = hash(i);
+    let b = hash(i + vec2f(1.0, 0.0));
+    let c = hash(i + vec2f(0.0, 1.0));
+    let k = a - b - c + hash(i + vec2f(1.0, 1.0));
+    let rise = 6.0 * f * (1.0 - f) * (vec2f(b - a, c - a) + k * u.yx);
+    return vec3f(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, rise);
+}
+
+// One long wave going along `way`: its height and its slope.
+fn wave(p: vec2f, way: vec2f, long: f32, high: f32) -> vec3f {
+    let k = 2.0 * PI / long;
+    let a = k * dot(way, p) - sqrt(9.8 * k) * 0.7 * frame.sun.w;
+    return vec3f(high * sin(a), way * k * high * cos(a));
+}
+
+fn swell(p: vec2f) -> vec3f {
+    return wave(p, vec2f(0.6, 0.8), 6.1, 0.026) + wave(p, vec2f(-0.87, 0.5), 3.3, 0.014)
+        + wave(p, vec2f(0.96, -0.28), 1.9, 0.006);
+}
+
+// The surface rises and falls with the long waves; `color.r` is how deep the water is here.
+@vertex
+fn vs_water(in: In) -> Out {
+    var out = stood(in);
+    // still at the very edge, so that it does not flicker in and out of the shore
+    out.pos.y += swell(out.pos.xz).x * smoothstep(0.0, 0.35, in.color.r);
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    return out;
+}
+
+// Only what the surface adds to what lies under it: the mirrored sky and banks, the light and dark
+// of ripples, glints and foam. The colour comes already weighted by how much it covers.
+@fragment
+fn fs_water(in: Out) -> Targets {
+    let t = frame.sun.w;
+    let p = in.pos.xz;
+    let depth = in.color.r;
+    let to_eye = frame.eye.xyz - in.pos;
+    let away = length(to_eye);
+    let view = to_eye / away;
+    // the long waves, and two sheets of chop drifting across each other, calmer far off, where
+    // they would only glitter
+    let calm = 1.0 / (1.0 + away * 0.035);
+    let broad = sloped(p * 1.15 + t * vec2f(0.42, 0.25));
+    let fine = sloped(p.yx * 3.2 - t * vec2f(0.7, -0.45));
+    var slope = swell(p + vec2f(broad.x, fine.x) * 0.7).yz * smoothstep(0.0, 0.35, depth) * mix(0.3, 1.0, calm)
+        + (broad.yz * 0.075 + fine.zy * 0.05) * calm;
+    let ragged = broad.x - fine.x;  // -1 to 1, for edges that are not ruled
+    var crest = (broad.x + fine.x - 1.0) * 0.12 * calm;  // light and dark of what moves
+    var foam = 0.0;
+    for (var i = 0u; i < u32(frame.water.z); i++) {
+        let ring = frame.rings[i];
+        let off = p - ring.xy;
+        let far = length(off);
+        let age = ring.z;
+        let strong = abs(ring.w);
+        let out_by = far - (0.1 + age * 0.75);  // from the front of the ring
+        if out_by > 0.6 {
+            continue;
+        }
+        let left = max(1.0 - age / 3.0, 0.0);
+        let fade = min(0.35 + strong, 1.3) * left * left * exp(-out_by * out_by * 9.0);
+        slope += off / max(far, 0.05) * cos(out_by * 16.0) * fade * 0.3;
+        crest += sin(out_by * 16.0) * fade * 1.1;
+        if ring.w > 0.0 && age < 0.9 {
+            let white = smoothstep(0.12 + strong * 0.2 + age * 0.25, 0.0, far + ragged * 0.15);
+            foam += white * (1.0 - age / 0.9) * min(strong * 1.5, 1.0);
+        }
+    }
+    for (var i = 0u; i < u32(frame.water.w); i++) {
+        let body = frame.contacts[i];
+        let off = p - body.xy;
+        let far = length(off);
+        let out_by = far - body.z;
+        if out_by > 0.9 {
+            continue;
+        }
+        // small waves working away from a leg or a body, and a thin broken line of foam round it
+        let fade = exp(-max(out_by, 0.0) * 3.5) * smoothstep(-0.03, 0.05, out_by);
+        let phase = out_by * 24.0 - t * 5.0 + ragged * 2.5;
+        slope += off / max(far, 0.05) * cos(phase) * fade * 0.18;
+        crest += sin(phase) * fade * 0.7;
+        foam += (1.0 - smoothstep(0.0, 0.07, abs(out_by - 0.02))) * clamp(0.45 + ragged, 0.0, 1.0);
+    }
+    // foam lapping along the shore
+    let lap = depth + ragged * 0.09 - 0.035 * sin(t * 1.4 + p.x * 0.7 + p.y * 0.9);
+    foam += (1.0 - smoothstep(0.01, 0.11, lap)) * smoothstep(-0.05, 0.6, ragged + 0.3 * sin(depth * 60.0 - t * 2.6)) * 0.8;
+    foam = clamp(foam, 0.0, 1.0);
+
+    let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
+    let sun = sunlit(in.pos, vec3f(0.0, 1.0, 0.0));
+    var color: vec3f;
+    var cover: f32;
+    if frame.eye.y < frame.water.x {
+        // from below: the sky comes through overhead, and further out it is a dim mirror
+        cover = smoothstep(0.85, 0.55, abs(dot(view, normal)));
+        color = murk() * 1.4 * cover;
+    } else {
+        var bounce = reflect(-view, normal);
+        bounce.y = abs(bounce.y);
+        // low in the mirror are the dark of banks and trees, over them the sky
+        let banks = toned(vec3f(0.03, 0.055, 0.04) * (frame.sky_light.rgb * 1.4 + frame.sun_color.rgb * 0.3));
+        let mirrored = mix(banks, sky_at(bounce), smoothstep(0.02, 0.2, bounce.y));
+        let mirror = 0.09 + 0.91 * pow(1.0 - max(dot(view, normal), 0.0), 4.0);
+        let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 250.0) * sun;
+        // the lit and shaded sides of each ripple, which show looking down, where it mirrors little
+        let skylight = toned(frame.sky_light.rgb + frame.sun_color.rgb * 0.15 * sun);
+        let shade = clamp(-crest, 0.0, 1.0) * 0.28;
+        cover = mirror + (1.0 - mirror) * shade;
+        color = mirrored * mirror + skylight * clamp(crest, 0.0, 1.0) * 0.27 + frame.sun_color.rgb * glint * 0.5;
+    }
+    let white = toned(vec3f(0.55, 0.58, 0.6) * (frame.sky_light.rgb + frame.sun_color.rgb * 0.4 * sun));
+    color = mix(color, white, foam * 0.8);
+    cover = mix(cover, 1.0, foam * 0.8);
+    let solid = max(cover, 0.001);
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(color / solid, in.pos), in.pos) * solid, cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+// ---- spray ----
+
+struct SprayOut {
+    @builtin(position) clip: vec4f,
+    @location(0) across: vec2f,
+    @location(1) pos: vec3f,
+}
+
+// Droplets thrown up by each splash, worked out from how old it is: nothing is kept for them.
+@vertex
+fn vs_spray(@builtin(vertex_index) i: u32) -> SprayOut {
+    var corners = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0),
+                                  vec2f(-1.0, -1.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+    let corner = corners[i % 6u];
+    let drop = i / 6u % DROPS;
+    let ring = frame.rings[i / 6u / DROPS];
+    let strong = ring.w;
+    let seed = vec2f(floor(ring.x * 37.0) + f32(drop) * 13.0, floor(ring.y * 37.0));
+    let a = hash(seed);
+    let b = hash(seed + vec2f(0.0, 7.0));
+    let c = hash(seed + vec2f(11.0, 0.0));
+    let age = ring.z - 0.09 * hash(seed + vec2f(5.0, 3.0));  // they do not all leave at once
+    let out_at = 0.04 + 0.16 * c * c + (0.2 + strong * 0.6) * (0.2 + 0.8 * b) * max(age, 0.0);
+    var at = vec3f(ring.x, frame.water.x, ring.y) + vec3f(cos(a * 2.0 * PI), 0.0, sin(a * 2.0 * PI)) * out_at;
+    at.y += (0.8 + strong * 1.6) * (0.2 + 0.8 * c) * age - 4.9 * age * age;
+    var out: SprayOut;
+    if strong <= 0.0 || age < 0.0 || f32(drop) > 8.0 + strong * 40.0 || at.y < frame.water.x {
+        out.clip = vec4f(0.0, 0.0, 0.0, 1.0);  // a triangle of no size
+        return out;
+    }
+    let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)));
+    let up = normalize(cross(right, at - frame.eye.xyz));
+    let size = (0.006 + 0.005 * strong) * (0.4 + 1.2 * hash(seed + vec2f(2.0, 9.0)));
+    out.pos = at + (right * corner.x + up * corner.y * 2.0) * size;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    return out;
+}
+
+@fragment
+fn fs_spray(in: SprayOut) -> Targets {
+    let soft = 1.0 - dot(in.across, in.across);
+    if soft <= 0.0 {
+        discard;
+    }
+    let cover = min(soft * 1.5, 1.0) * 0.75;
+    let color = toned(vec3f(0.7, 0.76, 0.8) * (frame.sky_light.rgb + frame.sun_color.rgb * 0.4));
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(color, in.pos), in.pos) * cover, cover);
+    out.id = 0u;
     return out;
 }
 
@@ -475,6 +691,11 @@ fn fs_sky(in: SkyOut) -> Targets {
         let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
         let cloud = smoothstep(0.52, 0.8, thick) * smoothstep(0.0, 0.2, d.y);
         color = mix(color, frame.horizon.rgb + frame.sun_color.rgb * 0.16, cloud * 0.8);
+    }
+    let sunk = under_water(frame.eye.xyz);
+    if sunk > 0.0 {
+        // from under the water the sky is only a paleness overhead
+        color = mix(murk(), color, 0.7 * exp(-sunk / max(d.y, 0.05) * 0.3));
     }
     var out: Targets;
     out.color = vec4f(color, 1.0);

@@ -33,7 +33,7 @@ to look at the splash: save `front.splash_picture(1280, 720)` and read the pictu
 | Call on `World` | Adds |
 |---|---|
 | `set_terrain(Terrain::from_fn(cells, cell, height))` | square ground round the origin, `cells * cell` metres a side |
-| `add_water(level, half)` | still water, not solid |
+| `add_water(level, half)` | water with waves, not solid; call it after `set_terrain` so that it fits the shores |
 | `add_box(name, centre, half, color, loose)` | a box; `loose` means it can be pushed |
 | `add_ball(name, centre, radius, color)` | a loose ball |
 | `add_prop(name, mesh, centre, collider)` | a loose thing; `collider` is a `ColliderBuilder` |
@@ -46,6 +46,13 @@ to look at the splash: save `front.splash_picture(1280, 720)` and read the pictu
 | `pin`, `set_solid`, `place_thing`, `room_at`, `report` | see `src/world.rs` for each |
 | `add_player(feet, yaw)` | a 1.8 m person with a camera behind; yaw 0 looks along +Z |
 | `add_walker(name, feet, yaw)` | another such person, steered by the game |
+
+## Water
+
+Walkers in water are slowed and ring and splash it by themselves, and a loose thing falling in splashes.
+`splashes()` gives this step's (`at`, `strength` 0.2 to 2) for sounds, as `hits()` does for knocks;
+`water_level()` and `water_depth(point)` say where it is, and `splash(at, strength)` and `ripple(at, strength)`
+stir it. It does not float anything, and there is no swimming.
 
 ## Playing it
 

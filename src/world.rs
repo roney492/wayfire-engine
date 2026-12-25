@@ -490,6 +490,7 @@ pub struct World {
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
     pub(crate) terrain: Option<Terrain>,
+    pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
     pub camera: Camera,
     /// The game reads `Escape` itself, so it no longer closes the window.
@@ -867,13 +868,15 @@ impl World {
         Vec3::new(h(x - 1.0, z) - h(x + 1.0, z), 2.0, h(x, z - 1.0) - h(x, z + 1.0)).normalize().y
     }
 
-    /// A still water surface: drawn, but nothing bumps into it.
+    /// Water at `level`, `half` metres each way from the middle: drawn with waves, and nothing
+    /// bumps into it, but it slows who wades and rings and splashes where they do. Call it after
+    /// `set_terrain`: the surface is made only where the ground is under it, and fits its shores.
     pub fn add_water(&mut self, level: f32, half: f32) {
-        let mut mesh = Mesh::cuboid(Vec3::new(half, 0.05, half), [0.02, 0.07, 0.08]);
-        mesh.material = None;
+        let mesh = crate::water::surface(level, half, |x, z| self.height_at(x, z));
         let mesh = self.add_mesh(mesh);
-        self.add_static("water", mesh, Mat4::from_translation(Vec3::new(0.0, level - 0.05, 0.0)), None);
+        self.add_static("water", mesh, Mat4::IDENTITY, None);
         self.things.last_mut().expect("just added").look = Look::Water;
+        self.water = Some(crate::water::Water::at(level));
     }
 
     pub fn add_box(&mut self, name: &str, at: Vec3, half: Vec3, color: [f32; 3], loose: bool) {
@@ -1287,6 +1290,7 @@ impl World {
         if self.paused {
             // what was struck has been told, and is not struck again
             self.hits.clear();
+            self.hush_water();
         } else {
             if let Some(hour) = &mut self.hour {
                 if self.day_seconds > 0.0 {
@@ -1300,6 +1304,7 @@ impl World {
             self.raise_camera();
             self.check_clips();
             self.find_hits();
+            self.wade();
         }
         self.grow_grass();
         let mut animators = std::mem::take(&mut self.animators);
@@ -1386,6 +1391,10 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
+        // water drags at whoever wades: under half their pace with it up to the chest
+        let feet = self.physics.bodies[self.walkers[i].body].translation() - Vec3::Y * (0.9 + HOVER);
+        let under = ((self.water_depth(feet) - 0.1) / 1.1).clamp(0.0, 1.0);
+        let drag = 1.0 - 0.55 * under * under * (3.0 - 2.0 * under);
         let w = &mut self.walkers[i];
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
         let [walk, run, jump] = w.speeds;
@@ -1393,7 +1402,7 @@ impl World {
             w.fall = jump;
         }
         w.fall -= 9.81 * DT;
-        let desired = wish * if order.run { run } else { walk } * DT + Vec3::Y * w.fall * DT;
+        let desired = wish * if order.run { run } else { walk } * drag * DT + Vec3::Y * w.fall * DT;
 
         let body = w.body;
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
@@ -1535,6 +1544,10 @@ impl World {
         if let Some(ground) = self.height_at(eye.x, eye.z) {
             eye.y = eye.y.max(ground + 0.3);
         }
+        // not under the water while what is looked at is out of it
+        if let Some(level) = self.water_level().filter(|&level| target.y > level) {
+            eye.y = eye.y.max(level + 0.25);
+        }
         (eye, target)
     }
 
@@ -1549,7 +1562,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen` ...
+    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         if let Some(&reported) = self.reports.get(name) {
             return Some(reported);
@@ -1569,6 +1582,7 @@ impl World {
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
             "paused" => return Some(self.paused as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
+            "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
             "camera.yaw" => return Some(degrees(self.camera.yaw)),
             "camera.pitch" => return Some(self.camera.pitch.to_degrees()),
             _ => {}
@@ -1578,6 +1592,7 @@ impl World {
         match axis {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}

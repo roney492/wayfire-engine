@@ -13,6 +13,7 @@ mod script;
 mod skin;
 mod sound;
 mod watch;
+mod water;
 mod ways;
 mod window;
 mod world;
@@ -24,6 +25,7 @@ pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use render::{Renderer, Stats};
 pub use script::run_script;
 pub use skin::{Bone, Skin};
+pub use water::Splash;
 pub use ways::Ways;
 pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Terrain, Vertex, World};
 

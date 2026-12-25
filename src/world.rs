@@ -12,6 +12,7 @@ use rapier3d::prelude::*;
 use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
 use crate::report::Recorder;
+use crate::scenery::{Scenery, Solid};
 use crate::sound::Sounds;
 use crate::ways::Ways;
 
@@ -46,10 +47,10 @@ const TURN: f32 = 2.8;
 const TILT: f32 = 1.8;
 /// The collision groups of what never moves and of what turns on a hinge: a hinged thing passes
 /// through both, so that it does not fight its own frame.
-const FIXED: Group = Group::GROUP_1;
+pub(crate) const FIXED: Group = Group::GROUP_1;
 const HINGED: Group = Group::GROUP_2;
 /// And of what is solid to people and loose things but not to the camera.
-const UNSEEN: Group = Group::GROUP_3;
+pub(crate) const UNSEEN: Group = Group::GROUP_3;
 /// The camera is a ball of this size, so that it does not see past the corner of a wall.
 const CAMERA_RADIUS: f32 = 0.22;
 /// How fast a hinged thing loses its swing.
@@ -73,6 +74,8 @@ pub struct Mesh {
     /// A picture from `World::add_material`; none is plain colour.
     pub material: Option<usize>,
     pub(crate) revision: u32,
+    /// Counts the times it was made anew, by `set_mesh`.
+    pub(crate) made: u32,
     /// Pieces of a large mesh that can be left out on their own; none means all or nothing.
     pub(crate) chunks: Vec<Chunk>,
     /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
@@ -96,7 +99,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new(), pulled: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -190,7 +193,8 @@ pub enum Look {
     Glass,
 }
 
-/// Many copies of one thing that never moves: drawn together, left out when out of sight.
+/// Many copies of one thing that stays put: drawn together, left out when out of sight. One of them
+/// can be taken out, moved or put back with `World::set_instance`.
 pub struct Batch {
     pub name: String,
     /// Meshes from nearest to farthest, each used up to its distance from the camera in metres.
@@ -609,6 +613,7 @@ pub struct World {
     /// How far the camera has risen for want of room behind the player, 0 to 1.
     lift: f32,
     pub(crate) sounds: Sounds,
+    pub(crate) scenery: Scenery,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
@@ -639,7 +644,7 @@ impl World {
     }
 
     /// Say what the game got wrong, the first time, and carry on without it.
-    fn mistake(&mut self, said: String) {
+    pub(crate) fn mistake(&mut self, said: String) {
         if self.mistakes.insert(said.clone()) {
             eprintln!("error: {said}");
         }
@@ -704,7 +709,7 @@ impl World {
         self.meshes[id].revision += 1;
     }
 
-    fn name_id(&mut self, name: &str) -> usize {
+    pub(crate) fn name_id(&mut self, name: &str) -> usize {
         match self.names.iter().position(|n| n == name) {
             Some(id) => id,
             None => {
@@ -718,20 +723,23 @@ impl World {
         &self.names[id]
     }
 
-    /// Something solid that never moves and is not drawn by itself, such as the trunk of a tree.
-    pub fn add_solid(&mut self, name: &str, shape: SharedShape, at: Pose) {
+    /// Something solid that never moves and is not drawn by itself, such as the trunk of a tree. What
+    /// it gives takes it away again: `enable_solid`, `remove_solid`.
+    pub fn add_solid(&mut self, name: &str, shape: SharedShape, at: Pose) -> Solid {
         let id = self.name_id(name);
         let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(fixed_groups());
-        self.physics.insert_collider(collider, None);
+        self.scenery.solids += i64::from(self.frame > 0);
+        Solid(self.physics.insert_collider(collider, None))
     }
 
     /// The same, but the camera sees through it: the woody middle of a bush, which people and loose
     /// things meet and which would jerk the camera about if it stopped there.
-    pub fn add_thicket(&mut self, name: &str, shape: SharedShape, at: Pose) {
+    pub fn add_thicket(&mut self, name: &str, shape: SharedShape, at: Pose) -> Solid {
         let id = self.name_id(name);
         let groups = InteractionGroups::new(FIXED | UNSEEN, Group::ALL, InteractionTestMode::And);
         let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(groups);
-        self.physics.insert_collider(collider, None);
+        self.scenery.solids += i64::from(self.frame > 0);
+        Solid(self.physics.insert_collider(collider, None))
     }
 
     /// Make whatever is drawn under this name give way to people near it, as leaves do.
@@ -912,9 +920,11 @@ impl World {
         }
     }
 
-    pub fn add_batch(&mut self, batch: Batch) {
+    /// Gives the batch's number, by which `set_instance` changes a copy in it.
+    pub fn add_batch(&mut self, batch: Batch) -> usize {
         self.batches.push(batch);
         self.still += 1;
+        self.batches.len() - 1
     }
 
     pub fn set_terrain(&mut self, terrain: Terrain) {
@@ -1987,6 +1997,7 @@ impl World {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }
         self.batches.iter().for_each(|b| print.add(b.instances.len() as u64));
+        self.scenery.print(&self.batches, self.grass.as_ref(), &mut print);
         self.walkers.iter().for_each(|w| print.floats(&[w.facing]));
         let (eye, target) = self.games_camera();
         print.floats(&eye.to_array());

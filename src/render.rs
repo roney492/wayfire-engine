@@ -1209,7 +1209,8 @@ impl Renderer {
         let open_kept = self
             .open_drawn
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
-        let open_again = weather.reaches() && open_kept.is_none();
+        // what is roofed is wanted in any weather: it is what keeps the sky's light out of rooms
+        let open_again = open_kept.is_none();
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
@@ -1787,6 +1788,31 @@ mod tests {
         };
         let (behind, beside) = (light(Vec3::ZERO), light(across * 6.0));
         assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
+    }
+
+    /// The sky's light does not get under a roof, by night either, when no sun's shadow says so.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn under_a_roof_it_is_darker_than_beside_it_and_a_room_is_darker_at_night() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+        world.add_box("roof", Vec3::new(0.0, 3.0, 0.0), Vec3::new(3.0, 0.1, 7.0), [1.0; 3], false);
+        let (eye, at) = (Vec3::new(0.0, 1.6, -9.0), Vec3::new(2.0, 0.0, 0.0));
+        world.camera.fixed = Some((eye, at));
+        let mut renderer = Renderer::offscreen();
+        let mut floor = |world: &mut World, hour: f32| {
+            world.hour = Some(hour);
+            let frame = renderer.capture(world, 320, 180);
+            [Vec3::ZERO, Vec3::X * 6.0].map(|on| {
+                let p = projection(eye, at, 320.0 / 180.0).project_point3(on);
+                let (x, y) = (((p.x * 0.5 + 0.5) * 320.0) as usize, ((0.5 - p.y * 0.5) * 180.0) as usize);
+                frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| i32::from(v)).sum::<i32>()
+            })
+        };
+        let [under, beside] = floor(&mut world, 0.0);
+        assert!(under * 10 < beside * 6, "{under} under the roof by night, {beside} beside it");
+        let [noon, _] = floor(&mut world, 12.0);
+        assert!(under < noon, "{under} under the roof by night, {noon} at noon");
     }
 
     /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.

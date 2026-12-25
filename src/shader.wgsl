@@ -296,6 +296,8 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
 
 // ---- light, sky and haze ----
 
+// the share of the sky's light that there is under a roof, having come in sideways
+const INDOORS: f32 = 0.18;
 const MATTE: f32 = 2.0;  // a roughness past 1: no glints at all
 
 // The sky at an hour: paler toward the horizon, with a glow where a low sun is.
@@ -377,6 +379,10 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
             }
         }
     }
+    // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
+    // and leaves and grass, which do not roof anything, are as open as what is over them.
+    let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
+    sky_share *= mix(INDOORS, 1.0, overhead);
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
         // surface is smooth

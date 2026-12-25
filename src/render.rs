@@ -18,6 +18,8 @@ const BENDS: u32 = 16;
 /// And to that of a character whose clothes show what they have been through: a matrix just before its
 /// bones says what.
 const WORN: u32 = 32;
+/// And to that of one whose hair swings: a matrix just before its bones, after that, says how far.
+const HAIR: u32 = 64;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -664,7 +666,7 @@ impl Renderer {
         let per_thing = wgpu::vertex_attr_array![
             4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
         ];
-        let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4];
+        let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
         let buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -1128,6 +1130,11 @@ impl Renderer {
                     let [low, high] = self.meshes[thing.mesh].span;
                     bones.push([worn, [low, (high - low).max(0.001), 0.0, 0.0], [0.0; 4], [0.0; 4]]);
                     one[0].look |= WORN;
+                }
+                let swings = world.meshes[thing.mesh].hair.is_some();
+                if swings && UNMOVED + bones.len() + thing.bones.len() < BONES {
+                    bones.push([thing.sway.shift.extend(0.0).to_array(), [0.0; 4], [0.0; 4], [0.0; 4]]);
+                    one[0].look |= HAIR;
                 }
                 one[0].bones = (UNMOVED + bones.len()) as u32;
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
@@ -1944,7 +1951,7 @@ mod tests {
     fn bones_carry_what_is_drawn() {
         let mut world = World::new();
         let mut mesh = crate::Mesh::cuboid(Vec3::splat(0.5), [1.0; 3]);
-        mesh.pulled = vec![Pulled { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] }; mesh.vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()];
         let mesh = world.add_mesh(mesh);
         for name in ["one", "two"] {
             world.add_static(name, mesh, Mat4::from_translation(Vec3::Z * 5.0), None);

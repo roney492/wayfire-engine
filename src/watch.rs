@@ -670,7 +670,7 @@ mod tests {
         let (bones, skin) = crate::body::tests::rig();
         let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
         mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
-        mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
+        mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         for &(name, x, shoulder, elbow) in people {
             world.add_static(name, mesh, Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), None);

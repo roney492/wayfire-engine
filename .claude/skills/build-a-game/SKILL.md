@@ -109,6 +109,14 @@ world.on_step(|w| {
 is in the garment (moved out along its normal, coloured), or `None`. Add it with `add_static`, and each step `skin.bend(world,
 "anna_coat", &moves)` and `place_thing` it as the body is. A scale of zero takes it off.
 
+## Hair
+
+`skin.grow_hair(&mut world);` once, as the model is loaded (after `transform`, before any garment), finds the
+hair on a character by its colour and from then on swings it on everyone drawn with that mesh: it trails on a
+run, swings on a turn or a stop, and stirs in `world.weather.wind`. It returns how many vertices it took for
+hair; 0 (bald, or no bone named "head") changes nothing. Not for a model in a hat: what is on the crown is taken
+for hair. Scripts: `expect anna.hair < 0.01`, `expect anna.trail > 0.01`.
+
 ## Weather
 
 `world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again

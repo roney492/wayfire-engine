@@ -62,10 +62,10 @@ pub struct Skin {
     /// The model's animations, in the file's order.
     pub clips: Vec<Clip>,
     nodes: Vec<Node>,
-    rest: Vec<Vertex>,
-    pulls: Vec<Pull>,
+    pub(crate) rest: Vec<Vertex>,
+    pub(crate) pulls: Vec<Pull>,
     /// All that `transform` has done, which the mesh on the card has not.
-    by: Mat4,
+    pub(crate) by: Mat4,
 }
 
 impl Skin {
@@ -165,7 +165,7 @@ impl Skin {
         let material = material_of(world, path, &buffers, &part.material());
         let mut mesh = Mesh::new(rest.clone(), indices, material);
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
-        mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
+        mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY })
     }

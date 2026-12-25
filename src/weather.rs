@@ -309,7 +309,7 @@ mod tests {
     fn clothes_are_dark_up_to_the_line() {
         let mut world = World::new();
         let mut mesh = crate::Mesh::cuboid(Vec3::new(0.4, 1.0, 0.1), [0.6; 3]);
-        mesh.pulled = vec![crate::world::Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0] }; mesh.vertices.len()];
+        mesh.pulled = vec![crate::world::Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()];
         let mesh = world.add_mesh(mesh);
         world.add_static("anna", mesh, Mat4::from_translation(Vec3::Z * 3.0), None);
         world.set_bones("anna", vec![Mat4::IDENTITY]);

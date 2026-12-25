@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use rapier3d::glamx::Vec3;
 
+use crate::world::Pulled;
 use crate::{Mesh, Vertex};
 
 impl Mesh {
@@ -27,10 +28,13 @@ impl Mesh {
             for ((v, pulled), at) in self.vertices.iter().zip(&self.pulled).zip(&mut at) {
                 let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);
                 let normal = normals[&place(v)].normalize_or(Vec3::from_array(v.normal)).to_array();
-                if let Some(worn) = layer(Vertex { normal, ..*v }, pulled.bones[most] as usize) {
+                // every vertex is asked after, but none is cut from loose hair, and clothes do not swing
+                if let Some(worn) = layer(Vertex { normal, ..*v }, pulled.bones[most] as usize)
+                    && pulled.hair <= 0.25
+                {
                     *at = Some(made.vertices.len() as u32);
                     made.vertices.push(worn);
-                    made.pulled.push(*pulled);
+                    made.pulled.push(Pulled { hair: 0.0, ..*pulled });
                 }
             }
             for three in self.indices.chunks_exact(3) {
@@ -46,12 +50,11 @@ impl Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Pulled;
 
     #[test]
     fn a_garment_goes_round_the_body_without_coming_apart() {
         let mut body = Mesh::cuboid(Vec3::ONE, [0.5; 3]);
-        let bone = |v: &Vertex| Pulled { bones: [0, (v.pos[1] > 0.0) as u16 + 1, 0, 0], weights: [0.2, 0.8, 0.0, 0.0] };
+        let bone = |v: &Vertex| Pulled { bones: [0, (v.pos[1] > 0.0) as u16 + 1, 0, 0], weights: [0.2, 0.8, 0.0, 0.0], hair: 0.0 };
         body.pulled = body.vertices.iter().map(bone).collect();
         let grown = |v: Vertex| Vertex { pos: (Vec3::from_array(v.pos) + Vec3::from_array(v.normal) * 0.1).to_array(), ..v };
         let coat = body.garment(&[&|v, _| Some(grown(v))]);

@@ -243,6 +243,8 @@ pub struct Renderer {
     stats: Stats,
     /// The name of the software adapter drawn with, when it is not a graphics card.
     pub(crate) software: Option<String>,
+    /// The name of what draws.
+    pub(crate) card: String,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -492,7 +494,7 @@ impl Renderer {
         // the variable tries, on a machine with a card, what one without does
         let adapter = adapter(instance, surface, std::env::var_os("WAYFIRE_SOFTWARE").is_some())?;
         let found = adapter.get_info();
-        let software = (found.device_type == wgpu::DeviceType::Cpu).then_some(found.name);
+        let software = (found.device_type == wgpu::DeviceType::Cpu).then(|| found.name.clone());
         // The default takes graphics memory in very large blocks, so one more small picture can
         // cost hundreds of megabytes.
         let wanted = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
@@ -808,6 +810,7 @@ impl Renderer {
             samples,
             stats: Stats::default(),
             software,
+            card: found.name,
         })
     }
 
@@ -1362,6 +1365,22 @@ impl Renderer {
         let mut rgba = self.read(&out, width, height);
         rgba.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         RgbaImage::from_raw(width, height, rgba).expect("a whole picture")
+    }
+
+    /// The same as the window has just shown it, by the window's own renderer; none where the window's
+    /// pixels are not of four bytes.
+    pub(crate) fn capture_window(&mut self, world: &World, (width, height): (u32, u32)) -> Option<RgbaImage> {
+        use wgpu::TextureFormat as F;
+        let blue_first = match self.format {
+            F::Rgba8Unorm | F::Rgba8UnormSrgb => false,
+            F::Bgra8Unorm | F::Bgra8UnormSrgb => true,
+            _ => return None,
+        };
+        let mut picture = self.capture_as_window(world, width, height);
+        if blue_first {
+            picture.pixels_mut().for_each(|p| p.0.swap(0, 2));
+        }
+        Some(picture)
     }
 
     /// Draw with no window and bring the pixels back.

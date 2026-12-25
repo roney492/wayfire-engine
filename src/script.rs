@@ -40,8 +40,8 @@ pub(crate) enum Step {
     /// The camera placed by the script, or given back.
     Camera { line: usize, eye: Option<Eye> },
     Expect { line: usize, name: String, op: String, value: f32 },
-    /// A thing put somewhere, turned so many degrees about the upright.
-    Put { line: usize, name: String, at: Vec3, degrees: f32 },
+    /// A thing put somewhere, turned so; and that turn as a yaw, for the player's camera.
+    Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
     /// The lines of text on screen.
@@ -49,9 +49,18 @@ pub(crate) enum Step {
     /// Whether some line of text on screen holds these words.
     ExpectText { line: usize, text: String, there: bool },
     /// The pointer, a stick (0 left, 1 right) and the wheel, as a hand would move them.
-    Mouse(Vec2),
+    Mouse(Option<Vec2>),
     Stick(usize, Vec2),
     Wheel(f32),
+    /// The mouse moved, in its own counts, which turns the camera.
+    Drag(Vec2),
+    /// A key that may be down already goes down anew.
+    Tap(String),
+    /// The pixels of the window, and the seconds since 1970.
+    Window(u32, u32),
+    Clock(u64),
+    /// Whether the fingerprint is this.
+    ExpectState { line: usize, state: u64 },
     Focus(bool),
     /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
     Mark(usize),
@@ -119,8 +128,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                     steps.push(Step::ExpectText { line: line_number, text: quoted.into(), there });
                     continue;
                 }
-                // a file name with spaces
-                (["shot"], _) => {
+                // a name with spaces
+                (["shot"] | ["put"], _) => {
                     words.push(quoted);
                     words.extend(after.split_whitespace());
                 }
@@ -137,9 +146,26 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
             ["close"] => Step::Close,
-            ["mouse", x, y] => Step::Mouse(Vec2::new(number(x)?, number(y)?)),
+            ["mouse", "off"] => Step::Mouse(None),
+            ["mouse", x, y] => Step::Mouse(Some(Vec2::new(number(x)?, number(y)?))),
+            ["drag", x, y] => Step::Drag(Vec2::new(number(x)?, number(y)?)),
+            ["tap", key] if is_key(key) => Step::Tap(key.to_string()),
+            ["roll", notches] => Step::Wheel(number(notches)?),
+            ["window", size] => {
+                let (width, height) = size.split_once('x').ok_or_else(bad)?;
+                let side = |s: &str| s.parse().ok().filter(|n| (1..=16384).contains(n)).ok_or_else(bad);
+                Step::Window(side(width)?, side(height)?)
+            }
+            ["clock", seconds] => Step::Clock(seconds.parse().map_err(|_| bad())?),
+            ["expect", "state", state] => {
+                Step::ExpectState { line: line_number, state: u64::from_str_radix(state, 16).map_err(|_| bad())? }
+            }
             ["stick", side @ ("left" | "right"), x, y] => {
                 Step::Stick(usize::from(*side == "right"), dead_zone(number(x)?, number(y)?))
+            }
+            // as it was read, with nothing taken off for the dead zone
+            ["stick", side @ ("left" | "right"), x, y, "exact"] => {
+                Step::Stick(usize::from(*side == "right"), Vec2::new(number(x)?, number(y)?))
             }
             ["focus", state @ ("on" | "off")] => Step::Focus(*state == "on"),
             // like `turn`, it takes a frame, which is the one that sees it
@@ -149,8 +175,18 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             ["put", name, x, y, z, turn @ ..] if turn.len() <= 1 => {
                 let at = Vec3::new(number(x)?, number(y)?, number(z)?);
-                let degrees = turn.first().map_or(Ok(0.0), |d| number(d))?;
-                Step::Put { line: line_number, name: name.to_string(), at, degrees }
+                let yaw = turn.first().map_or(Ok(0.0), |d| number(d))?.to_radians();
+                Step::Put { line: line_number, name: name.to_string(), at, turned: Quat::from_rotation_y(yaw), yaw }
+            }
+            ["put", name, x, y, z, a, b, c, w] => {
+                let at = Vec3::new(number(x)?, number(y)?, number(z)?);
+                let turned = Quat::from_xyzw(number(a)?, number(b)?, number(c)?, number(w)?);
+                if turned.length_squared() < 0.01 {
+                    return Err(bad());
+                }
+                let turned = turned.normalize();
+                let ahead = turned * Vec3::Z;
+                Step::Put { line: line_number, name: name.to_string(), at, turned, yaw: ahead.x.atan2(ahead.z) }
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
             ["shot", file, rest @ ..] => {
@@ -452,19 +488,33 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     say!("quit frame={}", world.frame);
                 }
             }
-            Step::Put { line, name, at, degrees } => {
-                let turned = Quat::from_rotation_y(degrees.to_radians());
-                if !world.move_thing(name, Pose::from_parts(*at, turned)) {
+            Step::Put { line, name, at, turned, yaw } => {
+                if !world.move_thing(name, Pose::from_parts(*at, *turned)) {
                     complain!("line {line}: nothing to move named {name}");
                     return 2;
                 }
                 // the camera goes round with the player, so that `forward` is the way they face
                 if name == "player" {
-                    world.camera.yaw = degrees.to_radians();
+                    world.camera.yaw = *yaw;
                 }
             }
             Step::Hour(hour) => world.hour = Some(*hour),
-            Step::Mouse(at) => world.mouse = Some(*at),
+            Step::Mouse(at) => world.mouse = *at,
+            Step::Drag(by) => world.drag_new += *by,
+            Step::Tap(key) => {
+                world.release(key);
+                world.hold(key);
+            }
+            Step::Window(width, height) => world.resized(*width, *height),
+            Step::Clock(now) => world.clock = (*now, world.frame),
+            Step::ExpectState { line, state } => {
+                let got = world.fingerprint();
+                expects += 1;
+                if got != *state {
+                    failed += 1;
+                    say!("fail frame={} line={line} expect=\"state {state:016x}\" got={got:016x}", world.frame);
+                }
+            }
             Step::Stick(side, at) => world.sticks[*side] = *at,
             Step::Focus(has) => world.focus(*has),
             Step::Wheel(notches) => world.wheel_new += notches,
@@ -590,7 +640,7 @@ fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)
 }
 
 /// The line `print` gives: the player, the clips and what the game reports.
-fn state(world: &World) -> String {
+pub(crate) fn state(world: &World) -> String {
     let player = ["x", "y", "z", "grounded", "clips"].into_iter().filter_map(|n| Some((n, world.value(n)?)));
     let values: String = player.chain(world.reported()).map(|(n, v)| format!(" {n}={v:.3}")).collect();
     format!("state frame={}{values}", world.frame)

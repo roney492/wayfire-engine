@@ -71,6 +71,10 @@ quiet and dull; all of that is by itself. `bubbles(at, count, spread)` is not: c
 
 Game logic goes in `on_step(|world| ...)`.
 
+F8 in the window saves a bug report that replays (skill `fix-a-report`), so a game does not get to read that key:
+`world.bug_key` names another, or none if empty. For a replay to be exact, saves go in `data_dir(name)`, the time
+comes from `world.clock()`, and nothing in a step reads the system's clock or unseeded chance.
+
 ```rust
 world.add_walker("anna", Vec3::new(2.0, 0.0, 4.0), 0.0);
 world.on_step(|world| {

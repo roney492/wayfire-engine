@@ -1,7 +1,8 @@
 //! Swimming: a walker out of their depth floats with the head up, treads water or strokes along, and
 //! stands again where the feet find the bed. At a bank too steep to wade out by, or a jetty, they
 //! haul themselves out. While they swim their capsule lies along the body, so that head and feet
-//! stay solid. The game poses them by what `World::swimming` says.
+//! stay solid. They dive with `Controls::dive`, rise with the jump and drift up by themselves. The
+//! game poses them by what `World::swimming` says.
 
 use super::*;
 
@@ -27,6 +28,18 @@ const STOPPED: f32 = 0.2;
 const PUSH: f32 = 0.25;
 const AHEAD: f32 = 1.2;
 const LEDGE: f32 = 1.2;
+/// Metres a second a diver goes down, up, and drifts up when asked for neither; and how fast they
+/// take that speed up, a second.
+const DOWN: f32 = 1.2;
+const UP: f32 = 1.4;
+const DRIFT: f32 = 0.15;
+const TAKES: f32 = 3.0;
+/// How much lower than on the surface a diver lies over the soles, so that the bed is within reach,
+/// and how fast they get there, metres a second.
+const LOWER: f32 = 0.6;
+const SINKS: f32 = 1.4;
+/// With the soles this far under the surface the mouth is under too.
+const MOUTH: f32 = 1.6;
 
 /// What a swimmer is doing, for a game to pose them by.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -37,6 +50,13 @@ pub struct Swim {
     pub fast: bool,
     /// Climbing out on to something.
     pub out: bool,
+    /// The mouth is under the surface.
+    pub under: bool,
+    /// How much lower than on the surface the body lies over `feet`, 0 to 0.6 m: a diver goes down
+    /// to the bed, and `feet` does not go into it.
+    pub low: f32,
+    /// Metres a second upwards.
+    pub rise: f32,
 }
 
 /// On the way out of the water: the middle of the body from here to there, and if there is a steep
@@ -59,6 +79,9 @@ pub(super) struct Afloat {
     over: Vec3,
     /// The capsule is lying down: there is room for it.
     lying: bool,
+    /// Under the surface because they want to be, and how much lower they lie for it.
+    diving: bool,
+    low: f32,
     time: f32,
     pushing: f32,
     haul: Option<Haul>,
@@ -71,10 +94,11 @@ fn ease(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The capsule of a swimmer whose heading this is, measured from the middle of the body.
-fn laid(facing: f32) -> Pose {
+/// The capsule of a swimmer whose heading this is, measured from the middle of the body, for one who
+/// lies so much lower than on the surface.
+fn laid(facing: f32, low: f32) -> Pose {
     let along = Quat::from_rotation_y(facing) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
-    Pose::from_parts(Vec3::Y * (LIES - 0.9 - HOVER), along)
+    Pose::from_parts(Vec3::Y * (LIES - low - 0.9 - HOVER), along)
 }
 
 impl World {
@@ -162,12 +186,18 @@ impl World {
             None => self.stroke(i, order, wish, way, level),
         };
         let w = &mut self.walkers[i];
-        // the camera looks at the surface, whatever the body does under it, and comes and goes gently
+        // the camera looks at the surface, whatever the body does under it, or at one who dives, and
+        // comes and goes gently
         let height = self.camera.height;
         let was = from.y + height + w.water.eye;
-        let to = if w.water.swim.is_some_and(|s| !s.out) { level + height - 0.15 } else { next.y + height };
+        let to = match w.water.swim {
+            Some(_) if w.water.diving => next.y + height - w.water.low - 0.1,
+            Some(s) if !s.out => level + height - 0.15,
+            _ => next.y + height,
+        };
         w.water.eye = was + (to - was) * follow - next.y - height;
-        w.speed = Vec3::new(next.x - from.x, 0.0, next.z - from.z).length() / DT;
+        w.velocity = Vec3::new(next.x - from.x, 0.0, next.z - from.z) / DT;
+        w.speed = w.velocity.length();
         self.physics.bodies[body].set_next_kinematic_translation(next);
         true
     }
@@ -184,7 +214,18 @@ impl World {
             let turn = (to - facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             turned += turn.clamp(-TURNS * DT, TURNS * DT);
         }
-        let room = |facing: f32| self.fits(i, LONG, Pose::from_translation(from) * laid(facing));
+        // down on the surface rather than up from the bed: `rest` is where one floats
+        let bed = self.height_at(from.x, from.z).unwrap_or(f32::MIN);
+        let rest = (level - FLOAT + (w.water.time * 2.1).sin() * 0.02).max(bed) + 0.9 + HOVER;
+        let diving = order.dive || w.water.diving && from.y < rest - 0.03;
+        // as low as asked, but over whatever ground there is from the hands to the feet
+        let sunk = if diving { (w.water.low + SINKS * DT).min(LOWER) } else { (w.water.low - SINKS * DT).max(0.0) };
+        let ahead = Vec3::new(facing.sin(), 0.0, facing.cos());
+        let highest = (-4..=4)
+            .filter_map(|k| self.height_at(from.x + ahead.x * 0.25 * k as f32, from.z + ahead.z * 0.25 * k as f32))
+            .fold(f32::MIN, f32::max);
+        let low = sunk.min((from.y - 0.9 - HOVER + LIES - highest - THICK - 0.1).max(0.0));
+        let room = |facing: f32| self.fits(i, LONG, Pose::from_translation(from) * laid(facing, low));
         let (heading, lying) = if room(turned) {
             (turned, true)
         } else if was_lying && room(facing) {
@@ -193,22 +234,26 @@ impl World {
             (turned, false)
         };
         if lying {
-            self.shape(i, SharedShape::capsule_y(LONG, THICK), laid(heading));
+            self.shape(i, SharedShape::capsule_y(LONG, THICK), laid(heading, low));
         } else if was_lying {
             self.upright(i);
         }
 
-        let bed = self.height_at(from.x, from.z).unwrap_or(f32::MIN);
         let w = &mut self.walkers[i];
         (w.facing, w.water.lying, w.grounded) = (heading, lying, false);
+        (w.water.diving, w.water.low) = (diving, low);
         w.water.time += DT;
         let most = if order.run { way * PACE[1] } else { wish * PACE[0] };
         let rate = if way == Vec3::ZERO { GLIDE } else { GATHER };
         w.water.over += (most - w.water.over).clamp_length_max(rate * DT);
-        // the water bears one up, and stops a fall quickly
-        let rest = (level - FLOAT + (w.water.time * 2.1).sin() * 0.02).max(bed) + 0.9 + HOVER;
-        w.fall += ((rest - from.y) * 10.0 - w.fall * 4.0) * DT;
-        if w.fall < -1.0 {
+        // the water bears one up, and stops a fall quickly; a diver goes the way they want
+        w.fall += if diving {
+            let want = if order.dive { -DOWN } else if order.jump { UP } else { DRIFT };
+            (want - w.fall) * TAKES * DT
+        } else {
+            ((rest - from.y) * 10.0 - w.fall * 4.0) * DT
+        };
+        if w.fall < if diving { -1.5 } else { -1.0 } {
             w.fall *= (-5.0 * DT).exp();
         }
         let desired = (w.water.over + Vec3::Y * w.fall) * DT;
@@ -246,14 +291,19 @@ impl World {
         let held = way != Vec3::ZERO && way.dot(went) < STOPPED * wish.length() * DT;
         w.water.pushing = if held { w.water.pushing + DT } else { 0.0 };
         let (blocked, going) = (w.water.pushing > PUSH, way != Vec3::ZERO && lying && !held);
-        w.water.swim = Some(Swim { going, fast: going && order.run, out: false });
+        let under = low > LOWER * 0.5 || level - (next.y - 0.9 - HOVER) > MOUTH;
+        let was_under = w.water.swim.is_some_and(|s| s.under);
+        w.water.swim = Some(Swim { going, fast: going && order.run, out: false, under, low, rise: went.y / DT });
+        if under != was_under {
+            self.ripple(next, 0.5);
+        }
 
         // the feet have found the bed
         let bed = self.height_at(next.x, next.z).unwrap_or(f32::MIN);
         if level - bed < LEAVE && self.room_at(Vec3::new(next.x, bed, next.z), 0.25) {
             next.y = self.resting(next.x, next.z, next.y);
             self.stand(i, None);
-        } else if blocked && let Some(haul) = self.way_out(i, from, way, level) {
+        } else if blocked && !diving && let Some(haul) = self.way_out(i, from, way, level) {
             // nothing is bumped into on the way: where it ends has been looked at
             self.physics.colliders[self.walkers[i].collider].set_enabled(false);
             let w = &mut self.walkers[i];
@@ -360,7 +410,7 @@ mod tests {
         world.move_thing("player", Pose::from_translation(Vec3::new(0.0, -1.35, 8.0)));
         let (still, easy, fast) = (gone(&mut world, 0.0, false), gone(&mut world, 1.0, false), gone(&mut world, 1.0, true));
         assert!(still.abs() < 0.01 && (easy - 1.15).abs() < 0.03 && (fast - 2.2).abs() < 0.03, "{still} {easy} {fast}");
-        assert_eq!(world.swimming("player"), Some(Swim { going: true, fast: true, out: false }));
+        assert!(world.swimming("player").is_some_and(|s| s.going && s.fast && !s.under && !s.out));
     }
 
     /// Back and forth over the depths where one starts and stops swimming: it does not change from step to step.

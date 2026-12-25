@@ -15,9 +15,10 @@ use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
 use crate::report::Recorder;
 use crate::scenery::{Scenery, Solid};
-use crate::sound::Sounds;
+use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod hold;
 mod swim;
 pub use swim::Swim;
 
@@ -86,6 +87,8 @@ pub struct Mesh {
     pub(crate) chunks: Vec<Chunk>,
     /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
     pub(crate) pulled: Vec<Pulled>,
+    /// A skinned mesh's body, a capsule to a bone, for the script watcher.
+    pub(crate) parts: Vec<crate::body::Part>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -105,7 +108,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -183,6 +186,16 @@ pub struct Lamp {
     pub sky: f32,
 }
 
+/// How much drawing is done for the look of it, `world.graphics`.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Graphics {
+    /// For a weak card: rooms take the open sky's light, and only what stands near the player casts
+    /// a shadow, so a low sun loses some of them as one moves.
+    Low,
+    #[default]
+    High,
+}
+
 /// How the shader treats a surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
@@ -197,10 +210,17 @@ pub enum Look {
     /// A pane: the mesh's colour, seen through, with the sky in it at a low angle. It casts no
     /// shadow, and `look` sees past it.
     Glass,
+    /// Growing under water: lit like the ground under it and swayed slowly, all of it by `uv.y`, which
+    /// is 0 at the root and 1 at a tip that goes as far as it can.
+    Weed = 7,
+    /// Swimming along its own +Z: its picture and colour, wagging from side to side by `uv.y`, 0 at the
+    /// nose and 1 at the tail.
+    Fish = 8,
 }
 
-/// Many copies of one thing that stays put: drawn together, left out when out of sight. One of them
-/// can be taken out, moved or put back with `World::set_instance`.
+/// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one
+/// can be taken out, moved or put back with `World::set_instance`, and all of a batch without shadows be
+/// moved at once with `World::move_batch`.
 pub struct Batch {
     pub name: String,
     /// Meshes from nearest to farthest, each used up to its distance from the camera in metres.
@@ -335,6 +355,8 @@ pub(crate) struct Thing {
     pub moved: bool,
     /// Where a skinned mesh's bones have gone, from `set_bones`; none is as the mesh stands.
     pub bones: Vec<Mat4>,
+    /// What a character's clothes have been through.
+    pub worn: crate::Worn,
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -347,6 +369,7 @@ struct Walker {
     grounded: bool,
     facing: f32,
     speed: f32,
+    velocity: Vec3,
     /// Metres a second walking and running, and upwards as a jump leaves the ground.
     speeds: [f32; 3],
     steer: Steer,
@@ -385,6 +408,8 @@ pub struct Steer {
     pub face: Option<f32>,
     /// Leave the ground at the next step, if on it. Asked once.
     pub jump: bool,
+    /// Go down, for one who swims. With `jump` one who is under goes up.
+    pub dive: bool,
     /// Where it means to end up. Nothing moves it there: a script warns of one who gets no nearer.
     pub to: Option<Vec3>,
 }
@@ -418,13 +443,22 @@ pub(crate) enum Eye {
     At(String, f32, f32, f32),
 }
 
-/// A loose thing struck hard this frame.
+/// A loose thing struck hard this frame, or a thrown one striking something.
 #[derive(Clone)]
 pub struct Hit {
     pub name: String,
+    /// What it met: a walker, another thing or the ground.
+    pub into: String,
     pub at: Vec3,
-    /// How hard: the jump in the contact's push over the thing's mass, in metres a second.
+    /// How hard, in metres a second: the jump in the contact's push over the thing's mass, or how
+    /// fast a thrown thing was going.
     pub speed: f32,
+    /// Its velocity: as it struck for a thrown thing, else as it is now.
+    pub way: Vec3,
+    /// In kilograms.
+    pub mass: f32,
+    /// Who threw it, if it is on its way from a throw.
+    pub by: Option<String>,
 }
 
 /// What an animation needs to know about the player this frame.
@@ -434,9 +468,29 @@ pub struct Motion {
     pub facing: f32,
     /// Metres a second over the ground.
     pub speed: f32,
+    /// The same with its direction, which is not always the way they face: pushed, or keeping
+    /// their eyes on something as they back away.
+    pub velocity: Vec3,
     pub grounded: bool,
     /// Where the soles are.
     pub feet: Vec3,
+}
+
+impl Motion {
+    /// How a walk cycle that only goes forwards is made to go the way the body does: how far to
+    /// turn the legs from the facing (radians about +Y, a quarter turn at most), and whether to
+    /// run the cycle backwards.
+    pub fn legs(&self) -> (f32, bool) {
+        use std::f32::consts::{PI, TAU};
+        if self.velocity.x.hypot(self.velocity.z) < 0.05 {
+            return (0.0, false);
+        }
+        let off = (self.velocity.x.atan2(self.velocity.z) - self.facing + PI).rem_euclid(TAU) - PI;
+        // a little past sideways still goes forwards, so that a strafe does not flicker
+        let back = off.abs() > 100f32.to_radians();
+        let turn = if back { off - PI.copysign(off) } else { off };
+        (turn.clamp(-PI / 2.0, PI / 2.0), back)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -445,6 +499,8 @@ pub struct Input {
     pub right: f32,
     pub run: bool,
     pub jump: bool,
+    /// Go down under the water.
+    pub dive: bool,
     /// Radians this frame, positive to the right.
     pub turn: f32,
     /// Radians this frame, positive up.
@@ -469,6 +525,8 @@ pub struct Controls {
     pub right: Vec<String>,
     pub run: Vec<String>,
     pub jump: Vec<String>,
+    /// Goes under water, for one who swims.
+    pub dive: Vec<String>,
 }
 
 impl Default for Controls {
@@ -484,6 +542,7 @@ impl Default for Controls {
             right: names(&["KeyD"]),
             run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
             jump: names(&["Space", "PadSouth"]),
+            dive: names(&["KeyC", "ControlLeft", "PadEast"]),
         }
     }
 }
@@ -538,6 +597,31 @@ pub(crate) type Picture = Box<dyn Fn() -> Option<RgbaImage>>;
 pub(crate) struct Material {
     pub(crate) color: Picture,
     pub(crate) normal: Option<Picture>,
+    /// None is matte: nothing has said how it shines.
+    pub(crate) surface: Option<Surface>,
+    /// Roughness in its green and metalness in its blue, as glTF packs them; they scale `surface`'s.
+    pub(crate) shine_map: Option<Picture>,
+    /// Colours that scale `surface.glow`.
+    pub(crate) glow_map: Option<Picture>,
+}
+
+/// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
+/// material is matte.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Surface {
+    /// 0 is a mirror, 1 has no highlight to speak of.
+    pub rough: f32,
+    /// 0 is paint, wood or cloth; 1 is bare metal, whose colour is all in what it reflects.
+    pub metal: f32,
+    /// Light it gives off of its own, linear red, green and blue. It lights nothing round it: for
+    /// that add a `Lamp` there.
+    pub glow: [f32; 3],
+}
+
+impl Default for Surface {
+    fn default() -> Surface {
+        Surface { rough: 1.0, metal: 0.0, glow: [0.0; 3] }
+    }
 }
 
 fn from_file(file: PathBuf) -> Picture {
@@ -557,6 +641,8 @@ pub struct World {
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
+    /// Those that have been moved.
+    batches_moved: BTreeSet<String>,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -623,6 +709,8 @@ pub struct World {
     /// How far the camera has risen for want of room behind the player, 0 to 1.
     lift: f32,
     pub(crate) sounds: Sounds,
+    /// Steps, ambience and music, which the engine plays by itself, and the volumes.
+    pub audio: Audio,
     pub(crate) scenery: Scenery,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
@@ -632,7 +720,19 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
+    /// it changes.
+    pub weather: crate::Weather,
+    /// High, as at the start, or low for a weak card: `world.graphics = Graphics::Low`.
+    pub graphics: Graphics,
+    /// How far the rain has blown, and the snow.
+    pub(crate) blown: [Vec2; 2],
+    /// What a script's `tell` lines have said, until the game asks.
+    pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
+    hands: hold::Hands,
+    /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
+    pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
     soft: BTreeSet<String>,
     /// Warnings the game has said it does not want: the kind and what is met.
@@ -640,6 +740,8 @@ pub struct World {
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
+    /// The way the player was last asked to go, over the ground; none while they are held.
+    pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
@@ -650,6 +752,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.bug_key = "F8".into();
+        world.throw_energy = 200.0;
         world
     }
 
@@ -669,6 +772,24 @@ impl World {
         self.add_material_later(from_file(file.into()))
     }
 
+    /// Say how a material shines and glows. Set it before the material is first drawn.
+    pub fn set_surface(&mut self, material: usize, surface: Surface) {
+        // ponytail: read when first drawn; a glow that switches on and off needs two meshes
+        let count = self.materials.len();
+        match self.materials.get_mut(material) {
+            Some(found) => found.surface = Some(surface),
+            None => self.mistake(format!("set_surface: there is no material {material}, of {count}")),
+        }
+    }
+
+    /// A material with no picture, only a way of shining, for a mesh coloured by its vertices:
+    /// polished, metal, or glowing.
+    pub fn add_surface(&mut self, surface: Surface) -> usize {
+        let id = self.add_material_later(Box::new(|| None));
+        self.materials[id].surface = Some(surface);
+        id
+    }
+
     /// Give a material surface relief: a tangent-space normal map in the glTF (OpenGL) convention.
     pub fn set_normal_map(&mut self, material: usize, file: impl Into<PathBuf>) {
         let (file, count) = (file.into(), self.materials.len());
@@ -679,7 +800,7 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
-        self.materials.push(Material { color, normal: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None });
         self.materials.len() - 1
     }
 
@@ -761,10 +882,19 @@ impl World {
         look == Look::Foliage || self.soft.contains(name)
     }
 
-    /// Say that walking through what has this name is meant, so a script does not warn of it.
-    /// `kind` is the warning's: `through`.
+    /// Say that what has this name is meant to be where it is, so a script does not warn of it.
+    /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
+    /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
+    /// meant to stand on steep ground; `pop`: it comes, goes or leaps in view; `float`: it stays in
+    /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
+    /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.insert((kind.into(), name.into()));
+    }
+
+    /// Take back an `allow`: it is warned of again.
+    pub fn disallow(&mut self, kind: &str, name: &str) {
+        self.allowed.remove(&(kind.into(), name.into()));
     }
 
     pub(crate) fn allowed(&self, kind: &str, name: &str) -> bool {
@@ -828,6 +958,17 @@ impl World {
             .collect()
     }
 
+    /// The names of what turns on a hinge.
+    pub(crate) fn hinged(&self) -> Vec<&str> {
+        let hinged = |t: &&Thing| self.hinges.iter().any(|h| h.body == t.body);
+        self.things.iter().filter(hinged).map(|t| t.name.as_str()).collect()
+    }
+
+    /// How far the ground goes from the middle.
+    pub(crate) fn ground_half(&self) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
+    }
+
     pub(crate) fn is_person(&self, body: RigidBodyHandle) -> bool {
         self.walkers.iter().any(|w| w.body == body)
     }
@@ -849,7 +990,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default() });
         self.still += 1;
     }
 
@@ -858,7 +999,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -885,7 +1026,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -945,6 +1086,19 @@ impl World {
         self.batches.len() - 1
     }
 
+    /// Put the copies of a batch somewhere else, as a school of fish is every step. Only for a batch
+    /// without shadows.
+    pub fn move_batch(&mut self, name: &str, instances: Vec<Mat4>) {
+        match self.batches.iter_mut().find(|b| b.name == name) {
+            Some(batch) if !batch.shadows => {
+                self.batches_moved.insert(name.into());
+                batch.instances = instances;
+            }
+            Some(_) => eprintln!("move_batch: {name} casts shadows, which are not drawn again"),
+            None => eprintln!("move_batch: no batch named {name}"),
+        }
+    }
+
     pub fn set_terrain(&mut self, terrain: Terrain) {
         let mesh = terrain.mesh();
         // A height field collider keeps one number per grid point, far less than a triangle mesh.
@@ -993,9 +1147,16 @@ impl World {
 
     fn cast(&self, from: Vec3, way: Vec3, reach: f32) -> Option<(ColliderHandle, f32)> {
         // people are not floors, and a hand is on what is past them
-        let not_a_walker = |c: ColliderHandle, _: &Collider| !self.is_walker(c);
+        let not_a_walker = |c: ColliderHandle, collider: &Collider| !self.is_walker(c) && !self.in_hands(collider);
         let filter = QueryFilter::default().predicate(&not_a_walker);
         self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
+    }
+
+    /// Whether anything solid is met within `reach` of a point going `way`, walkers and `but` aside.
+    pub(crate) fn solid_near(&self, from: Vec3, way: Vec3, reach: f32, but: Option<RigidBodyHandle>) -> bool {
+        let other = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && but.is_none_or(|b| co.parent() != Some(b));
+        let filter = QueryFilter::default().predicate(&other);
+        self.physics.cast_ray(&Ray::new(from, way), reach, true, filter).is_some()
     }
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.
@@ -1071,7 +1232,7 @@ impl World {
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -1090,6 +1251,7 @@ impl World {
             grounded: false,
             facing: yaw,
             speed: 0.0,
+            velocity: Vec3::ZERO,
             speeds: [1.8, 4.8, 4.5],
             steer: Steer::default(),
             held: false,
@@ -1146,7 +1308,7 @@ impl World {
     }
 
     /// A name no thing has is told, unless it is of one that has been removed.
-    fn unknown(&mut self, call: &str, name: &str) {
+    pub(crate) fn unknown(&mut self, call: &str, name: &str) {
         if !self.gone.contains(name) {
             self.mistake(format!("{call}: no thing named {name}"));
         }
@@ -1187,6 +1349,7 @@ impl World {
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
     pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
         self.leave_water(name);
+        self.let_go(name);
         let id = self.name_id(name) as u128;
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
             eprintln!("no walker named {name}");
@@ -1194,7 +1357,8 @@ impl World {
         };
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
-        w.climbing = None;
+        w.velocity = Vec3::ZERO;
+        (w.climbing, w.loose) = (None, (0.0, Vec3::ZERO));
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
         // a step is carried, so that it pushes what is loose; a jump is just made
@@ -1235,7 +1399,8 @@ impl World {
     /// and is checked for clips against what never moves too: a chair while it is drawn out.
     pub fn pin(&mut self, name: &str, held: bool) -> bool {
         let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return false };
-        if self.physics.bodies[body].is_fixed() || self.walkers.iter().any(|w| w.body == body) {
+        let taken = self.hands.holds_body(body);
+        if taken || self.physics.bodies[body].is_fixed() || self.walkers.iter().any(|w| w.body == body) {
             return false;
         }
         let (kind, checked) = if held {
@@ -1266,7 +1431,7 @@ impl World {
     pub fn room_at(&self, feet: Vec3, radius: f32) -> bool {
         let solid = |c: ColliderHandle, collider: &Collider| {
             let swings = collider.parent().is_some_and(|b| self.hinges.iter().any(|h| h.body == b));
-            !swings && !self.is_walker(c)
+            !swings && !self.is_walker(c) && !self.in_hands(collider)
         };
         let filter = QueryFilter::default().predicate(&solid);
         let person = Capsule::new(Vec3::Y * (0.35 + radius), Vec3::Y * (1.7 - radius), radius);
@@ -1313,7 +1478,7 @@ impl World {
 
     pub fn walker_motion(&self, name: &str) -> Option<Motion> {
         let w = self.walker(name)?;
-        Some(Motion { facing: w.facing, speed: w.speed, grounded: w.grounded, feet: self.feet_of(w) })
+        Some(Motion { facing: w.facing, speed: w.speed, velocity: w.velocity, grounded: w.grounded, feet: self.feet_of(w) })
     }
 
     pub fn player_motion(&self) -> Option<Motion> {
@@ -1339,6 +1504,7 @@ impl World {
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
+        self.take_from_hands(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1371,6 +1537,8 @@ impl World {
         let Some(at) = self.things.iter().position(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
+        self.let_go(name);
+        self.take_from_hands(name);
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -1494,6 +1662,7 @@ impl World {
         input.right = (input.right + axis(&controls.right, &controls.left) + walk.x).clamp(-1.0, 1.0);
         input.run |= any(&controls.run);
         input.jump |= any(&controls.jump);
+        input.dive |= any(&controls.dive);
         input.turn += look.x * TURN * DT * controls.look_speed;
         input.look += look.y * TILT * DT * controls.look_speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
         input
@@ -1512,6 +1681,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
@@ -1527,11 +1697,13 @@ impl World {
             }
             let input = self.controlled(input);
             self.walk(&input);
+            self.carry();
             self.physics.step();
             self.keep_in_range();
             self.raise_camera();
             self.check_clips();
             self.find_hits();
+            self.blows();
             self.wade();
         }
         self.grow_grass();
@@ -1541,6 +1713,10 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        self.sound_around();
+        while let Some((name, what)) = self.told.pop_first() {
+            self.mistake(format!("tell {name} {what}: the game does not ask for {name}"));
+        }
         if let Some(mut recorder) = self.recorder.take() {
             recorder.after_step(self);
             self.recorder = Some(recorder);
@@ -1558,7 +1734,7 @@ impl World {
         input
     }
 
-    /// The loose things struck in the last frame.
+    /// The loose things struck in the last frame, and what thrown ones struck.
     pub fn hits(&self) -> &[Hit] {
         &self.hits
     }
@@ -1574,20 +1750,29 @@ impl World {
             let key = (pair.collider1, pair.collider2);
             let jump = push - self.pressed.get(&key).copied().unwrap_or(0.0);
             pressed.insert(key, push);
-            let loose = [pair.collider1, pair.collider2].into_iter().find_map(|c| {
+            let pairs = [(pair.collider1, pair.collider2), (pair.collider2, pair.collider1)];
+            let loose = pairs.into_iter().find_map(|(c, other)| {
                 let collider = &self.physics.colliders[c];
                 let body = &self.physics.bodies[collider.parent()?];
-                body.is_dynamic().then_some((collider, body))
+                body.is_dynamic().then_some((collider, body, other))
             });
-            let Some((collider, body)) = loose else { continue };
+            // what a thrown thing strikes is told by `blows`
+            let thrown = |c: &Collider| c.parent().is_some_and(|b| self.flies(b));
+            let Some((collider, body, other)) = loose.filter(|&(c, ..)| !thrown(c)) else { continue };
             let (at, speed) = (body.translation(), jump / body.mass());
             if speed <= HIT_SPEED {
                 continue;
             }
             // one blow for a thing, however many it touches at once
+            let into = self.names[self.physics.colliders[other].user_data as usize].clone();
             match self.hits.iter_mut().find(|h| h.at == at) {
-                Some(hit) => hit.speed = hit.speed.max(speed),
-                None => self.hits.push(Hit { name: self.names[collider.user_data as usize].clone(), at, speed }),
+                Some(hit) if speed > hit.speed => (hit.speed, hit.into) = (speed, into),
+                Some(_) => {}
+                None => {
+                    let name = self.names[collider.user_data as usize].clone();
+                    let (way, mass) = (body.linvel(), body.mass());
+                    self.hits.push(Hit { name, into, at, speed, way, mass, by: None });
+                }
             }
         }
         self.pressed = pressed;
@@ -1616,6 +1801,7 @@ impl World {
         camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
         let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
+        self.wish = Vec3::ZERO;
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
             if w.held {
@@ -1627,6 +1813,8 @@ impl World {
                 order.go += forward * input.forward + right * input.right;
                 order.run |= input.run;
                 order.jump |= input.jump;
+                order.dive |= input.dive;
+                self.wish = order.go;
             }
             self.advance(i, order);
         }
@@ -1777,9 +1965,15 @@ impl World {
             next - from
         });
 
-        let [walk, run, leap] = self.walkers[i].speeds;
-        let (beside, step) = self.beside(i, wish * if order.run { run } else { walk } * drag * DT);
+        let load = self.load(&self.walkers[i].name);
+        let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
+        // knocked, or pushed off a face: carried that way for a moment
+        let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO };
+        let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let w = &mut self.walkers[i];
+        if w.loose.0 > 0.0 {
+            w.loose.0 -= DT;
+        }
         if w.grounded && jump {
             w.fall = leap;
         }
@@ -1796,21 +1990,18 @@ impl World {
                 (controller.snap_to_ground, controller.autostep) = (None, None);
                 along
             }
-            None => {
-                let mut desired = step + Vec3::Y * w.fall * DT;
-                if w.loose.0 > 0.0 {
-                    w.loose.0 -= DT;
-                    desired += w.loose.1 * DT;
-                }
-                desired
-            }
+            None => step + Vec3::Y * w.fall * DT,
         };
 
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
         let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
-        let others = |c: ColliderHandle, _: &Collider| beside.iter().all(|(other, ..)| *other != c);
+        // what is in their own hands is moved with them, not met
+        let own = load.map(|l| l.0);
+        let others = |c: ColliderHandle, collider: &Collider| {
+            beside.iter().all(|(other, ..)| *other != c) && (own.is_none() || collider.parent() != own)
+        };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
         let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
         // what turned them aside, a wall or an edge, may have turned them into somebody
@@ -1862,7 +2053,8 @@ impl World {
                 next.y = floor + 0.9 + HOVER;
             }
         }
-        w.speed = Vec3::new(went.x, 0.0, went.z).length() / DT;
+        w.velocity = Vec3::new(went.x, 0.0, went.z) / DT;
+        w.speed = w.velocity.length();
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
         if let Some(to) = w.climbing.map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {
@@ -1881,7 +2073,7 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max);
-            if depth > CLIP_DEPTH {
+            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -1971,12 +2163,11 @@ impl World {
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
         let far = camera.distance.max(0.01);
         let mut eye = target - look * self.clear_behind(target, -look, far);
+        if let Some(level) = self.water_level() {
+            eye.y = crate::under::same_side(eye.y, target.y, level, far);
+        }
         if let Some(ground) = self.height_at(eye.x, eye.z) {
             eye.y = eye.y.max(ground + 0.3);
-        }
-        // not under the water while what is looked at is out of it
-        if let Some(level) = self.water_level().filter(|&level| target.y > level) {
-            eye.y = eye.y.max(level + 0.25);
         }
         (eye, target)
     }
@@ -1992,7 +2183,8 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water), `anna.depth` (of water over her feet) ...
+    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         self.engine_value(name).or_else(|| self.reports.get(name).copied())
     }
@@ -2002,8 +2194,7 @@ impl World {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
         }
         if let Some(sound) = name.strip_prefix("loop.") {
-            self.sounds.known.get(sound)?;
-            return Some(self.sounds.loops.get(sound).map_or(0.0, |&(at, volume)| self.hearing(at, volume).1));
+            return self.loop_volume(sound);
         }
         match name {
             "frame" => return Some(self.frame as f32),
@@ -2015,6 +2206,14 @@ impl World {
             "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
             "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
+            "bubbles" => return self.water.as_ref().map(|w| w.bubbles.made as f32),
+            "camera.depth" => return Some(self.water_depth(self.camera().0)),
+            "rain" => return Some(self.weather.rain),
+            "overcast" => return Some(self.weather.overcast),
+            "wet" => return Some(self.weather.wet),
+            "snow" => return Some(self.weather.snow),
+            "snowed" => return Some(self.weather.snowed),
+            "flash" => return Some(self.weather.flash),
             "camera.yaw" => return Some(degrees(self.camera.yaw)),
             "camera.pitch" => return Some(self.camera.pitch.to_degrees()),
             _ => {}
@@ -2022,11 +2221,23 @@ impl World {
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
         match axis {
+            "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
+            "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
+            "struck" => return found.map(|_| *self.hands.struck.get(thing).unwrap_or(&0) as f32),
+            "tilt" => {
+                let body = &self.physics.bodies[self.things[found?].body];
+                return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
+            }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
+            "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
+            "soak" => return found.map(|i| self.things[i].worn.soak),
+            "line" => return found.map(|i| self.things[i].worn.line),
+            "top" => return found.map(|i| self.things[i].worn.top),
+            "legs" => return found.map(|i| self.things[i].worn.legs),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -2063,7 +2274,12 @@ impl World {
         for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }
-        self.batches.iter().for_each(|b| print.add(b.instances.len() as u64));
+        for batch in &self.batches {
+            print.add(batch.instances.len() as u64);
+            if self.batches_moved.contains(&batch.name) {
+                batch.instances.iter().for_each(|at| print.floats(&at.to_cols_array()));
+            }
+        }
         self.scenery.print(&self.batches, self.grass.as_ref(), &mut print);
         self.walkers.iter().for_each(|w| print.floats(&[w.facing]));
         let (eye, target) = self.games_camera();
@@ -2071,6 +2287,15 @@ impl World {
         print.floats(&target.to_array());
         print.floats(&[self.camera.yaw, self.camera.pitch]);
         print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
+        // only what there is of it, so that dry weather leaves the fingerprint as it was
+        let wind = if self.weather.rain + self.weather.snow > 0.0 { self.weather.wind } else { Vec2::ZERO };
+        let weather = crate::Weather { wind, ..self.weather };
+        if weather != Default::default() {
+            print.text(&format!("{weather:?}"));
+        }
+        for thing in self.things.iter().filter(|t| t.worn != Default::default()) {
+            print.text(&format!("{} {:?}", thing.name, thing.worn));
+        }
         for lamp in &self.lamps {
             for v in [lamp.at, Vec3::from_array(lamp.color), lamp.room[0], lamp.room[1]] {
                 print.floats(&v.to_array());
@@ -2758,6 +2983,8 @@ mod tests {
             ("camera distance", |w| w.camera.distance = 8.0),
             ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
             ("hour", |w| w.hour = Some(2.0)),
+            ("the weather", |w| w.weather.rain = 0.5),
+            ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, ..Default::default() })),
             ("facing", |w| w.walkers[0].facing = 1.0),
             ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
             ("a model changed", |w| w.set_walker_model("player", 0)),

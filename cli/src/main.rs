@@ -1,3 +1,5 @@
+//! `wayfire new <folder>` starts a game (`new.rs`).
+//!
 //! `wayfire mcp [cargo build arguments]`: an MCP server over stdio with which a coding agent plays
 //! the game it is working on. It is started in the game's folder, and the arguments go to
 //! `cargo build --release` to say which game: `wayfire mcp --example valley`.
@@ -7,8 +9,12 @@
 //! program while a world is live. The copy is started with `--live` (see the engine's `live.rs`).
 //! A world cannot be copied, so going back and carrying on after a rebuild are both done by playing
 //! the same lines again in a fresh one.
+//!
+//! `wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]`:
+//! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
 
 mod game;
+mod new;
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -28,9 +34,11 @@ const ABOUT: &str = "Play the Wayfire Engine game of this folder. `play` runs sc
 
 fn main() {
     let mut args = std::env::args().skip(1);
-    if args.next().as_deref() != Some("mcp") {
-        eprintln!("usage: wayfire mcp [cargo build arguments, such as --example NAME]");
-        std::process::exit(2);
+    match args.next().as_deref() {
+        Some("mcp") => {}
+        Some("soak") => std::process::exit(soak(args.collect())),
+        Some("new") => std::process::exit(start(args.next(), args.next())),
+        _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
     let (send, asked) = channel();
@@ -52,6 +60,65 @@ fn main() {
             }
             Err(RecvTimeoutError::Timeout) => games.sleep(),
             Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+const SOAK: &str = "wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]";
+
+fn soak(args: Vec<String>) -> i32 {
+    let usage = || {
+        eprintln!("usage: {SOAK}");
+        2
+    };
+    let mut args = args.into_iter();
+    let Some(seconds) = args.next().and_then(|n| n.parse().ok()) else { return usage() };
+    let (mut seed, mut jobs, mut keys, mut before, mut build) = (1, 3, String::new(), String::new(), Vec::new());
+    while let Some(arg) = args.next() {
+        let read = match arg.as_str() {
+            "--seed" => args.next().and_then(|n| n.parse().ok()).map(|n| seed = n),
+            "--jobs" => args.next().and_then(|n| n.parse().ok()).map(|n| jobs = n),
+            "--keys" => args.next().map(|k| keys = k),
+            "--before" => args.next().and_then(|file| std::fs::read_to_string(file).ok()).map(|script| before = script),
+            _ => {
+                build.push(arg);
+                Some(())
+            }
+        };
+        if read.is_none() {
+            return usage();
+        }
+    }
+    let went = Games::new(build.into_iter().filter(|a| a != "--").collect()).soak(seconds, seed, jobs, &keys, &before);
+    let clean = went.is_ok();
+    for part in went.unwrap_or_else(|e| e) {
+        println!("{}", part["text"].as_str().unwrap_or_default());
+    }
+    i32::from(!clean)
+}
+
+fn usage() -> ! {
+    eprintln!("usage: wayfire new <folder>\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    std::process::exit(2);
+}
+
+/// `wayfire new`: make the game and say what to do with it.
+fn start(folder: Option<String>, more: Option<String>) -> i32 {
+    let (Some(folder), None) = (folder, more) else { usage() };
+    match new::new_game(folder.as_ref(), new::engine_here().as_deref()) {
+        Ok(game) => {
+            println!(
+                "made {}\n\n  cd {folder}\n  cargo run --release -- --run test.txt   # its test, with no window\n  \
+                 cargo run --release                     # play it\n  claude                                  \
+                 # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
+                 minutes, unless the engine is built already.",
+                game.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
         }
     }
 }
@@ -150,6 +217,21 @@ fn tools() -> Value {
                     it was, for a build that plays otherwise"},
                 "before": {"type": "number", "minimum": 0, "default": 0, "description": "stop so many seconds before the \
                     report, to see it happen"}
+            }),
+            &[],
+        ),
+        tool(
+            "soak",
+            "Random play that looks for bugs, in games of its own with no window: walks into every kind of scenery and \
+             loose thing, gets in people's way, climbs, wades, uses doors and presses the keys given. Returns what it met \
+             and, for each thing found, a script in `found/` that does it again. Takes about as long as it takes to play \
+             the seconds as fast as the game goes.",
+            json!({
+                "seconds": {"type": "integer", "minimum": 1, "default": 300, "description": "game time for each seed"},
+                "seed": {"type": "integer", "minimum": 0, "default": 1, "description": "the first; other seeds play otherwise"},
+                "jobs": {"type": "integer", "minimum": 1, "maximum": 6, "default": 3, "description": "how many seeds"},
+                "keys": {"type": "string", "description": "the game's own keys to press, such as KeyE+KeyF+Digit1"},
+                "before": {"type": "string", "description": "script lines played first, such as those past the menu"}
             }),
             &[],
         ),

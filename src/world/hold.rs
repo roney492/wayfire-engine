@@ -1,0 +1,649 @@
+//! Hands: a walker picks a loose thing up, carries it, sets it down or throws it, and a thrown
+//! thing says what it strikes. A game says what may be picked up (`can_pick_up`), poses the arms by
+//! `grips` and makes what it will of `hits`; what is held keeps out of walls and people by itself.
+//!
+//! What is held is moved by the holder and is solid to everything except them.
+
+use rapier3d::parry::query::{RayCast, distance};
+use rapier3d::parry::shape::TriMesh;
+
+use super::*;
+
+/// How far from the middle of a walker to the side of a thing it can be picked up from.
+const ARM: f32 = 1.0;
+/// From the middle of a walker to the near side of what they carry, and of what they let fly, which
+/// has to be clear of their own capsule.
+const NEAR: f32 = 0.25;
+const AWAY: f32 = 0.37;
+/// Seconds to lift a thing, to set it down, and to swing back and let fly.
+const LIFT: f32 = 0.45;
+const LOWER: f32 = 0.45;
+const WIND: f32 = 0.25;
+/// The most that is picked up, in kilograms, and the longest half of its box, in metres.
+const HEAVIEST: f32 = 60.0;
+const BIGGEST: f32 = 0.8;
+/// From this weight one walks with it, and neither runs nor jumps.
+const LUMBER: f32 = 15.0;
+/// The slowest and fastest a throw leaves the hands, metres a second.
+const THROWN: [f32; 2] = [2.0, 11.0];
+/// Slower than this a thrown thing strikes nothing.
+const STRIKES: f32 = 1.5;
+
+#[derive(Default)]
+pub(crate) struct Hands {
+    /// The names of what may be picked up.
+    takes: BTreeSet<String>,
+    held: Vec<Held>,
+    flying: Vec<Flying>,
+    /// How many times each has been struck by something thrown.
+    pub(super) struck: BTreeMap<String, u32>,
+}
+
+#[derive(Clone, Copy)]
+enum Doing {
+    Lift(f32),
+    Carry,
+    /// Seconds into setting it down, and where.
+    Lower(f32, Pose),
+    /// Seconds into a throw, and the velocity it will leave with.
+    Wind(f32, Vec3),
+}
+
+struct Held {
+    who: String,
+    name: String,
+    body: RigidBodyHandle,
+    doing: Doing,
+    /// Where it was as the lifting or the setting down began.
+    from: Pose,
+    /// The box its mesh takes up, in its own frame: the middle and half the size.
+    middle: Vec3,
+    half: Vec3,
+    /// How it is turned from the way the holder faces: a number of quarter turns, upright.
+    turn: f32,
+    grips: [(Vec3, Vec3); 2],
+    mass: f32,
+    /// The way the holder faced when the load was last clear.
+    face: f32,
+}
+
+pub(super) struct Flying {
+    body: RigidBodyHandle,
+    by: String,
+    t: f32,
+    /// Its velocity as the last frame ended: what a blow is measured by.
+    way: Vec3,
+    /// Names, by number, of what it has struck: once each.
+    met: BTreeSet<usize>,
+}
+
+impl Hands {
+    pub(super) fn holds_body(&self, body: RigidBodyHandle) -> bool {
+        self.held.iter().any(|h| h.body == body)
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn ahead(face: f32) -> Vec3 {
+    Vec3::new(face.sin(), 0.0, face.cos())
+}
+
+impl Held {
+    /// Half its depth and half its width as it is held.
+    fn deep(&self) -> f32 {
+        let (s, c) = self.turn.sin_cos();
+        (self.half.x * s).abs() + (self.half.z * c).abs()
+    }
+
+    /// How high over the holder's feet its middle is carried: at the waist, under the chin.
+    fn high(&self) -> f32 {
+        1.05f32.min(1.5 - self.half.y).max(0.5 + self.half.y)
+    }
+
+    /// Where it is, its near side `near` ahead of the middle of one at `feet` facing `face`, and its
+    /// middle `high` over their feet.
+    fn at(&self, feet: Vec3, face: f32, near: f32, high: f32) -> Pose {
+        let turned = Quat::from_rotation_y(face + self.turn);
+        let centre = feet + ahead(face) * (near + self.deep()) + Vec3::Y * high;
+        Pose::from_parts(centre - turned * self.middle, turned)
+    }
+}
+
+/// From one pose to another, `up` of the way in height and `along` over the ground.
+fn part(from: Pose, to: Pose, along: f32, up: f32) -> Pose {
+    let mut at = from.translation.lerp(to.translation, along);
+    at.y = from.translation.y + (to.translation.y - from.translation.y) * up;
+    Pose::from_parts(at, from.rotation.slerp(to.rotation, along))
+}
+
+/// Where two hands go on a mesh held `turn` from the way they face: on its two sides, or on the near
+/// face of one too wide to reach round. Each is a point and the way out of the thing there, in its
+/// own frame; the left hand first.
+fn grips_on(mesh: &Mesh, local: Mat4, middle: Vec3, half: Vec3, turn: f32) -> [(Vec3, Vec3); 2] {
+    let points = mesh.vertices.iter().map(|v| local.transform_point3(Vec3::from_array(v.pos))).collect();
+    let faces = mesh.indices.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect();
+    let shape = TriMesh::new(points, faces).ok();
+    // the holder's frame has +x to their left and +z away from them
+    let into = Quat::from_rotation_y(-turn);
+    let (s, c) = turn.sin_cos();
+    let (wide, deep) = ((half.x * c).abs() + (half.z * s).abs(), (half.x * s).abs() + (half.z * c).abs());
+    let sides = wide <= 0.42;
+    [1.0f32, -1.0].map(|hand| {
+        let out = if sides { Vec3::X * hand } else { Vec3::NEG_Z };
+        let way = into * -out;
+        for up in [0.0, 0.25, -0.25, 0.5, -0.5] {
+            for along in [-0.3, 0.0, 0.3, -0.7, 0.7] {
+                let across = if sides {
+                    Vec3::new(0.0, up * half.y, along * deep)
+                } else {
+                    Vec3::new(hand * (wide * 0.6).min(0.3) + along * 0.1, up * half.y, 0.0)
+                };
+                let from = middle + into * (across + out * 3.0);
+                let ray = Ray::new(from, way);
+                if let Some(far) = shape.as_ref().and_then(|s| s.cast_ray(&Pose::IDENTITY, &ray, 6.0, false)) {
+                    return (from + way * far, into * out);
+                }
+            }
+        }
+        (middle + into * out * if sides { wide } else { deep }, into * out)
+    })
+}
+
+impl World {
+    /// Let the thing of this name be picked up: it has to be loose, weigh no more than 60 kg and be no
+    /// more than 1.6 m across.
+    pub fn can_pick_up(&mut self, name: &str) {
+        self.hands.takes.insert(name.into());
+    }
+
+    /// The name of what `who` holds, from the moment they take hold of it until they let go.
+    pub fn holding(&self, who: &str) -> Option<&str> {
+        self.hands.held.iter().find(|h| h.who == who).map(|h| h.name.as_str())
+    }
+
+    /// The nearest thing `who` could pick up from where they stand: in front of them, within reach and
+    /// with nothing between.
+    pub fn within_reach(&self, who: &str) -> Option<&str> {
+        self.hands
+            .takes
+            .iter()
+            .filter_map(|name| Some((self.reach_to(who, name)?, name)))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, name)| name.as_str())
+    }
+
+    /// The box the mesh of a thing takes up, in the frame of its body: the middle and half the size.
+    fn box_of(&self, thing: &Thing) -> (Vec3, Vec3) {
+        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+        for v in &self.meshes[thing.mesh].vertices {
+            let p = thing.local.transform_point3(Vec3::from_array(v.pos));
+            (low, high) = (low.min(p), high.max(p));
+        }
+        ((low + high) * 0.5, (high - low) * 0.5)
+    }
+
+    /// How far off `name` is, if `who` can pick it up.
+    fn reach_to(&self, who: &str, name: &str) -> Option<f32> {
+        if !self.hands.takes.contains(name) || self.holding(who).is_some() {
+            return None;
+        }
+        let w = self.walker(who)?;
+        if w.held || w.climbing.is_some() || self.swimming(who).is_some() {
+            return None;
+        }
+        let thing = self.things.iter().find(|t| t.name == name)?;
+        let body = &self.physics.bodies[thing.body];
+        let feet = self.feet_of(w);
+        // what is pinned, or in other hands, is not loose; and what is well off is not looked at
+        // closer, for its box takes every corner of its mesh
+        if !body.is_dynamic() || body.mass() > HEAVIEST || body.translation().distance(feet) > 4.0 {
+            return None;
+        }
+        let (middle, half) = self.box_of(thing);
+        if half.max_element() > BIGGEST {
+            return None;
+        }
+        let centre = *body.position() * middle;
+        let turned = *body.rotation();
+        let size = (turned * Vec3::X).abs() * half.x + (turned * Vec3::Y).abs() * half.y + (turned * Vec3::Z).abs() * half.z;
+        let to = centre - feet;
+        let flat = Vec3::new(to.x, 0.0, to.z);
+        let far = flat.length() - size.x.min(size.z);
+        let behind = flat.length() > 0.5 && ahead(w.facing).dot(flat.normalize_or_zero()) < 0.3;
+        if far > ARM || behind || to.y < -0.5 || to.y > 1.7 {
+            return None;
+        }
+        // not through a wall: nothing else between the chest and it
+        let chest = feet + Vec3::Y * 1.2;
+        let line = centre - chest;
+        let blocked = self.first_hit(chest, line, line.length()).is_some_and(|(hit, d)| hit != name && d < line.length() - size.max_element());
+        (!blocked).then_some(far.max(0.0))
+    }
+
+    /// `who` takes `name` in their hands. False if they cannot from where they are.
+    pub fn pick_up(&mut self, who: &str, name: &str) -> bool {
+        if self.reach_to(who, name).is_none() {
+            return false;
+        }
+        let Some(thing) = self.things.iter().find(|t| t.name == name) else { return false };
+        let (body, mesh, local) = (thing.body, thing.mesh, thing.local);
+        let (middle, half) = self.box_of(thing);
+        let from = *self.physics.bodies[body].position();
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
+        let to = from * middle - self.physics.bodies[w.body].translation();
+        if Vec2::new(to.x, to.z).length() > 0.05 {
+            w.facing = to.x.atan2(to.z);
+        }
+        let face = w.facing;
+        // upright, and turned to the nearest side: however it lies now
+        let nose = from.rotation * Vec3::Z;
+        let nose = if nose.y.abs() < 0.9 { nose } else { from.rotation * Vec3::X };
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let turn = ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter;
+        let grips = grips_on(&self.meshes[mesh], local, middle, half, turn);
+        let mass = self.physics.bodies[body].mass();
+        self.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, true);
+        for &c in self.physics.bodies[body].colliders() {
+            // so that the clip check sees it meet a wall, which it should not
+            self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::all());
+        }
+        self.hands.flying.retain(|f| f.body != body);
+        let held = Held { who: who.into(), name: name.into(), body, doing: Doing::Lift(0.0), from, middle, half, turn, grips, mass, face };
+        self.hands.held.push(held);
+        true
+    }
+
+    /// Where the hands go on what `who` holds, left then right: a point in the world and the way out of
+    /// the thing there.
+    pub fn grips(&self, who: &str) -> Option<[(Vec3, Vec3); 2]> {
+        let h = self.hands.held.iter().find(|h| h.who == who)?;
+        let at = *self.physics.bodies[h.body].position();
+        Some(h.grips.map(|(point, out)| (at * point, at.rotation * out)))
+    }
+
+    /// Where what `who` holds would be if they set it down now: upright, in front of them, clear of
+    /// everything. None if there is no room, or they hold nothing. Save a held thing as being here.
+    pub fn put_place(&self, who: &str) -> Option<Pose> {
+        let h = self.hands.held.iter().find(|h| h.who == who)?;
+        let w = self.walker(who)?;
+        let feet = self.feet_of(w);
+        let chest = feet + Vec3::Y * 1.2;
+        for further in [0.1, 0.35, 0.6] {
+            for aside in [0.0, 0.6, -0.6, 1.2, -1.2] {
+                let mut at = h.at(feet, w.facing + aside, NEAR + further, 0.0);
+                let centre = at * h.middle;
+                let Some(floor) = self.floor_below(Vec3::new(centre.x, feet.y + 1.4, centre.z)) else { continue };
+                let line = Vec3::new(centre.x, floor + h.half.y, centre.z) - chest;
+                if (floor - feet.y).abs() > 1.2 || self.cast(chest, line.normalize_or_zero(), line.length() - 0.05).is_some() {
+                    continue;
+                }
+                // a little higher each time, for ground that is not level
+                for over in [0.012, 0.05, 0.11] {
+                    at.translation.y = floor + h.half.y + over - (at.rotation * h.middle).y;
+                    if !self.load_blocked(h.body, w.body, at, true) {
+                        return Some(at);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Set down what `who` holds, upright in front of them. False if there is no room, and they keep it.
+    pub fn put_down(&mut self, who: &str) -> bool {
+        let Some(to) = self.put_place(who) else { return false };
+        let Some(h) = self.hands.held.iter_mut().find(|h| h.who == who && matches!(h.doing, Doing::Carry)) else {
+            return false;
+        };
+        (h.from, h.doing) = (*self.physics.bodies[h.body].position(), Doing::Lower(0.0, to));
+        true
+    }
+
+    /// `who` lets what they hold fall where it is.
+    pub fn let_go(&mut self, who: &str) {
+        if let Some(i) = self.hands.held.iter().position(|h| h.who == who) {
+            let h = self.hands.held.remove(i);
+            self.free(h.body, Vec3::ZERO);
+        }
+    }
+
+    /// Throw what `who` holds: the player the way the camera looks, others the way they face. The
+    /// heavier it is the slower it leaves, and so the less far it goes (`throw_energy`). False if their
+    /// hands are not ready.
+    pub fn throw_held(&mut self, who: &str) -> bool {
+        let (yaw, pitch, energy) = (self.camera.yaw, self.camera.pitch, self.throw_energy);
+        let Some(h) = self.hands.held.iter_mut().find(|h| h.who == who && matches!(h.doing, Doing::Carry)) else {
+            return false;
+        };
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
+        let mine = who == "player";
+        let face = if mine { yaw } else { w.facing };
+        let up = if mine { (pitch + 0.45).clamp(-0.3, 0.9) } else { 0.3 };
+        (w.facing, h.face) = (face, face);
+        let speed = (2.0 * energy / h.mass).sqrt().clamp(THROWN[0], THROWN[1]);
+        h.doing = Doing::Wind(0.0, (ahead(face) * up.cos() + Vec3::Y * up.sin()) * speed);
+        true
+    }
+
+    /// Knock a walker off their stride: they are carried `way` metres a second over the ground for a
+    /// third of a second, sliding along what they meet. One held in a pose is not moved.
+    pub fn knock(&mut self, name: &str, way: Vec3) {
+        if let Some(w) = self.walker_mut(name).filter(|w| !w.held) {
+            w.loose = (0.33, Vec3::new(way.x, 0.0, way.z).clamp_length_max(4.0));
+        }
+    }
+
+    /// The thing of this name is being moved or taken away: whoever holds it lets go, and it is no
+    /// longer on its way from a throw.
+    pub(super) fn take_from_hands(&mut self, name: &str) {
+        if let Some(who) = self.hands.held.iter().find(|h| h.name == name).map(|h| h.who.clone()) {
+            self.let_go(&who);
+        }
+        if let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) {
+            self.hands.flying.retain(|f| f.body != body);
+        }
+    }
+
+    /// Whether this collider is part of something in somebody's hands.
+    pub(super) fn in_hands(&self, c: &Collider) -> bool {
+        c.parent().is_some_and(|b| self.hands.held.iter().any(|h| h.body == b))
+    }
+
+    /// Whether a thrown thing is still on its way.
+    pub(crate) fn flies(&self, body: RigidBodyHandle) -> bool {
+        self.hands.flying.iter().any(|f| f.body == body)
+    }
+
+    /// Whether these two are a holder and what they hold.
+    pub(super) fn holds(&self, a: ColliderHandle, b: ColliderHandle) -> bool {
+        let of = |c: ColliderHandle| self.physics.colliders[c].parent();
+        self.hands.held.iter().any(|h| {
+            let holder = self.walker(&h.who).map(|w| w.body);
+            (of(a) == Some(h.body) && of(b) == holder) || (of(b) == Some(h.body) && of(a) == holder)
+        })
+    }
+
+    /// The body and weight of what `who` holds.
+    pub(super) fn load(&self, who: &str) -> Option<(RigidBodyHandle, f32)> {
+        self.hands.held.iter().find(|h| h.who == who).map(|h| (h.body, h.mass))
+    }
+
+    /// Walking pace, running pace and jump with `mass` kilograms in the hands.
+    pub(super) fn laden(speeds: [f32; 3], mass: Option<f32>) -> [f32; 3] {
+        let [walk, run, jump] = speeds;
+        let Some(mass) = mass else { return speeds };
+        let walk = walk * (1.0 - mass / 120.0).clamp(0.55, 1.0);
+        if mass > LUMBER { [walk, walk, 0.0] } else { [walk, run * 0.75, jump] }
+    }
+
+    /// Whether what is held would be, at `at`, in something that does not give way: what never moves,
+    /// or somebody; and with `loose` anything loose too.
+    fn load_blocked(&self, body: RigidBodyHandle, holder: RigidBodyHandle, at: Pose, loose: bool) -> bool {
+        let stops = |_: ColliderHandle, c: &Collider| {
+            let parent = c.parent();
+            c.collision_groups().test(loose_groups())
+                && parent != Some(body)
+                && parent != Some(holder)
+                && (loose || parent.is_none_or(|b| !self.physics.bodies[b].is_dynamic()))
+        };
+        let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&stops));
+        self.physics.bodies[body].colliders().iter().any(|&c| {
+            let collider = &self.physics.colliders[c];
+            let pose = at * collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+            queries.intersect_shape(pose, collider.shape()).next().is_some()
+        })
+    }
+
+    /// The thing is loose again, going `way` metres a second and tumbling with it.
+    fn free(&mut self, body: RigidBodyHandle, way: Vec3) {
+        let Some(b) = self.physics.bodies.get_mut(body) else { return };
+        b.set_body_type(RigidBodyType::Dynamic, true);
+        b.set_linvel(way, true);
+        b.set_angvel(Vec3::new(way.z, 0.0, -way.x) * 0.3, true);
+        for &c in b.colliders() {
+            self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::default());
+        }
+    }
+
+    /// Before the physics steps: what is held goes where its holder is going.
+    pub(super) fn carry(&mut self) {
+        let mut held = std::mem::take(&mut self.hands.held);
+        held.retain_mut(|h| self.carry_one(h));
+        self.hands.held = held;
+    }
+
+    fn carry_one(&mut self, h: &mut Held) -> bool {
+        let swimming = self.swimming(&h.who).is_some();
+        let Some(i) = self.walkers.iter().position(|w| w.name == h.who) else {
+            self.free(h.body, Vec3::ZERO);
+            return false;
+        };
+        let w = &self.walkers[i];
+        if w.held || w.climbing.is_some() || swimming {
+            self.free(h.body, Vec3::ZERO);
+            return false;
+        }
+        let holder = w.body;
+        let down = Vec3::Y * (0.9 + HOVER);
+        let now = self.physics.bodies[holder].translation();
+        let mut next = self.physics.bodies[holder].next_position().translation;
+        let high = h.high();
+        if matches!(h.doing, Doing::Lift(_) | Doing::Carry) {
+            let mut face = self.walkers[i].facing;
+            let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.at(to - down, face, NEAR, high), false);
+            if blocked(self, next, face) {
+                if !blocked(self, now, h.face) {
+                    // the load stops them short of walls and people: they slide along if they can, or
+                    // turn it aside, as little as will do, to get it by a post or a door frame
+                    let slides = [(Vec3::new(next.x, next.y, now.z), face), (Vec3::new(now.x, next.y, next.z), face), (next, h.face)];
+                    let aside = [0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7].map(|turn| (next, h.face + turn));
+                    let mut ways = slides.into_iter().chain(aside).chain([(now, face)]);
+                    (next, face) = ways.find(|&(to, f)| !blocked(self, to, f)).unwrap_or((now, h.face));
+                } else {
+                    // it came up into something: they give ground
+                    let back = now - ahead(face) * 0.04;
+                    if self.room_at(back - down, 0.25) {
+                        next = back;
+                    }
+                }
+                let w = &mut self.walkers[i];
+                w.facing = face;
+                w.velocity = Vec3::new(next.x - now.x, 0.0, next.z - now.z) / DT;
+                w.speed = w.velocity.length();
+                self.physics.bodies[holder].set_next_kinematic_translation(next);
+            }
+            h.face = face;
+        }
+        let (feet, face) = (next - down, self.walkers[i].facing);
+        let pose = match h.doing {
+            Doing::Lift(t) => {
+                let t = t + DT;
+                h.doing = if t < LIFT { Doing::Lift(t) } else { Doing::Carry };
+                let s = t / LIFT;
+                // up first, then in
+                part(h.from, h.at(feet, face, NEAR, high), smooth(s), smooth((s * 1.6).min(1.0)))
+            }
+            Doing::Carry => h.at(feet, face, NEAR, high),
+            Doing::Lower(t, to) => {
+                let t = t + DT;
+                if t >= LOWER {
+                    self.physics.bodies[h.body].set_position(to, true);
+                    self.free(h.body, Vec3::ZERO);
+                    return false;
+                }
+                h.doing = Doing::Lower(t, to);
+                let s = t / LOWER;
+                // out first, then down
+                part(h.from, to, smooth((s * 1.6).min(1.0)), smooth(s))
+            }
+            Doing::Wind(t, way) => {
+                let t = t + DT;
+                let k = t / WIND;
+                let near = NEAR + (AWAY - NEAR) * smooth((k - 0.6) / 0.4);
+                let pose = h.at(feet, face, near, high + 0.2 * smooth(k / 0.6));
+                if t >= WIND {
+                    let release = h.at(feet, face, AWAY, high + 0.2);
+                    if !self.load_blocked(h.body, holder, release, false) {
+                        self.physics.bodies[h.body].set_position(release, true);
+                    }
+                    self.free(h.body, way);
+                    self.hands.flying.push(Flying { body: h.body, by: h.who.clone(), t: 0.0, way, met: BTreeSet::new() });
+                    return false;
+                }
+                h.doing = Doing::Wind(t, way);
+                pose
+            }
+        };
+        self.physics.bodies[h.body].set_next_kinematic_position(pose);
+        true
+    }
+
+    /// After the physics has stepped: what thrown things have struck is told as hits, and a walker
+    /// struck is knocked.
+    pub(super) fn blows(&mut self) {
+        let mut flying = std::mem::take(&mut self.hands.flying);
+        flying.retain_mut(|f| {
+            f.t += DT;
+            let Some(body) = self.physics.bodies.get(f.body) else { return false };
+            let (at, mass, now) = (body.translation(), body.mass(), body.linvel());
+            // a fast thing is stopped just short of what it meets, by the check for such or by a
+            // walker's own stride, with no contact to show for it: at a jolt, what is close by is
+            // struck as well
+            let jolted = (now - f.way).length() > 1.0;
+            let queries = self.physics.query_pipeline_with_filter(QueryFilter::default());
+            let mut met = Vec::new();
+            for &c in body.colliders() {
+                let mine = &self.physics.colliders[c];
+                let name = mine.user_data as usize;
+                for pair in self.physics.contact_pairs_with(c).filter(|p| p.has_any_active_contact()) {
+                    met.push((name, if pair.collider1 == c { pair.collider2 } else { pair.collider1 }));
+                }
+                if jolted {
+                    let around = mine.compute_aabb().add_half_extents(Vec3::splat(0.25));
+                    for (other, theirs) in queries.intersect_aabb_conservative(around) {
+                        let gap = distance(mine.position(), mine.shape(), theirs.position(), theirs.shape());
+                        if theirs.parent() != Some(f.body) && gap.is_ok_and(|d| d.distance < 0.2) {
+                            met.push((name, other));
+                        }
+                    }
+                }
+            }
+            let speed = f.way.length();
+            for (name, other) in met {
+                let walker = self.walkers.iter().find(|w| w.collider == other || w.limbs.contains(&other)).map(|w| w.name.clone());
+                // nobody is struck by what is just leaving their own hands
+                if speed < STRIKES || (walker.as_deref() == Some(f.by.as_str()) && f.t < 0.6) {
+                    continue;
+                }
+                let into = self.physics.colliders[other].user_data as usize;
+                if !f.met.insert(into) {
+                    continue;
+                }
+                let into = self.names[into].clone();
+                *self.hands.struck.entry(into.clone()).or_default() += 1;
+                if let Some(walker) = &walker {
+                    self.knock(walker, f.way * (mass / 40.0).min(1.0));
+                }
+                let by = Some(f.by.clone());
+                self.hits.push(Hit { name: self.names[name].clone(), into, at, speed, way: f.way, mass, by });
+            }
+            // what it was going as this frame ended, to strike with and to tell the next jolt by
+            f.way = now;
+            f.t < 4.0 && !(now.length() < 0.4 && f.t > 0.3)
+        });
+        self.hands.flying.append(&mut flying);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::run_script;
+
+    /// The player facing a crate of 15 kg, with what a game has to do to let them handle it.
+    fn yard() -> World {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| 0.0));
+        world.add_box("crate", Vec3::new(0.0, 0.26, 1.0), Vec3::splat(0.25), [0.6, 0.4, 0.2], true);
+        world.add_player(Vec3::ZERO, 0.0);
+        world.can_pick_up("crate");
+        world.on_step(|w| {
+            if w.pressed("KeyF") {
+                if w.holding("player").is_some() {
+                    w.put_down("player");
+                } else if let Some(name) = w.within_reach("player").map(String::from) {
+                    w.pick_up("player", &name);
+                }
+            }
+            if w.pressed("MouseLeft") {
+                w.throw_held("player");
+            }
+        });
+        world
+    }
+
+    #[test]
+    fn a_thing_is_picked_up_carried_and_set_down_where_one_likes() {
+        let script = "wait 60\nKeyF 1\nwait 45\nexpect holding 1\nexpect crate.held 1\nexpect crate.y > 0.9\n\
+            forward 120\nexpect z > 1.5\nexpect crate.z > 2\nturn 90\nforward 60\nwait 5\nKeyF 1\nwait 90\n\
+            expect holding 0\nexpect crate.y < 0.3\nexpect crate.tilt < 3\nexpect crate.x < -1.2\nexpect warnings 0";
+        assert_eq!(run_script(yard(), script), 0);
+    }
+
+    #[test]
+    fn what_is_thrown_strikes_somebody_and_knocks_them_back() {
+        let mut world = yard();
+        world.add_walker("anna", Vec3::new(0.0, 0.0, 3.0), std::f32::consts::PI);
+        let script = "wait 60\nKeyF 1\nwait 45\nMouseLeft 1\nwait 90\nexpect holding 0\nexpect anna.struck 1\n\
+            expect anna.z > 3.15\nexpect crate.z > 1.5\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn the_heavier_the_thing_the_less_far_it_goes() {
+        let far = |half: f32| {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+            world.add_box("load", Vec3::new(0.0, half + 0.01, 0.8), Vec3::splat(half), [0.5; 3], true);
+            world.add_player(Vec3::ZERO, 0.0);
+            world.can_pick_up("load");
+            for frame in 0..400 {
+                world.step(&Input::default());
+                if frame == 40 {
+                    assert!(world.pick_up("player", "load"), "{half}");
+                }
+                if frame == 90 {
+                    assert!(world.throw_held("player"), "{half}");
+                }
+            }
+            world.thing_pose("load").unwrap().translation.z
+        };
+        let (light, heavy) = (far(0.15), far(0.38));
+        assert!(light > heavy + 1.0, "light {light}, heavy {heavy}");
+    }
+
+    #[test]
+    fn a_load_stops_at_a_wall_and_is_solid_to_others() {
+        let mut world = yard();
+        world.add_box("wall", Vec3::new(0.0, 1.0, 4.0), Vec3::new(3.0, 1.0, 0.1), [1.0; 3], false);
+        let script = "wait 60\nKeyF 1\nwait 45\nforward 240\nexpect z < 3.2\nexpect crate.z < 3.7\nexpect warnings 0";
+        assert_eq!(run_script(world, script), 0);
+        let mut world = yard();
+        world.add_walker("anna", Vec3::new(0.0, 0.0, 4.0), std::f32::consts::PI);
+        world.on_step(|w| w.steer("anna", Steer { go: -Vec3::Z, ..Default::default() }));
+        let script = "wait 60\nKeyF 1\nwait 200\nexpect anna.z > 0.9\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_load_caught_on_a_post_is_turned_aside_to_get_by() {
+        let mut world = yard();
+        world.add_box("post", Vec3::new(-0.5, 1.0, -0.5), Vec3::new(0.08, 1.0, 0.08), [1.0; 3], false);
+        let script = "wait 60\nKeyF 1\nwait 45\nturn 180\nforward 120\nexpect z < -1.5\nexpect warnings 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+}

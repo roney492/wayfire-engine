@@ -1,12 +1,14 @@
 //! Play a game from a text file and answer in text.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
+use std::time::Instant;
 
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
 use rapier3d::prelude::Pose;
 
 use crate::render::{Frame, Renderer, Stats, model_of, projection};
+use crate::soak::Soak;
 use crate::watch::Watch;
 use crate::window::dead_zone;
 use crate::world::Eye;
@@ -44,10 +46,14 @@ pub(crate) enum Step {
     Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
-    /// The lines of text on screen.
+    /// Something for the game to know at its next step, by name.
+    Tell(String, String),
+    /// The lines of text and the pictures on screen.
     Read,
     /// Whether some line of text on screen holds these words.
     ExpectText { line: usize, text: String, there: bool },
+    /// Whether the game's picture of this name is on screen.
+    ExpectImage { line: usize, name: String, there: bool },
     /// The pointer, a stick (0 left, 1 right) and the wheel, as a hand would move them.
     Mouse(Option<Vec2>),
     Stick(usize, Vec2),
@@ -62,6 +68,8 @@ pub(crate) enum Step {
     /// Whether the fingerprint is this.
     ExpectState { line: usize, state: u64 },
     Focus(bool),
+    /// Random play for so many seconds, from a seed, with these keys; and the lines before it.
+    Soak { seconds: u32, seed: u64, keys: Vec<String>, before: String },
     /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
     Mark(usize),
 }
@@ -128,6 +136,11 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                     steps.push(Step::ExpectText { line: line_number, text: quoted.into(), there });
                     continue;
                 }
+                (["expect", "image"] | ["expect", "no", "image"], "") => {
+                    let there = words.len() == 2;
+                    steps.push(Step::ExpectImage { line: line_number, name: quoted.into(), there });
+                    continue;
+                }
                 // a name with spaces
                 (["shot"] | ["put"], _) => {
                     words.push(quoted);
@@ -189,6 +202,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Step::Put { line: line_number, name: name.to_string(), at, turned, yaw: ahead.x.atan2(ahead.z) }
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
+            ["tell", name, what] => Step::Tell(name.to_string(), what.to_string()),
             ["shot", file, rest @ ..] => {
                 let (rest, raw) = match rest {
                     [rest @ .., "raw"] => (rest, true),
@@ -211,6 +225,15 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 let to = Vec3::new(number(tx)?, number(ty)?, number(tz)?);
                 Step::Camera { line: line_number, eye: Some(Eye::Fixed(from, to)) }
             }
+            ["soak", seconds, seed, keys @ ..] if keys.len() <= 1 => {
+                let keys: Vec<String> = keys.iter().flat_map(|k| k.split('+')).map(String::from).collect();
+                if !keys.iter().all(|k| is_key(k)) {
+                    return Err(bad());
+                }
+                let before = text.trim_start_matches('\u{feff}').lines().take(line_number - 1).map(|l| format!("{}\n", l.trim_end())).collect();
+                let (seconds, seed) = (seconds.parse().map_err(|_| bad())?, seed.parse().map_err(|_| bad())?);
+                Step::Soak { seconds, seed, keys, before }
+            }
             ["turn", degrees] => {
                 let turn = number(degrees)?.to_radians();
                 Step::Play(Input { turn, ..Default::default() }, Vec::new(), 1)
@@ -228,6 +251,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                         "left" => input.right = -1.0,
                         "run" => input.run = true,
                         "jump" => input.jump = true,
+                        "dive" => input.dive = true,
                         name if is_key(name) => held.push(name.to_string()),
                         _ => return Err(bad()),
                     }
@@ -307,10 +331,11 @@ mod tests {
         let mut renderer = None;
         let (counts, line) = super::stats(&mut renderer, &world, (64, 64)).expect("a renderer");
         assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=4"), "{line}");
-        // where a card can time its passes, they come to no more than the whole frame
+        // where a card can time its passes, those of a steady frame come to no more than the whole of it: far
+        // shadows are drawn only when the view has moved on, and in software the times are too uneven to add up
         let ms = |name: &str| line.split(' ').find_map(|w| w.strip_prefix(name)?.strip_prefix('=')?.parse::<f32>().ok());
-        if let Some(scene) = ms("scene_ms") {
-            let passes = scene + ["shadow_ms", "far_shadow_ms", "corners_ms", "smooth_ms"].map(|n| ms(n).expect(n)).iter().sum::<f32>();
+        if let Some(scene) = ms("scene_ms").filter(|_| !line.contains("software=true")) {
+            let passes = scene + ["shadow_ms", "corners_ms", "smooth_ms"].map(|n| ms(n).expect(n)).iter().sum::<f32>();
             assert!(passes <= ms("ms").unwrap() + 0.5, "{line}");
         }
     }
@@ -447,9 +472,25 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
     let mut watch = Watch::default();
     let mut reported = std::collections::BTreeSet::new();
     let mut cost = None;
-    for step in steps {
+    let mut steps = steps.into_iter();
+    // the lines a soak has thought of come before those of the script that are left
+    let (mut soak, mut thought): (Option<Soak>, VecDeque<Step>) = (None, VecDeque::new());
+    loop {
+        if thought.is_empty()
+            && let Some(soaking) = &mut soak
+        {
+            match soaking.next(&world) {
+                Ok(lines) => thought = parse(&lines).expect("a soak writes what can be read").into(),
+                Err(told) => {
+                    say!("{told}");
+                    soak = None;
+                }
+            }
+        }
+        let Some(step) = thought.pop_front().or_else(|| steps.next()) else { break };
         let step = &step;
         match step {
+            Step::Soak { seconds, seed, keys, before } => soak = Some(Soak::new(*seconds, *seed, keys, before, &world)),
             Step::Mark(line) => say!("\u{1e}{line} {} {:016x}", world.frame, world.fingerprint()),
             Step::Play(input, keys, frames) => {
                 // held from line to line if both name it, so it is not pressed again
@@ -459,7 +500,11 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     if world.quitting {
                         break;
                     }
+                    let began = Instant::now();
                     world.step(input);
+                    if let Some(soak) = &mut soak {
+                        soak.took(began.elapsed().as_secs_f32() * 1000.0, world.frame);
+                    }
                     if world.quitting {
                         say!("quit frame={}", world.frame);
                     }
@@ -467,12 +512,20 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                         if reported.insert((a, b)) {
                             *warned.entry("clip").or_default() += 1;
                             let (a, b) = (world.name(a), world.name(b));
-                            say!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                            let told = format!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
+                            say!("{told}");
+                            if let Some(soak) = &mut soak {
+                                soak.warned("clip", told);
+                            }
                         }
                     }
                     for (kind, rest) in watch.step(&world) {
                         *warned.entry(kind).or_default() += 1;
-                        say!("warn frame={} kind={kind} {rest}", world.frame);
+                        let told = format!("warn frame={} kind={kind} {rest}", world.frame);
+                        say!("{told}");
+                        if let Some(soak) = &mut soak {
+                            soak.warned(kind, told);
+                        }
                     }
                 }
             }
@@ -498,12 +551,16 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     complain!("line {line}: nothing to move named {name}");
                     return 2;
                 }
+                watch.jumped();
                 // the camera goes round with the player, so that `forward` is the way they face
                 if name == "player" {
                     world.camera.yaw = *yaw;
                 }
             }
             Step::Hour(hour) => world.hour = Some(*hour),
+            Step::Tell(name, what) => {
+                world.tell(name, what);
+            }
             Step::Mouse(at) => world.mouse = *at,
             Step::Drag(by) => world.drag_new += *by,
             Step::Tap(key) => {
@@ -526,6 +583,18 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Read => {
                 for (at, size, text) in world.texts() {
                     say!("text frame={} at={:.0},{:.0} size={size} {text:?}", world.frame, at.x, at.y);
+                }
+                for (at, size, name) in world.images() {
+                    say!("image frame={} at={:.0},{:.0} size={:.0}x{:.0} {name:?}", world.frame, at.x, at.y, size.x, size.y);
+                }
+            }
+            Step::ExpectImage { line, name, there } => {
+                let found: Vec<&str> = world.images().map(|(_, _, seen)| seen).collect();
+                expects += 1;
+                if found.contains(&name.as_str()) != *there {
+                    failed += 1;
+                    let not = if *there { "" } else { "no " };
+                    say!("fail frame={} line={line} expect=\"{not}image {name:?}\" got={found:?}", world.frame);
                 }
             }
             Step::ExpectText { line, text, there } => {
@@ -577,9 +646,12 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright", _) => {
-                        Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
-                    }
+                    (
+                        "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
+                        | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
+                        | "warnings.trapped" | "warnings.fell",
+                        _,
+                    ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
                     _ => world.value(name),
                 };
                 let Some(got) = found else {
@@ -661,11 +733,11 @@ fn listen(world: &mut World) {
     for h in std::mem::take(&mut world.sounds.new) {
         line("hear", h.frame, &h.name, h.distance, h.volume, h.pan);
     }
-    for (name, &(at, volume)) in &world.sounds.loops {
-        let (distance, volume, pan) = world.hearing(at, volume);
-        if volume > 0.0 {
-            line("loop", world.frame, name, distance, volume, pan);
-        }
+    for (name, distance, volume, pan) in world.loops_heard().filter(|l| l.2 > 0.0) {
+        line("loop", world.frame, name, distance, volume, pan);
+    }
+    if let Some(piece) = &world.sounds.around.piece {
+        line("music", world.frame, &piece.sound, 0.0, world.music_volume(), 0.0);
     }
 }
 

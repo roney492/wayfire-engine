@@ -28,6 +28,11 @@ struct Frame {
     water: vec4f,                // its level, 1 when there is water, how many rings and contacts
     rings: array<vec4f, 48>,     // x, z, seconds old, strength: above zero it threw spray
     contacts: array<vec4f, 24>,  // x, z, how thick: where someone stands through the surface
+    open: mat4x4f,        // the rain's view of what it reaches
+    falling: vec4f,       // the way it falls; w is how many metres deep that view is
+    blown: vec4f,         // how far drops have blown along x and z, and flakes
+    weather: vec4f,       // the rain, how wet it is, the cloud, how dark by night or by cloud
+    haze: vec4f,          // how much thicker the haze is, seconds drops have fallen, snow in the air and lying
 }
 
 struct Limb {
@@ -43,11 +48,21 @@ struct Limb {
 @group(0) @binding(5) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
+@group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
+@group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
+@group(1) @binding(3) var glow_map: texture_2d<f32>;
+@group(1) @binding(4) var<uniform> surface: Surface;
+
+struct Surface {
+    glow: vec4f,   // w is 1 when the material says how it shines
+    shine: vec4f,  // x is its roughness, y its metalness
+}
 
 const PI = 3.14159265;
-const BENDS = 8u;    // on thing.y, over the look
+const BENDS = 16u;   // on thing.y, over the look
+const WORN = 32u;    // and this: what its clothes have been through is just before its bones
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -125,9 +140,18 @@ fn inside(p: vec3f) -> bool {
 
 fn placed(in: In) -> vec3f {
     var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.pos, 1.0)).xyz;
-    if (in.thing.y & 7u) == 3u {  // grass leans with the wind, more at the tip
+    let look = in.thing.y & 15u;
+    if look == 3u {  // grass leans with the wind, more at the tip
         let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
         world += vec3f(sway, 0.0, sway * 0.6);
+    }
+    if look == 7u {  // weed goes with the water: a wave runs up it
+        let t = frame.sun.w * 0.8 + in.m3.x * 0.5 + in.m3.z * 0.35;
+        let far = in.uv.y * in.uv.y * 0.3 * length(in.m1.xyz);
+        world += vec3f(sin(t - in.uv.y * 2.2) + 0.5, 0.0, cos(t * 0.7 - in.uv.y * 1.8) * 0.7) * far;
+    } else if look == 8u {  // a fish wags its tail, each in its own time
+        let wag = sin(frame.sun.w * 13.0 + (in.m3.x + in.m3.z) * 5.0 - in.uv.y * 2.5) * (0.06 + in.uv.y * in.uv.y);
+        world += normalize(in.m0.xyz) * wag * length(in.m2.xyz) * 0.12;
     }
     if (in.thing.y & BENDS) != 0u {
         world = aside(world, in.m3.xyz);
@@ -170,9 +194,33 @@ fn vs(in: In) -> Out {
     return stood(in);
 }
 
+struct SkinnedOut {
+    @builtin(position) clip: vec4f,
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) thing: vec2u,
+    @location(5) @interpolate(flat) worn: vec4f,  // wet up to this height, and all over
+    @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
+}
+
 @vertex
-fn vs_skinned(in: In, pull: Pull) -> Out {
-    return stood(bent(in, pull));
+fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
+    let at = stood(bent(in, pull));
+    var out: SkinnedOut;
+    out.clip = at.clip;
+    out.pos = at.pos;
+    out.normal = at.normal;
+    out.color = at.color;
+    out.uv = at.uv;
+    out.thing = at.thing;
+    if (in.thing.y & WORN) != 0u {
+        let worn = bones[pull.first - 1u];
+        out.worn = worn[0];
+        out.height = (in.pos.y - worn[1].x) / worn[1].y;
+    }
+    return out;
 }
 
 // ---- shadows ----
@@ -248,6 +296,10 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
 
 // ---- light, sky and haze ----
 
+// the share of the sky's light that there is under a roof, having come in sideways
+const INDOORS: f32 = 0.18;
+const MATTE: f32 = 2.0;  // a roughness past 1: no glints at all
+
 // The sky at an hour: paler toward the horizon, with a glow where a low sun is.
 fn worked_sky(d: vec3f) -> vec3f {
     let up = clamp(d.y, 0.0, 1.0);
@@ -260,8 +312,9 @@ fn sky_at(d: vec3f) -> vec3f {
     if frame.zenith.w > 0.5 {
         return worked_sky(d);
     }
+    let grey = vec3f(0.33, 0.36, 0.41) * min(frame.sky_light.g * 1.7, 1.0) * (1.0 - 0.5 * frame.weather.w);
     let uv = vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
-    return textureSampleLevel(sky, smp, uv, 0.0).rgb;
+    return mix(textureSampleLevel(sky, smp, uv, 0.0).rgb, grey, frame.weather.z);
 }
 
 fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
@@ -269,24 +322,44 @@ fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
 }
 
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
-    let away = pos - frame.eye.xyz;
-    let fog = 1.0 - exp(-pow(length(away) * 0.0021, 1.6));
-    let way = normalize(away.xz);
-    if frame.zenith.w > 0.5 {
-        // worked_sky() that little over the horizon, where all that changes is the way to the sun
-        const UP = 0.0598923;
-        let toward = max(dot(way, normalize(frame.real_sun.xz + vec2f(1e-5))), 0.0);
-        let base = mix(frame.horizon.rgb, frame.zenith.rgb, pow(UP, 0.45));
-        return mix(color, base + frame.glow.rgb * toward * toward * toward * pow(1.0 - UP, 3.0), fog);
+    if eye_under() {
+        return color;  // the water hides what is far off
     }
-    return mix(color, sky_at(normalize(vec3f(way.x, 0.06, way.y))), fog);
+    let away = pos - frame.eye.xyz;
+    let fog = 1.0 - exp(-pow(length(away) * 0.0021 * (1.0 + frame.haze.x), 1.6));
+    let flat_way = normalize(vec3f(away.x, 0.0, away.z));
+    return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
 }
 
-fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
+// The part of a light from `to` that a surface throws at the eye as a glint (GGX, Smith's
+// shadowing and Schlick's Fresnel), counted as the lights here are: without pi.
+fn glint(normal: vec3f, view: vec3f, to: vec3f, f0: vec3f, rough: f32) -> vec3f {
+    let half_way = normalize(view + to);
+    let nl = max(dot(normal, to), 0.0);
+    let nv = max(dot(normal, view), 0.001);
+    let nh = max(dot(normal, half_way), 0.0);
+    // no sharper than this, as the sun is not a point, or what is polished sparkles
+    let a = max(rough * rough, 0.02);
+    let d = nh * nh * (a * a - 1.0) + 1.0;
+    let hidden = 0.5 / max(nl * (nv * (1.0 - a) + a) + nv * (nl * (1.0 - a) + a), 0.0001);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(view, half_way), 0.0), 5.0);
+    return fresnel * (a * a / (d * d)) * hidden * nl;
+}
+
+// `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
+// is matte, which gives back `albedo` alone.
+fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
-    let sun = direct * sunlit(pos, normal) * frame.sun_color.rgb;
+    let in_sun = sunlit(pos, normal) * dappled(pos);
+    let sun = direct * in_sun * frame.sun_color.rgb;
+    let shines = rough <= 1.0;
+    let view = normalize(frame.eye.xyz - pos);
+    var back = vec3f(0.0);  // glints and what is mirrored
+    if shines {
+        back = glint(normal, view, frame.sun.xyz, f0, rough) * in_sun * frame.sun_color.rgb;
+    }
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
@@ -300,9 +373,28 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
             // a little round the side, as light off the walls would
             let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
             lamps += lamp.color.rgb * face * fade * fade / max(far, 1.0);
+            if shines {
+                let to = away / max(far, 0.001);
+                back += glint(normal, view, to, f0, rough) * lamp.color.rgb * fade * fade / max(far, 1.0);
+            }
         }
     }
-    return albedo * (sun + around * sky_share + lamps);
+    // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
+    // and leaves and grass, which do not roof anything, are as open as what is over them.
+    if frame.lamp_count.y == 0u {  // not on low graphics
+        let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
+        sky_share *= mix(INDOORS, 1.0, overhead);
+    }
+    if shines {
+        // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
+        // surface is smooth
+        let soft = mix(0.03, 1.0, rough);
+        let up = smoothstep(-soft, soft, reflect(-view, normal).y);
+        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), around, rough * rough);
+        let low = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+        back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
+    }
+    return albedo * (sun + around * sky_share + lamps) + back;
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how
@@ -324,6 +416,11 @@ fn under_water(pos: vec3f) -> f32 {
     return select(-1.0, frame.water.x - pos.y, frame.water.y > 0.5);
 }
 
+// The height of the water, or far below everything where there is none.
+fn water_level() -> f32 {
+    return select(-1e6, frame.water.x, frame.water.y > 0.5);
+}
+
 // The colour of deep water under this sky, as toned as what it is mixed with.
 fn murk() -> vec3f {
     let light = frame.sky_light.rgb * 1.2 + frame.sun_color.rgb * max(frame.sun.y, 0.0) * 0.4;
@@ -333,20 +430,17 @@ fn murk() -> vec3f {
 // What is seen through water fades into its colour, red first, by how far through it the eye
 // looks and how deep it lies.
 fn drowned(color: vec3f, pos: vec3f) -> vec3f {
+    if eye_under() {
+        return sunk(color, pos);
+    }
     let under = under_water(pos);
-    let eye_under = under_water(frame.eye.xyz);
-    if frame.water.y < 0.5 || (under <= 0.0 && eye_under <= 0.0) {
+    if frame.water.y < 0.5 || under <= 0.0 {
         return color;
     }
     // the share of the way from the eye that is in the water
-    var share = 1.0;
-    if under <= 0.0 || eye_under <= 0.0 {
-        share = max(under, eye_under) / max(abs(frame.eye.y - pos.y), 0.001);
-    }
+    let share = under / max(abs(frame.eye.y - pos.y), 0.001);
     let through = distance(pos, frame.eye.xyz) * share;
-    // an eye under the water sees farther through it than one looking down into it
-    let thick = select(1.0, 0.35, eye_under > 0.0);
-    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + max(under, 0.0) * vec3f(0.75, 0.4, 0.33)) * thick);
+    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + under * vec3f(0.75, 0.4, 0.33)));
     let deep = murk();
     return deep + (color - deep) * left;
 }
@@ -405,6 +499,68 @@ struct Targets {
     @location(1) id: u32,
 }
 
+// ---- wet things ----
+
+// 1 where the rain would reach, 0 under a roof. Farther off than is known, all is open.
+fn open_above(pos: vec3f, normal: vec3f) -> f32 {
+    let at = frame.open * vec4f(pos + normal * 0.06, 1.0);
+    let edge = max(abs(at.x), abs(at.y));
+    let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
+    let texel = 1.0 / f32(textureDimensions(open_map).x);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let off = vec2f(f32(i & 1) - 0.5, f32(i >> 1u) - 0.5) * 3.0 * texel;
+        sum += textureSampleCompareLevel(open_map, shadow_smp, uv + off, at.z - 0.0003);
+    }
+    return mix(sum * 0.25, 1.0, smoothstep(0.9, 0.98, edge));
+}
+
+// What a film of water adds: the sky at a low angle, and the sun, over the surface's own colour.
+fn glossed(color: vec3f, pos: vec3f, normal: vec3f, film: f32) -> vec3f {
+    let view = normalize(frame.eye.xyz - pos);
+    var bounce = reflect(-view, normal);
+    bounce.y = abs(bounce.y);
+    let banks = toned(vec3f(0.03, 0.055, 0.04) * (frame.sky_light.rgb * 1.4 + frame.sun_color.rgb * 0.3));
+    let mirrored = mix(banks, sky_at(bounce), smoothstep(0.02, 0.25, bounce.y));
+    let mirror = (0.03 + 0.97 * pow(1.0 - max(dot(view, normal), 0.0), 5.0)) * film;
+    let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 60.0) * film * 0.12;
+    return mix(color, mirrored, mirror) + frame.sun_color.rgb * glint * sunlit(pos, normal);
+}
+
+// The slope of the rings that drops make on standing water: one at a time in each square of two
+// grids laid across each other.
+fn dimpled(p: vec2f) -> vec2f {
+    var slope = vec2f(0.0);
+    for (var k = 0; k < 2; k++) {
+        let q = p * 3.1 + f32(k) * vec2f(0.5, 0.37);
+        let cell = floor(q);
+        let turn = frame.haze.y * 1.5 + hash(cell + f32(k) * 57.0);
+        let seed = cell + floor(turn) * vec2f(13.0, 31.0);
+        let off = q - cell - 0.5 - (vec2f(hash(seed), hash(seed + vec2f(3.0, 5.0))) - 0.5) * 0.3;
+        let age = fract(turn);
+        let out_by = length(off) - age * 0.36;
+        let there = step(hash(seed + vec2f(7.0, 1.0)), frame.weather.x);
+        slope += off / max(length(off), 0.02) * cos(out_by * 60.0) * exp(-out_by * out_by * 400.0) * (1.0 - age) * there;
+    }
+    return slope;
+}
+
+const SNOW = vec3f(0.5, 0.53, 0.59);
+
+// The share of a place that this much snow hides: every spot has an amount that it goes white at, and what
+// leans needs more. `up` is how far it faces up.
+fn settled(much: f32, p: vec2f, up: f32) -> f32 {
+    let holds_out = (noise(p * 0.4) * 2.0 + noise(p * 2.9)) / 3.0;
+    let left = much * 1.2 - 0.1 - max(0.8 - up, 0.0) * 4.0;
+    return smoothstep(-0.1, 0.1, left - holds_out);
+}
+
+// How white snow has made a leaf or a blade: they lie every which way, and each holds some on its
+// top, the more the nearer it lies flat.
+fn laden(much: f32, up: f32, open: f32) -> f32 {
+    return much * mix(0.78, 0.95, clamp(up, 0.0, 1.0)) * open;
+}
+
 // Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
 @fragment
 fn fs_ground(in: Out) -> Targets {
@@ -413,7 +569,7 @@ fn fs_ground(in: Out) -> Targets {
     var p = pos.xz;
     let under = under_water(pos);
     var ripples_of_light = 1.0;
-    if under > 0.0 {
+    if under > 0.0 && !eye_under() {
         let t = frame.sun.w;
         let sway = vec2f(noise(p * 1.6 + vec2f(t * 0.9, 0.0)), noise(p * 1.6 + vec2f(31.0, t * 0.8))) - 0.5;
         let a = noise(p * 2.1 + t * vec2f(0.55, 0.35));
@@ -498,36 +654,62 @@ fn fs_ground(in: Out) -> Targets {
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;
     let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
-    let normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
+    var normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
+    // the dips of the ground, askew to its squares
+    let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);
+    var fresh = 0.0;
+    if frame.haze.w > 0.0 && pos.y > water_level() {
+        let shore = 1.0 - smoothstep(0.0, 0.5, pos.y - water_level());
+        fresh = settled(frame.haze.w - shore, p, base.y) * open_above(pos, base);
+        color = mix(color, SNOW, fresh);
+        normal = normalize(mix(normal, base, fresh * 0.8));
+    }
 
-    let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
+    var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
+    // rain darkens the ground and makes it shine; water stands in the level hollows
+    var wet = 0.0;
+    var puddle = 0.0;
+    if frame.weather.y > 0.0 && under <= 0.0 {
+        wet = frame.weather.y * open_above(pos, base) * (1.0 - fresh);
+        // the dips fill from the deepest as it gets wetter, and what slopes holds less
+        let dip = noise(askew * 0.45) * 0.62 + noise(askew * 1.9 + 7.0) * 0.38;
+        let spills = (1.0 - smoothstep(0.97, 1.0, base.y)) * 0.5;
+        puddle = smoothstep(0.0, 0.09, dip - spills - 0.6 - (1.0 - wet) * 0.4);
+        albedo *= (1.0 - 0.4 * wet) * (1.0 - 0.5 * puddle);
+        var still = vec3f(0.0, 1.0, 0.0);
+        if puddle > 0.0 && frame.weather.x > 0.0 && distance(pos, frame.eye.xyz) < 25.0 {
+            let ring = dimpled(p) * 0.35;
+            still = normalize(vec3f(-ring.x, 1.0, -ring.y));
+        }
+        normal = normalize(mix(normal, still, puddle));
+    }
+    var shown = toned(lit(albedo, normal, pos, 0.0, vec3f(0.0), MATTE));
+    if wet > 0.0 {
+        shown = glossed(shown, pos, normal, mix(wet * 0.3, 1.0, puddle));
+    }
     var out: Targets;
-    out.color = vec4f(hazed(drowned(toned(lit(albedo, normal, pos, 0.0)), pos), pos), 1.0);
+    out.color = vec4f(hazed(drowned(shown, pos), pos), 1.0);
     out.id = in.thing.x;
     return out;
 }
 
 // ---- models and grass ----
 
-// Grass: darker at the root, lit as the ground it stands on.
-fn blade(in: Out) -> vec3f {
-    let albedo = in.color * mix(0.45, 1.35, in.uv.y);
-    return toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
-}
-
-fn surface(in: Out, front: bool, texel: vec3f, tilt: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, through: f32) -> vec3f {
-    var normal = normalize(in.normal);
-    if !front && (in.thing.y & 7u) != 4u {
-        normal = -normal;
-    }
-    normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
-    return toned(lit(texel * in.color, normal, in.pos, through));
+@fragment
+fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    return meshed(in, front, vec4f(0.0), 0.0);
 }
 
 @fragment
-fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
+fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
+    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing), front, in.worn, in.height);
+}
+
+fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
     let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let shine = textureSample(shine_map, smp, in.uv);
+    let glow = textureSample(glow_map, smp, in.uv).rgb;
     let dp1 = dpdx(in.pos);
     let dp2 = dpdy(in.pos);
     let duv1 = dpdx(in.uv);
@@ -537,39 +719,57 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     if cover <= 0.0 || ((in.thing.y & BENDS) != 0u && inside(in.pos)) {
         discard;
     }
-    let look = in.thing.y & 7u;
+    let look = in.thing.y & 15u;
     var color: vec3f;
-    if look == 3u {
-        color = blade(in);
+    if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
+        let rained = select(0.0, 0.3 * frame.weather.y, look == 3u);
+        var albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - rained);
+        if look == 3u && frame.haze.w > 0.0 {  // weed is under water, where none lies
+            // the tips go first
+            albedo = mix(albedo, SNOW, laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0))));
+        }
+        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
     } else {
+        var normal = normalize(in.normal);
+        if !front && look != 4u {
+            normal = -normal;
+        }
+        normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
-        color = surface(in, front, texel.rgb, tilt, dp1, dp2, duv1, duv2, through);
+        var film = 0.0;
+        var white = 0.0;  // the share of it that snow hides
+        if (in.thing.y & WORN) != 0u {
+            // wet through, or up to a ragged line
+            let edge = worn.x + (noise(in.uv * 90.0) - 0.5) * 0.06;
+            film = max(worn.y, select(0.0, smoothstep(0.02, -0.02, height - edge), worn.x > 0.0));
+            let weave = in.uv * 100.0;
+            white = max(settled(worn.z, weave, normal.y + 0.3), settled(worn.w - height * 3.0, weave, 1.0));
+        } else if look == 0u && under_water(in.pos) <= 0.0 && frame.weather.y + frame.haze.w > 0.0 && normal.y > 0.2 && through == 0.0 {
+            let open = open_above(in.pos, normal);
+            film = frame.weather.y * smoothstep(0.2, 0.7, normal.y) * open * 0.8;
+            white = settled(frame.haze.w, in.pos.xz * 2.0, normal.y) * open;
+        }
+        if look == 4u && frame.haze.w > 0.0 {
+            white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
+        }
+        film *= 1.0 - white;
+        let own = mix(texel.rgb * in.color * (1.0 - 0.45 * film), SNOW, white);
+        var rough = MATTE;
+        var metal = 0.0;
+        if surface.glow.w > 0.5 && white <= 0.5 {  // snow hides what shines
+            rough = clamp(surface.shine.x * shine.g, 0.0, 1.0);
+            metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
+        }
+        // a metal's colour is all in what it mirrors
+        let f0 = mix(vec3f(0.04), own, metal);
+        color = toned(lit(own * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb * glow * (1.0 - white));
+        if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone
+            color = glossed(color, in.pos, normal, film * 0.5);
+        }
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
-    out.id = in.thing.x;
-    return out;
-}
-
-// The same for what has no holes, which spares the card asking.
-@fragment
-fn fs_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
-    let texel = textureSample(picture, smp, in.uv).rgb;
-    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
-    let dp1 = dpdx(in.pos);
-    let dp2 = dpdy(in.pos);
-    let duv1 = dpdx(in.uv);
-    let duv2 = dpdy(in.uv);
-    let look = in.thing.y & 7u;
-    var color: vec3f;
-    if look == 3u {
-        color = blade(in);
-    } else {
-        color = surface(in, front, texel, tilt, dp1, dp2, duv1, duv2, 0.0);
-    }
-    var out: Targets;
-    out.color = vec4f(hazed(drowned(color, in.pos), in.pos), 1.0);
     out.id = in.thing.x;
     return out;
 }
@@ -585,10 +785,10 @@ fn fs_glass(in: Out) -> Targets {
     let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
     var bounce = reflect(-view, normal);
     bounce.y = abs(bounce.y);
-    var color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
+    var color = mix(toned(lit(in.color, normal, in.pos, 0.0, vec3f(0.0), MATTE)), sky_at(bounce), mirror);
     var cover = mix(0.25, 1.0, mirror);
     if in.thing.y == 6u {  // a lamp behind it
-        let glow = smoothstep(0.25, 1.0, frame.horizon.w);
+        let glow = smoothstep(0.25, 1.0, frame.weather.w);
         color = mix(color, vec3f(1.0, 0.62, 0.28), 0.85 * glow);
         cover = max(cover, 0.8 * glow);
     }
@@ -696,14 +896,21 @@ fn fs_water(in: Out) -> Targets {
     foam += (1.0 - smoothstep(0.01, 0.11, lap)) * smoothstep(-0.05, 0.6, ragged + 0.3 * sin(depth * 60.0 - t * 2.6)) * 0.8;
     foam = clamp(foam, 0.0, 1.0);
 
+    if frame.weather.x > 0.0 && away < 25.0 {
+        let ring = dimpled(p);
+        slope += ring * 0.25;
+        crest += (ring.x + ring.y) * 0.5;
+    }
+    // from below every ripple bends what is seen through it
+    slope *= select(1.0, 2.2, eye_under());
     let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let sun = sunlit(in.pos, vec3f(0.0, 1.0, 0.0));
     var color: vec3f;
     var cover: f32;
-    if frame.eye.y < frame.water.x {
-        // from below: the sky comes through overhead, and further out it is a dim mirror
-        cover = smoothstep(0.85, 0.55, abs(dot(view, normal)));
-        color = murk() * 1.4 * cover;
+    if eye_under() {
+        let seen = from_below(-view, normal, crest);
+        color = seen.rgb;
+        cover = seen.a;
     } else {
         var bounce = reflect(-view, normal);
         bounce.y = abs(bounce.y);
@@ -781,6 +988,154 @@ fn fs_spray(in: SprayOut) -> Targets {
     return out;
 }
 
+// ---- rain ----
+
+const RAIN_BOX = 24.0;   // sides of the box round the eye that drops fall in, and how tall it is
+const RAIN_TALL = 16.0;
+const STREAK = 0.6;
+
+struct DropOut {
+    @builtin(position) clip: vec4f,
+    @location(0) across: vec2f,  // from side to side, and along from the tail to the head
+    @location(1) cover: f32,
+    @location(2) pos: vec3f,
+    @location(3) @interpolate(flat) flake: u32,  // round and white, and not a streak
+}
+
+fn no_drop() -> DropOut {
+    var out: DropOut;
+    out.clip = vec4f(0.0, 0.0, 0.0, 1.0);  // a triangle of no size
+    return out;
+}
+
+// A thin strip from `tail` to `head`, turned to the eye. One finer than a pixel is drawn a pixel
+// wide and as much fainter, so that it does not sparkle.
+fn strip(tail: vec3f, head: vec3f, corner: vec2f, cover: f32) -> DropOut {
+    let far = distance(head, frame.eye.xyz);
+    let half = max(0.0045, far * 0.0007);
+    let side = normalize(cross(head - tail, head - frame.eye.xyz) + vec3f(1e-6, 0.0, 0.0));
+    var out: DropOut;
+    out.pos = mix(tail, head, corner.y) + side * corner.x * half;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    // one by the lens would be a bar, and the last ones off thin out
+    out.cover = cover * 0.0045 / half * smoothstep(0.6, 4.0, far) * smoothstep(RAIN_BOX * 0.5, RAIN_BOX * 0.36, far);
+    return out;
+}
+
+fn corner_of(i: u32) -> vec2f {
+    var corners = array<vec2f, 6>(vec2f(-1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+                                  vec2f(-1.0, 0.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+    return corners[i % 6u];
+}
+
+fn wrapped(x: vec3f, size: vec3f) -> vec3f {
+    return x - floor(x / size) * size;
+}
+
+// How many metres of the way down are left from here to whatever the rain strikes on this line;
+// below zero under a roof.
+fn left_to_fall(p: vec3f) -> f32 {
+    let at = frame.open * vec4f(p, 1.0);
+    let side = f32(textureDimensions(open_map).x);
+    let spot = vec2i((at.xy * vec2f(0.5, -0.5) + 0.5) * side);
+    if any(spot < vec2i(0)) || any(spot >= vec2i(i32(side))) {
+        return -1.0;
+    }
+    return (textureLoad(open_map, spot, 0) - at.z) * frame.falling.w;
+}
+
+// Each drop is at its own place in a box that repeats without end; the one drawn is that nearest
+// the eye, so drops stay on their lines however the eye moves.
+@vertex
+fn vs_drop(@builtin(vertex_index) i: u32) -> DropOut {
+    let n = f32(i / 6u);
+    let size = vec3f(RAIN_BOX, RAIN_TALL, RAIN_BOX);
+    // quarters of a metre a second, so that all have fallen whole boxes when the time starts again
+    let speed = 10.0 + floor(hash(vec2f(n, 1.0)) * 8.0) * 0.25;
+    let start = vec3f(hash(vec2f(n, 2.0)), hash(vec2f(n, 3.0)), hash(vec2f(n, 4.0))) * size;
+    let gone = vec3f(frame.blown.x, -speed * frame.haze.y, frame.blown.y);
+    let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
+    let head = low + wrapped(start + gone - low, size);
+    if left_to_fall(head) < 0.0 || head.y < water_level() {
+        return no_drop();
+    }
+    return strip(head - frame.falling.xyz * STREAK, head, corner_of(i), 0.34);
+}
+
+// Where drops strike, on whatever is topmost there: three flicks thrown up, soon gone.
+@vertex
+fn vs_strike(@builtin(vertex_index) i: u32) -> DropOut {
+    const LIFE = 0.14;
+    let n = f32(i / 18u);
+    let turn = frame.haze.y / LIFE + hash(vec2f(n, 5.0));
+    let seed = vec2f(n, 6.0 + 8.0 * floor(turn));
+    let age = fract(turn) * LIFE;
+    let size = vec3f(RAIN_BOX);
+    let low = frame.eye.xyz - size * 0.5;
+    var at = low + wrapped(vec3f(hash(seed), 0.0, hash(seed + vec2f(0.0, 1.0))) * RAIN_BOX - low, size);
+    at.y = frame.eye.y;
+    let down = left_to_fall(at);
+    at += frame.falling.xyz * down;
+    if at.y < water_level() {
+        at -= frame.falling.xyz * (water_level() - at.y) / -frame.falling.y;
+    }
+    if abs(down) > 60.0 {
+        return no_drop();
+    }
+    let one = seed + vec2f(f32(i / 6u % 3u) * 8191.0, 2.0);
+    let kick = vec3f(hash(one) * 1.3 - 0.65, 0.8 + hash(one + vec2f(0.0, 1.0)) * 0.6, hash(one + vec2f(0.0, 2.0)) * 1.3 - 0.65);
+    let pos = at + kick * age - vec3f(0.0, 4.9 * age * age - 0.01, 0.0);
+    let way = normalize(kick - vec3f(0.0, 9.8 * age, 0.0));
+    return strip(pos - way * 0.0275, pos + way * 0.0275, corner_of(i), 0.55);
+}
+
+const SNOW_BOX = 32.0;
+
+// Flakes fall the same way, slowly, and wander.
+@vertex
+fn vs_flake(@builtin(vertex_index) i: u32) -> DropOut {
+    let n = f32(i / 6u);
+    let size = vec3f(SNOW_BOX, RAIN_TALL, SNOW_BOX);
+    let speed = 1.0 + floor(hash(vec2f(n, 31.0)) * 7.0) * 0.125;
+    let start = vec3f(hash(vec2f(n, 32.0)), hash(vec2f(n, 33.0)), hash(vec2f(n, 34.0))) * size;
+    let gone = vec3f(frame.blown.z, -speed * frame.haze.y, frame.blown.w);
+    let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
+    var at = low + wrapped(start + gone - low, size);
+    let own = hash(vec2f(n, 35.0)) * 2.0 * PI;
+    at += vec3f(sin(frame.sun.w * 1.2 + own), 0.0, cos(frame.sun.w * 0.9 + own * 2.0)) * 0.35;
+    if left_to_fall(at) < 0.0 || at.y < water_level() {
+        return no_drop();
+    }
+    let far = distance(at, frame.eye.xyz);
+    let half = max(0.022 + 0.012 * hash(vec2f(n, 36.0)), far * 0.0012);
+    let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)));
+    let up = normalize(cross(right, at - frame.eye.xyz));
+    let corner = corner_of(i) * vec2f(1.0, 2.0) - vec2f(0.0, 1.0);
+    var out: DropOut;
+    out.pos = at + (right * corner.x + up * corner.y) * half;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    out.cover = 0.9 * smoothstep(0.5, 2.5, far) * smoothstep(SNOW_BOX * 0.5, SNOW_BOX * 0.36, far);
+    out.flake = 1u;
+    return out;
+}
+
+@fragment
+fn fs_drop(in: DropOut) -> Targets {
+    let along = min(in.across.y / 0.7, (1.0 - in.across.y) / 0.3);
+    var cover = in.cover * along * (1.0 - in.across.x * in.across.x * 0.6);
+    if in.flake == 1u {
+        cover = in.cover * smoothstep(1.0, 0.35, length(in.across));
+    }
+    let light = (frame.sky_light.rgb * 1.3 + frame.sun_color.rgb * 0.4) * (1.0 - 0.75 * frame.horizon.w);
+    let color = toned(select(vec3f(0.72, 0.76, 0.8), vec3f(1.0, 1.02, 1.07), in.flake == 1u) * light);
+    var out: Targets;
+    out.color = vec4f(hazed(color, in.pos) * cover, cover);
+    out.id = 0u;
+    return out;
+}
+
 // ---- the sky behind everything ----
 
 struct SkyOut {
@@ -805,26 +1160,28 @@ fn fs_sky(in: SkyOut) -> Targets {
     if frame.zenith.w > 0.5 {
         let night = frame.horizon.w;
         // the sun, or at night the moon, where the light comes from
-        color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2);
+        let over = frame.weather.z;
+        let clear = 1.0 - over;  // what the cloud leaves of sun, moon and stars
+        color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2) * clear;
         // until the moon has taken over, the light comes from the sun's side and there is no moon there
         let moon = night * f32(dot(frame.sun.xyz, frame.real_sun.xyz) < 0.0);
-        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * moon);
+        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * moon * clear);
         let cell = floor(d * 220.0);
         // one in a few hundred cells of the sky holds a star, round about the cell's middle
         let off = d * 220.0 - cell - 0.5;
         let dot_of = 1.0 - smoothstep(0.2, 0.45, length(off - d * dot(off, d)));
         let star = step(0.9975, hash(vec2f(cell.x + cell.z * 449.0, cell.y))) * dot_of;
-        color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4);
+        color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4 * clear);
         // drifting cloud
         let p = d.xz / (max(d.y, 0.0) + 0.12) * 1.3 + vec2f(frame.sun.w * 0.012, 0.0);
         let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
-        let cloud = smoothstep(0.52, 0.8, thick) * smoothstep(0.0, 0.2, d.y);
-        color = mix(color, frame.horizon.rgb + frame.sun_color.rgb * 0.16, cloud * 0.8);
+        let cloud = smoothstep(0.52 - 0.6 * over, 0.8 - 0.7 * over, thick) * smoothstep(0.0, 0.2, d.y);
+        // a whole sheet of it is lighter where it is thin
+        let sheet = mix(1.0, 1.3 - 0.6 * thick, over);
+        color = mix(color, (frame.horizon.rgb + frame.sun_color.rgb * 0.16) * sheet, cloud * mix(0.8, 1.0, over));
     }
-    let sunk = under_water(frame.eye.xyz);
-    if sunk > 0.0 {
-        // from under the water the sky is only a paleness overhead
-        color = mix(murk(), color, 0.7 * exp(-sunk / max(d.y, 0.05) * 0.3));
+    if eye_under() {
+        color = sunk_sky(color, d);
     }
     var out: Targets;
     out.color = vec4f(color, 1.0);

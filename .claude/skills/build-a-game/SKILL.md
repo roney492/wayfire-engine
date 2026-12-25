@@ -5,8 +5,15 @@ description: Make or change a game on Wayfire Engine with the World API (terrain
 
 # Build a game
 
-A game is an example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml` edit.
-Follow `examples/valley/main.rs`. Signatures are in `src/world.rs`, `src/assets.rs` and `src/lib.rs`.
+A new game of its own: `wayfire new <folder>` writes one that runs, with its test; its code is `src/main.rs`.
+(In the engine's folder: `cargo run --release -p wayfire -- new ../<name>`.) Inside the engine a game is an
+example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml` edit. Start from
+`examples/first/main.rs` (small) or `examples/valley/main.rs` (large). Signatures are in `src/world.rs`,
+`src/assets.rs` and `src/lib.rs`.
+
+Such paths are the engine's. From a game's folder with no clone of it, cargo has a copy: they are beside the
+`manifest_path` that `cargo metadata --format-version 1` gives for the package `wayfire-engine`. Read signatures
+there, never guess them.
 
 ```rust
 use wayfire_engine::math::Vec3;
@@ -56,8 +63,62 @@ stir it. It does not float things.
 
 Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 m under, go at 1.15 m/s and 2.2 with
 `run`, and stand again in 1.15 m. At a steep bank, a rock or a jetty up to 1.2 m over the water they climb out if there
-is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
+is room. `swimming("anna")` is `Some(Swim { going, fast, out, under, low, rise })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
+
+They dive with `controls.dive` (`Steer::dive`) held, rise with jump and drift up at 0.15 m/s left alone; the camera goes
+under with the player. `under` says the mouth is under water: there is no limit to how long, so air is the game's to
+count. A diver lies up to 0.6 m (`low`) lower over `feet` than on the surface, and `rise` is metres a second upwards.
+Under water the picture is blue-green and closes in at about 12 m, light plays on the bed, motes drift, and sounds are
+quiet and dull; all of that is by itself. `bubbles(at, count, spread)` is not: call it for breath and plunges.
+`Look::Weed` sways slowly by `uv.y` (0 root, 1 tip); `Look::Fish` wags by `uv.y` (0 nose, 1 tail) and swims along +Z.
+`move_batch(name, transforms)` moves a school every step.
+## Picking up and throwing
+
+The game says what may be picked up and what people make of being hit; the engine finds what is within
+reach, carries it, keeps it out of walls, sets it down upright and throws it with an arc.
+
+```rust
+world.can_pick_up("crate");                       // loose, at most 60 kg and 1.6 m across
+world.on_step(|w| {
+    if w.pressed("KeyF") {
+        if w.holding("player").is_some() {
+            w.put_down("player");                 // false if there is no room
+        } else if let Some(name) = w.within_reach("player").map(String::from) {
+            w.pick_up("player", &name);
+        }
+    }
+    if w.pressed("MouseLeft") {
+        w.throw_held("player");                   // the way the camera looks
+    }
+    for hit in w.hits().to_vec().into_iter().filter(|h| h.by.is_some()) {
+        // hit.into is who or what it struck; hit.mass * hit.speed is how hard
+    }
+});
+```
+
+- A character model puts its hands on `grips("player")`: two points and the way out of the thing there, left
+  hand first. A low point means they are still bending to lift it.
+- Save a held thing at `put_place("player")`, not at `thing_pose`, which is in mid air.
+- `move_thing`, `pin` (refused), `hold_walker`, swimming and climbing all end a hold.
+- Scripts: `expect player.holding 1`, `expect crate.tilt < 5` (degrees from upright), `expect anna.struck 1`.
+
+## Clothes over a character
+
+`world.mesh(skin.mesh).garment(&[&|vertex, bone| ...])` cuts a mesh from a character's own: say where each vertex
+is in the garment (moved out along its normal, coloured), or `None`. Add it with `add_static`, and each step `skin.bend(world,
+"anna_coat", &moves)` and `place_thing` it as the body is. A scale of zero takes it off.
+
+## Weather
+
+`world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again
+whenever it changes: the engine draws it and decides nothing, so what follows what, how fast, and the sounds are the game's.
+Rain and snow fall round the camera on whatever is topmost and fixed there: not under a roof, nor on the ground below one.
+Leaves let them through, and none is seen under water. It costs nothing while it is all 0. `wet` darkens ground and what faces up, with puddles
+where it is level; `snowed` is how much snow lies; let both change slowly. `flash` is lightning, from
+`flash_from`. `set_worn(name, Worn { line, soak, top, legs })` shows a `Skin` character wet up to a height or all
+over, and snowy on top and on the legs. Whether somebody is under a roof is the game's to say.
+For tests, let the game take its weather from a script: `world.told("weather")` gives what `tell weather rain` said, once.
 
 ## Playing it
 
@@ -84,7 +145,7 @@ world.on_step(|world| {
 - `held(key)`, `pressed(key)`: names in the `playtest` skill. The engine's controls (WASD, Shift, Space, `PadSouth`,
   `PadRightTrigger2`, `PadLeftThumb`) act too, until remapped or turned off (below). `keeps_escape = true` gives
   the game `Escape`.
-- `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
+- `steer(name, Steer { go, run, face, jump, dive })` holds until the next call. A `go` of length 1 or more is full
   pace; `steer` alone does no path finding: walkers go straight and slide round what they meet (`world.ways` finds routes). `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
@@ -121,8 +182,11 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
 - The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
+- Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
+  `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
+  `expect image "coin"`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
-  `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
+  `controls.forward`, `back`, `left`, `right`, `run`, `jump`, `dive` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.
 - `left_stick()`, `right_stick()` (right and up positive), `mouse()` (screen units, `None` until over the
   window), `wheel()` (notches this step, away positive), clicks as `pressed("MouseLeft")`.
@@ -137,12 +201,32 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - Saving is the game's: write a file. `thing_pose(name)` says where a thing or walker is, `move_thing` puts it
   back, and a thing that is gone has no pose. Under `--run`, use a folder of the run's own, not the player's.
 
+## Sound
+
+- `add_sound(name, files)` (WAV only), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
+  and over `play_varied`, which never takes the same file twice running and varies pitch and loudness.
+- `world.audio` holds what the engine plays by itself; the README's part on sound has the lines to start from, and
+  `examples/valley/sounds.rs` a whole game's. `footsteps`: a closure from a point to `Underfoot::outdoors(sound)` or
+  `indoors(sound)`, and the sounds for snow, wet, wading, strokes and landings. `beds` (`When::Wind` gusts, `Day`, `Night`, `Rain`,
+  `Always`), `voices` (birds: `When::Day` has a dawn chorus; owls: `Night`) from `places`, and `music`.
+- Say the weather in `audio.outside` whenever it changes, and `indoors` as 1 when the player is in a house.
+- A walker you pose needs `place_feet(name, [left, right])` in every step, or `stride(name, phase)`; otherwise its
+  steps go by distance and will not fit the feet.
+- An animation with a sound in it: keep a `Cues` beside it and call `reach` with its time in every step.
+- `audio.volumes` is for a menu's sliders. Save it with the settings.
+- `play` and `set_loop` are in `state=`, the rest is not. Check with `listen`, `expect heard.NAME`, `expect loop.NAME`. Nobody
+  hears a script: say so when a sound has only been checked by its numbers.
+
 ## Meshes and models
 
 - `Mesh::cuboid(half, color)`, `Mesh::capsule(half, radius, color)` or `Mesh::new(vertices, indices, material)`,
   then `world.add_mesh(mesh)`.
 - Pictures: `mesh.material = Some(world.add_material_file(path))`; `set_normal_map(material, path)` adds relief.
   Any over 1024 pixels on a side is shrunk to that.
+- How it shines: `set_surface(material, Surface { rough: 0.3, metal: 0.0, glow: [0.0; 3] })`, or for a mesh with
+  no picture `mesh.material = Some(world.add_surface(Surface { metal: 1.0, rough: 0.25, ..Default::default() }))`.
+  Without one a material is matte. A model's own roughness, metalness and glow come with it. Set it before the
+  first frame is drawn. A glow lights nothing: add a `Lamp` for that.
 - `load_model(&mut world, path)` reads glTF and returns one mesh id for each part. It puts nothing in the
   scene: add each with `add_static`, `add_prop` or `add_batch`. A part's base colour and vertex colours are
   in its vertices' `color` (overwrite that to tint it); buffers and pictures may be files or `data:` URIs.

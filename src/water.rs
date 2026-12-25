@@ -23,6 +23,8 @@ const STIR: u32 = 70;
 /// Frames between the rings of one who swims along, and of one who treads water.
 const WAKE: u32 = 9;
 const TREAD: u32 = 33;
+/// The soles this deep, a swimmer is under and leaves no wake.
+const SUNK: f32 = 1.7;
 /// Deeper than this the legs are under, and a step throws no spray.
 const ALL_UNDER: f32 = 0.85;
 /// Side of a square of the surface in metres, and how many make a tile.
@@ -63,6 +65,7 @@ pub(crate) struct Water {
     waders: BTreeMap<String, Wader>,
     splashes: Vec<Splash>,
     pub(crate) splashed: u32,
+    pub(crate) bubbles: crate::under::Bubbles,
 }
 
 impl Water {
@@ -151,6 +154,9 @@ impl World {
                 (wader.walked, wader.since) = (0.0, 0);
                 let sinking = (-moved.y / DT).max(0.0);
                 splash = Some((feet, (0.45 + sinking * 0.2 + speed * 0.08).min(2.0), true));
+            } else if person.swimming && depth > SUNK {
+                // nothing shows on the surface of one well under it
+                wader.since = 0;
             } else if person.swimming {
                 // a wake from the shoulders, and rings round one who treads water
                 wader.since += 1;

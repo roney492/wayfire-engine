@@ -7,13 +7,13 @@ use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3};
 
 use crate::world::Picture;
-use crate::{Mesh, Vertex, World};
+use crate::{Mesh, Surface, Vertex, World};
 
 pub(crate) const TEXTURE_LIMIT: u32 = 1024;
 
 /// A .gltf or .glb file with the bytes of its buffers.
 pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Error>> {
-    let file = gltf::Gltf::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = document(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut buffers = Vec::new();
     for buffer in file.buffers() {
         buffers.push(match buffer.source() {
@@ -22,6 +22,23 @@ pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Er
         });
     }
     Ok((file, buffers))
+}
+
+/// The file's document. It may require KHR_mesh_quantization, which the glTF reader does not know
+/// and so turns away. The extension only lets an attribute be stored smaller, and many tools ask for
+/// it on tangents alone, which are not read here; positions and normals must still be floats.
+fn document(path: &Path) -> Result<gltf::Gltf, Box<dyn Error>> {
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice_without_validation(&std::fs::read(path)?)?;
+    let mut json = document.into_json();
+    json.extensions_required.retain(|name| name != "KHR_mesh_quantization");
+    let document = gltf::Document::from_json(json)?;
+    for (semantic, stored) in document.meshes().flat_map(|m| m.primitives()).flat_map(|p| p.attributes()) {
+        let read = matches!(semantic, gltf::Semantic::Positions | gltf::Semantic::Normals);
+        if read && stored.data_type() != gltf::accessor::DataType::F32 {
+            return Err("quantized positions and normals are not read".into());
+        }
+    }
+    Ok(gltf::Gltf { document, blob })
 }
 
 /// What a URI in the model at `path` names: a file beside it, or what a `data:` URI carries.
@@ -121,8 +138,18 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
     }
 }
 
-/// A model's material in the world, or none when it has no picture: then its colour is all in the
-/// vertices, as `tinted` gives it.
+/// How a model's material says it shines, if it says anything: a file that leaves both factors at
+/// glTF's 1 and has no picture of them is taken to be matte, not rough metal.
+fn surface_of(material: &gltf::Material) -> Option<Surface> {
+    let pbr = material.pbr_metallic_roughness();
+    let (rough, metal, glow) = (pbr.roughness_factor(), pbr.metallic_factor(), material.emissive_factor());
+    let shines = pbr.metallic_roughness_texture().is_some() || (rough, metal) != (1.0, 1.0);
+    let surface = if shines { Surface { rough, metal, glow } } else { Surface { glow, ..Surface::default() } };
+    (shines || glow != [0.0; 3]).then_some(surface)
+}
+
+/// A model's material in the world, or none when it has no picture and nothing to say of its
+/// surface: then its colour is all in the vertices, as `tinted` gives it.
 pub(crate) fn material_of(
     world: &mut World,
     path: &Path,
@@ -130,9 +157,19 @@ pub(crate) fn material_of(
     material: &gltf::Material,
 ) -> Option<usize> {
     let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
-    let color = material.pbr_metallic_roughness().base_color_texture()?.texture();
-    let id = world.add_material_later(later(path, buffers, color, cut_out)?);
-    world.materials[id].normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
+    let pbr = material.pbr_metallic_roughness();
+    let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out));
+    let surface = surface_of(material);
+    if color.is_none() && surface.is_none() {
+        return None;
+    }
+    // with no picture it is white, and the colour is all in the vertices
+    let id = world.add_material_later(color.unwrap_or_else(|| Box::new(|| None)));
+    let found = &mut world.materials[id];
+    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
+    found.surface = surface;
+    found.shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false));
+    found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false));
     Some(id)
 }
 
@@ -245,5 +282,47 @@ mod tests {
         let picture = world.mesh(meshes[1]).material.expect("a picture");
         let picture = (world.materials[picture].color)().expect("decoded");
         assert_eq!(picture.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_model_says_how_it_shines_and_glows_and_one_that_says_nothing_is_matte() {
+        let mut world = World::new();
+        let load = |world: &mut World, name: &str, text: &str| {
+            let file = std::env::temp_dir().join(format!("wayfire-shine-{}-{name}.gltf", std::process::id()));
+            std::fs::write(&file, text).expect("written");
+            let meshes = load_model(world, &file).expect("a model");
+            std::fs::remove_file(&file).expect("removed");
+            meshes.iter().map(|&m| world.mesh(m).material).collect::<Vec<_>>()
+        };
+        // as it was: a colour alone makes no material, and a picture alone a matte one
+        let plain = load(&mut world, "plain", MODEL);
+        assert!(plain[0].is_none() && plain[2].is_none());
+        assert_eq!(world.materials[plain[1].expect("a picture")].surface, None);
+
+        let said = MODEL
+            .replace("[0.5,0.25,1,1]}}", "[0.5,0.25,1,1],\"metallicFactor\":0,\"roughnessFactor\":0.3}}")
+            .replace(
+                "{\"baseColorTexture\":{\"index\":0}}}",
+                "{\"metallicRoughnessTexture\":{\"index\":0}},\"emissiveFactor\":[1,0,0]}",
+            );
+        let said = load(&mut world, "said", &said);
+        let painted = &world.materials[said[0].expect("no picture, but it shines")];
+        assert_eq!(painted.surface, Some(Surface { rough: 0.3, metal: 0.0, glow: [0.0; 3] }));
+        assert!((painted.color)().is_none() && painted.shine_map.is_none(), "white, its colour in the vertices");
+        let mapped = &world.materials[said[1].expect("a picture of its shine")];
+        assert_eq!(mapped.surface, Some(Surface { rough: 1.0, metal: 1.0, glow: [1.0, 0.0, 0.0] }));
+        assert!(mapped.shine_map.is_some() && said[2].is_none());
+    }
+
+    #[test]
+    fn a_model_may_require_quantization_but_not_of_its_positions() {
+        let file = std::env::temp_dir().join(format!("wayfire-quantized-{}.gltf", std::process::id()));
+        let required = MODEL.replacen('{', r#"{"extensionsRequired":["KHR_mesh_quantization"],"#, 1);
+        std::fs::write(&file, &required).expect("written");
+        load_model(&mut World::new(), &file).expect("its attributes are floats");
+        let packed = required.replacen(r#""componentType":5126"#, r#""componentType":5123"#, 1);
+        std::fs::write(&file, packed).expect("written");
+        assert!(load_model(&mut World::new(), &file).is_err());
+        std::fs::remove_file(&file).expect("removed");
     }
 }

@@ -25,7 +25,7 @@ pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use render::{Renderer, Stats};
 pub use script::run_script;
-pub use skin::{Bone, Skin};
+pub use skin::{Bone, Clip, Skin};
 pub use water::Splash;
 pub use ways::Ways;
 pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Swim, Terrain, Vertex, World};

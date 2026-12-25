@@ -339,3 +339,39 @@ fn put(name: &str, at: Vec3, toward: Vec3) -> String {
     let yaw = (toward.x - at.x).atan2(toward.z - at.z).to_degrees();
     format!("put \"{name}\" {} {} {} {yaw}\n", at.x, at.y, at.z)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::script::run_script;
+    use crate::{Mesh, Terrain};
+    use rapier3d::prelude::{Pose, SharedShape};
+
+    /// Flat, with one thing in it, solid or not.
+    fn scene(solid: bool) -> World {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(24, 2.0, |_, _| 0.0));
+        let mesh = world.add_mesh(Mesh::cuboid(Vec3::new(0.6, 1.0, 0.6), [1.0; 3]));
+        let at = Vec3::new(3.0, 1.0, 5.0);
+        let shape = solid.then(|| (SharedShape::cuboid(0.6, 1.0, 0.6), Pose::from_translation(at)));
+        world.add_static("post", mesh, rapier3d::glamx::Mat4::from_translation(at), shape);
+        world.add_box("crate", Vec3::new(3.0, 0.3, 1.0), Vec3::splat(0.3), [1.0; 3], true);
+        world.add_player(Vec3::ZERO, 0.0);
+        world
+    }
+
+    #[test]
+    fn a_soak_writes_a_script_that_does_it_again_and_is_quiet_when_all_is_well() {
+        // keys are pressed near things, and these walks go through one that is not solid
+        assert_eq!(run_script(scene(true), "wait 5\nsoak 60 770 KeyE\nexpect warnings 0"), 0);
+        assert!(!folder().join("running-770.txt").exists());
+        assert_eq!(run_script(scene(false), "wait 5\nsoak 60 771 KeyE\nexpect warnings.through 1"), 0);
+        let [short, long] = ["through-771-1.txt", "through-771-1.long.txt"].map(|name| folder().join(name));
+        let script = std::fs::read_to_string(&long).expect("written");
+        assert_eq!(run_script(scene(false), &script), 1, "it comes again");
+        assert_eq!(run_script(scene(true), &script), 0, "and not once it is mended");
+        assert!(std::fs::read_to_string(&short).expect("written").len() <= script.len());
+        let _ = (std::fs::remove_file(short), std::fs::remove_file(long));
+        let _ = std::fs::remove_dir(folder());
+    }
+}

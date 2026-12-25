@@ -22,7 +22,7 @@ const LIMBS: usize = 128;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 /// How open each pixel's corner is, before it is smoothed.
-const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const TEXTURE: u32 = 1024;
 const SHADOW_MAP: u32 = 2048;
 /// Half the width of the two squares round the player that shadows are drawn for, in metres:
@@ -153,6 +153,7 @@ struct Uploaded {
     /// Distance of the farthest vertex from the mesh's origin.
     radius: f32,
     revision: u32,
+    made: u32,
 }
 
 /// A run of instances of one mesh.
@@ -200,7 +201,49 @@ pub struct Frame {
     pub ids: Vec<u32>,
 }
 
+/// The passes of a frame: near shadows, far ones, the scene, and two that shade corners.
+const PASSES: usize = 5;
+
+/// When each pass began and ended, as the card tells it.
+struct Clock {
+    marks: wgpu::QuerySet,
+    told: wgpu::Buffer,
+}
+
+impl Clock {
+    fn new(device: &wgpu::Device) -> Clock {
+        let count = 2 * PASSES as u32;
+        let marks = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count });
+        let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
+        Clock { marks, told: buffer(device, count as u64 * 8, usage) }
+    }
+
+    fn times(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
+        let at = 2 * pass as u32;
+        wgpu::RenderPassTimestampWrites {
+            query_set: &self.marks,
+            beginning_of_pass_write_index: Some(at),
+            end_of_pass_write_index: Some(at + 1),
+        }
+    }
+
+    /// Milliseconds by pass, of the last frame.
+    fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> [f32; PASSES] {
+        let size = self.told.size();
+        let here = buffer(device, size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.told, 0, &here, 0, size);
+        queue.submit([encoder.finish()]);
+        here.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("the clock can be read"));
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        let marks: Vec<u64> = bytemuck::pod_collect_to_vec(&here.slice(..).get_mapped_range().expect("just mapped"));
+        std::array::from_fn(|i| marks[2 * i + 1].saturating_sub(marks[2 * i]) as f32 * queue.get_timestamp_period() / 1e6)
+    }
+}
+
 pub struct Renderer {
+    /// Only while `measure` looks.
+    clock: Option<Clock>,
     pub(crate) device: wgpu::Device,
     pub(crate) queue: wgpu::Queue,
     pub(crate) format: wgpu::TextureFormat,
@@ -496,7 +539,12 @@ impl Renderer {
         let software = (found.device_type == wgpu::DeviceType::Cpu).then(|| found.name.clone());
         // The default takes graphics memory in very large blocks, so one more small picture can
         // cost hundreds of megabytes.
-        let wanted = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
+        let wanted = wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            // so that `stats` can say what each pass took, on the cards that tell
+            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            ..Default::default()
+        };
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wanted)).map_err(|e| format!("no graphics device: {e}"))?;
         let format = match surface {
@@ -791,6 +839,7 @@ impl Renderer {
             shade: None,
             painter,
             far_drawn: None,
+            clock: None,
             sampler,
             shadow_binding,
             shadow_layers,
@@ -887,9 +936,14 @@ impl Renderer {
                     count: mesh.indices.len() as u32,
                     radius: radius(&mesh.vertices),
                     revision: mesh.revision,
+                    made: mesh.made,
                 });
             } else if self.meshes[i].revision != mesh.revision {
-                // ponytail: only the vertices may change, and not their number
+                // made anew, it goes to the card as if first seen; else only its vertices have changed
+                if self.meshes[i].made != mesh.made {
+                    let held = &mut self.meshes[i];
+                    (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
+                }
                 if let Some((on_card, ..)) = &self.meshes[i].buffers {
                     self.queue.write_buffer(on_card, 0, vertices);
                 }
@@ -988,7 +1042,8 @@ impl Renderer {
             let bends = world.gives_way(&batch.name, batch.look);
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new()];
-            for model in &batch.instances {
+            // one that has been taken out is all zeros
+            for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
@@ -1132,6 +1187,7 @@ impl Renderer {
             pass.draw_indexed(run.part.clone().unwrap_or(0..mesh.count), 0, run.from..run.to);
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        let clock = self.clock.as_ref();
         let clear_depth = |view| {
             Some(wgpu::RenderPassDepthStencilAttachment {
                 view,
@@ -1140,12 +1196,14 @@ impl Renderer {
             })
         };
         let passes = if kept.is_some() { 1 } else { 2 };
-        for ((layer, binding), casting) in self.shadow_layers.iter().zip(&self.shadow_binding).zip(&casters).take(passes) {
+        for (i, ((layer, binding), casting)) in
+            self.shadow_layers.iter().zip(&self.shadow_binding).zip(&casters).take(passes).enumerate()
+        {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[],
                 depth_stencil_attachment: clear_depth(layer),
-                timestamp_writes: None,
+                timestamp_writes: clock.map(|c| c.times(i)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1175,7 +1233,7 @@ impl Renderer {
                     None => vec![attach(color, resolve)],
                 },
                 depth_stencil_attachment: clear_depth(depth),
-                timestamp_writes: None,
+                timestamp_writes: clock.map(|c| c.times(2)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1184,7 +1242,9 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            for run in visible.iter().filter(|r| !r.glass && !r.water) {
+            // the ground last: it costs the most to colour, and most of it is behind something
+            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && r.ground == ground);
+            for run in solid(false).chain(solid(true)) {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
                     (false, true) => &self.skinned_pipelines[0],
@@ -1214,10 +1274,11 @@ impl Renderer {
         let Some((_, shade)) = &self.shade else { return };
         let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
         let inputs = [
-            [wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            [seen, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen],
+            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
         ];
-        for ((pipeline, entries), onto) in self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]) {
+        let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+        for (i, ((pipeline, entries), onto)) in shading.enumerate() {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),
@@ -1232,13 +1293,16 @@ impl Renderer {
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: clock.map(|c| c.times(3 + i)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
+        }
+        if let Some(clock) = clock {
+            encoder.resolve_query_set(&clock.marks, 0..2 * PASSES as u32, &clock.told, 0);
         }
         self.queue.submit([encoder.finish()]);
 
@@ -1306,6 +1370,14 @@ impl Renderer {
     /// Draw `frames` times with no window, the game's text and rectangles included. Returns the
     /// last frame's counts and the milliseconds a frame took, once the pictures are on the card.
     pub fn measure(&mut self, world: &World, width: u32, height: u32, frames: u32) -> (Stats, f32) {
+        let (counts, ms, _) = self.measure_passes(world, width, height, frames);
+        (counts, ms)
+    }
+
+    /// The same, with the milliseconds of the parts of a frame by name: `cpu`, to make the frame
+    /// ready, and on a card that tells, what each pass took there. Far shadows are drawn only when
+    /// the view has moved on, so theirs are those of the one time.
+    pub fn measure_passes(&mut self, world: &World, width: u32, height: u32, frames: u32) -> (Stats, f32, Vec<(&'static str, f32)>) {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let out = target(&self.device, (width, height), self.format, usage);
         let out_view = out.create_view(&Default::default());
@@ -1323,12 +1395,35 @@ impl Renderer {
             r.overlay(world, &out);
             r.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
         };
+        self.clock = self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Clock::new(&self.device));
         frame(self);
-        let started = std::time::Instant::now();
-        for _ in 0..frames {
+        self.far_drawn = None;
+        frame(self);
+        let far = self.clock.as_ref().map(|c| c.read(&self.device, &self.queue)[1]);
+        let mut passes = [0.0; PASSES];
+        // reading the clock takes time of its own, so those frames are apart
+        for _ in 0..10 {
             frame(self);
+            if let Some(clock) = &self.clock {
+                passes.iter_mut().zip(clock.read(&self.device, &self.queue)).for_each(|(sum, ms)| *sum += ms / 10.0);
+            }
         }
-        (self.stats, started.elapsed().as_secs_f32() * 1000.0 / frames as f32)
+        self.clock = None;
+        let started = std::time::Instant::now();
+        let mut cpu = 0.0;
+        for _ in 0..frames {
+            let began = std::time::Instant::now();
+            self.draw(world, (width, height), color, resolve, ids.as_ref(), &depth);
+            cpu += began.elapsed().as_secs_f32() * 1000.0 / frames as f32;
+            self.overlay(world, &out);
+            self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        }
+        let ms = started.elapsed().as_secs_f32() * 1000.0 / frames as f32;
+        let mut parts = vec![("cpu", cpu)];
+        if let Some(far) = far {
+            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4])]);
+        }
+        (self.stats, ms, parts)
     }
 
     /// A draw that is not seen, so that what the first picture needs is on the card before it is.

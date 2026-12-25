@@ -28,7 +28,7 @@
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
-| 📦 **Models** | glTF with their base and vertex colours and their colour and normal maps, in files of their own or inside the model; pictures are loaded only when first drawn |
+| 📦 **Models** | glTF with their base and vertex colours and their colour and normal maps, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
@@ -241,6 +241,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 3840 bones in all |
+| `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `room_at` | hold a loose thing, let things through one, move only what is drawn, ask if someone fits |
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
@@ -318,7 +319,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
-| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |
+| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |

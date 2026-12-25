@@ -206,17 +206,23 @@ fn fs_shadow(in: ShadowOut) {
     }
 }
 
-// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture.
+// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture. Each of the
+// nine is a blend of two by two texels, so they weigh four by four, by 1 - f, 1, 1 and f each way:
+// four samples set between those give the same.
 fn compared(clip: vec4f, layer: i32, bias: f32) -> f32 {
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
-    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let at = uv + vec2f(f32(x), f32(y)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, layer, clip.z - bias);
-        }
-    }
+    let size = f32(textureDimensions(shadow_map).x);
+    let place = uv * size - 0.5;
+    let f = fract(place);
+    let first = (floor(place) - 0.5 + 1.0 / (2.0 - f)) / size;
+    let last = (floor(place) + 1.5 + f / (1.0 + f)) / size;
+    let a = 2.0 - f;
+    let b = 1.0 + f;
+    let z = clip.z - bias;
+    let sum = textureSampleCompareLevel(shadow_map, shadow_smp, first, layer, z) * a.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(last.x, first.y), layer, z) * b.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(first.x, last.y), layer, z) * a.x * b.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, last, layer, z) * b.x * b.y;
     return sum / 9.0;
 }
 
@@ -351,22 +357,40 @@ fn noise(p: vec2f) -> f32 {
     return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), f.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0, 1.0)), f.x), f.y);
 }
 
-fn layer(uv: vec2f, n: i32) -> vec3f {
-    return textureSample(ground_color, smp, uv, n).rgb;
+// How a place in a picture changes across the screen, told so that it can be read inside an `if`.
+struct Spot {
+    at: vec2f,
+    dx: vec2f,
+    dy: vec2f,
 }
 
-fn bump(uv: vec2f, n: i32) -> vec3f {
-    return textureSample(ground_normal, smp, uv, n).rgb;
+// One picture's width to so many metres.
+fn layer(s: Spot, across: f32, n: i32) -> vec3f {
+    return textureSampleGrad(ground_color, smp, s.at / across, n, s.dx / across, s.dy / across).rgb;
+}
+
+fn bump(s: Spot, across: f32, n: i32) -> vec3f {
+    return textureSampleGrad(ground_normal, smp, s.at / across, n, s.dx / across, s.dy / across).rgb;
 }
 
 // The rock's relief from all three sides, as its colour is: what each side's normal map tilts, as
 // directions in the world. Projected from above only, it smears down a steep face.
 // `dx` and `dy` are how `pos` changes to the next pixel, so that it can be asked for on rock alone.
 fn crags(pos: vec3f, dx: vec3f, dy: vec3f, w: vec3f, across: f32) -> vec3f {
-    let x = textureSampleGrad(ground_normal, smp, pos.zy / across, 1, dx.zy / across, dy.zy / across).rgb * 2.0 - 1.0;
-    let y = textureSampleGrad(ground_normal, smp, pos.xz / across, 1, dx.xz / across, dy.xz / across).rgb * 2.0 - 1.0;
-    let z = textureSampleGrad(ground_normal, smp, pos.xy / across, 1, dx.xy / across, dy.xy / across).rgb * 2.0 - 1.0;
-    return vec3f(0.0, -x.y, x.x) * w.x + vec3f(y.x, 0.0, -y.y) * w.y + vec3f(z.x, -z.y, 0.0) * w.z;
+    var sum = vec3f(0.0);
+    if w.x > 0.004 {
+        let x = bump(Spot(pos.zy, dx.zy, dy.zy), across, 1) * 2.0 - 1.0;
+        sum += vec3f(0.0, -x.y, x.x) * w.x;
+    }
+    if w.y > 0.004 {
+        let y = bump(Spot(pos.xz, dx.xz, dy.xz), across, 1) * 2.0 - 1.0;
+        sum += vec3f(y.x, 0.0, -y.y) * w.y;
+    }
+    if w.z > 0.004 {
+        let z = bump(Spot(pos.xy, dx.xy, dy.xy), across, 1) * 2.0 - 1.0;
+        sum += vec3f(z.x, -z.y, 0.0) * w.z;
+    }
+    return sum;
 }
 
 struct Targets {
@@ -391,25 +415,47 @@ fn fs_ground(in: Out) -> Targets {
         ripples_of_light += (lines - 0.1) * exp(-under * 1.1) * smoothstep(0.0, 0.2, under);
         p += sway * 0.22 * min(under, 1.0);
     }
+    let dx = dpdx(pos);
+    let dy = dpdy(pos);
+    let top = Spot(p, dpdx(p), dpdy(p));
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
-    var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
+    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
+    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
+    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
+    // each picture is only read where some of it shows
+    let covered = sandy >= 1.0 || snowy >= 1.0;
+    var moss = vec3f(0.0);
+    if !covered {
+        moss = mix(layer(top, 6.0, 0), layer(top, 37.0, 0), 0.45);
+    }
     moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
     // the picture from above is the one most stretched on a face, so it gives way first
     var w = pow(max(abs(base) - vec3f(0.0, 0.25, 0.0), vec3f(0.0)), vec3f(8.0));
     w /= w.x + w.y + w.z;
-    let near_rock = layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z;
-    let far_rock = layer(pos.zy / 47.0, 1) * w.x + layer(p / 47.0, 1) * w.y + layer(pos.xy / 47.0, 1) * w.z;
-    let rock = mix(near_rock, far_rock, 0.45) * 0.72;
-    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
-    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
-    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
     // rock has ledges as broad as a house, grain a hand can feel, and the level beds it was laid
     // down in: the same picture drawn out sideways
     var broken = vec3f(0.0);
-    let dx = dpdx(pos);
-    let dy = dpdy(pos);
-    if rocky > 0.0 {
+    var rock = vec3f(0.0);
+    if rocky > 0.0 && !covered {
+        let east = Spot(pos.zy, dx.zy, dy.zy);
+        let south = Spot(pos.xy, dx.xy, dy.xy);
+        // a side that hardly counts is not read: on most faces that leaves one or two of three
+        var near_rock = vec3f(0.0);
+        var far_rock = vec3f(0.0);
+        if w.x > 0.004 {
+            near_rock += layer(east, 11.0, 1) * w.x;
+            far_rock += layer(east, 47.0, 1) * w.x;
+        }
+        if w.y > 0.004 {
+            near_rock += layer(top, 11.0, 1) * w.y;
+            far_rock += layer(top, 47.0, 1) * w.y;
+        }
+        if w.z > 0.004 {
+            near_rock += layer(south, 11.0, 1) * w.z;
+            far_rock += layer(south, 47.0, 1) * w.z;
+        }
+        rock = mix(near_rock, far_rock, 0.45) * 0.72;
         let bed = vec3f(0.3, 1.0, 0.3);
         broken = crags(pos, dx, dy, w, 11.0) + crags(pos, dx, dy, w, 2.3) * 0.6 + crags(pos, dx, dy, w, 37.0) * 1.3
             + crags(pos * bed, dx * bed, dy * bed, w, 4.5) * 1.2;
@@ -419,13 +465,28 @@ fn fs_ground(in: Out) -> Targets {
     var stone = mix(rock, moss * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
     var color = mix(moss, stone, rocky);
-    color = mix(color, layer(p / 4.0, 2) * 0.8, sandy);
-    color = mix(color, layer(p / 8.0, 3), snowy);
+    if sandy > 0.0 {
+        color = mix(color, layer(top, 4.0, 2) * 0.8, sandy);
+    }
+    if snowy > 0.0 {
+        color = mix(color, layer(top, 8.0, 3), snowy);
+    }
 
     // moss, sand and snow lie on what is level enough, and are tilted from above
-    var tilt = mix(bump(p / 6.0, 0), bump(p / 11.0, 1), rocky);
-    tilt = mix(tilt, bump(p / 4.0, 2), sandy);
-    tilt = mix(tilt, bump(p / 8.0, 3), snowy) * 2.0 - 1.0;
+    var tilt = vec3f(0.5, 0.5, 1.0);
+    if rocky < 1.0 && !covered {
+        tilt = bump(top, 6.0, 0);
+    }
+    if rocky > 0.0 && !covered {
+        tilt = mix(tilt, bump(top, 11.0, 1), rocky);
+    }
+    if sandy > 0.0 {
+        tilt = mix(tilt, bump(top, 4.0, 2), sandy);
+    }
+    if snowy > 0.0 {
+        tilt = mix(tilt, bump(top, 8.0, 3), snowy);
+    }
+    tilt = tilt * 2.0 - 1.0;
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;

@@ -320,6 +320,12 @@ mod tests {
         let mut renderer = None;
         let (counts, line) = super::stats(&mut renderer, &world, (64, 64)).expect("a renderer");
         assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=4"), "{line}");
+        // where a card can time its passes, they come to no more than the whole frame
+        let ms = |name: &str| line.split(' ').find_map(|w| w.strip_prefix(name)?.strip_prefix('=')?.parse::<f32>().ok());
+        if let Some(scene) = ms("scene_ms") {
+            let passes = scene + ["shadow_ms", "far_shadow_ms", "corners_ms", "smooth_ms"].map(|n| ms(n).expect(n)).iter().sum::<f32>();
+            assert!(passes <= ms("ms").unwrap() + 0.5, "{line}");
+        }
     }
 
     #[test]
@@ -671,10 +677,11 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
 /// pixel, one frame after another with no screen to wait for.
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
-    let (counts, ms) = r.measure(world, width, height, 30);
+    let (counts, ms, parts) = r.measure_passes(world, width, height, 30);
+    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
     let software = if r.software.is_some() { " software=true" } else { "" };
     let line = format!(
-        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{software}",
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{parts}{software}",
         world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
     );
     Some((counts, line))

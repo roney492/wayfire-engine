@@ -5,8 +5,10 @@ description: Make or change a game on Wayfire Engine with the World API (terrain
 
 # Build a game
 
-A game is an example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml` edit.
-Follow `examples/valley/main.rs`. Signatures are in `src/world.rs`, `src/assets.rs` and `src/lib.rs`.
+A new game of its own: `cargo run --release -p wayfire -- new ../<name>` writes one that runs, with its test.
+Inside the engine a game is an example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml`
+edit. Start from `examples/first/main.rs` (small) or `examples/valley/main.rs` (large). Signatures are in
+`src/world.rs`, `src/assets.rs` and `src/lib.rs`.
 
 ```rust
 use wayfire_engine::math::Vec3;

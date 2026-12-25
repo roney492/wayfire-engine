@@ -8,7 +8,7 @@ text script with no window and answers in text.
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/world/swim.rs` walkers out of their depth
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
-- `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
+- `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/report.rs` the F8 bug report: what a player did, written down as a script
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
@@ -17,6 +17,7 @@ text script with no window and answers in text.
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
+- `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with
 - `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
 
 ## Commands

@@ -75,16 +75,28 @@ folder, so it does not touch a player's saves (of a game that finds its folder w
 `wayfire_engine::data_dir`, `APPDATA` or `HOME`).
 
 This repo's `.mcp.json` starts it on the valley: run `cargo build --release -p wayfire` once, open the repo in
-Claude Code and approve the server. A game in its own folder next to the engine has this `.mcp.json`:
-
-```json
-{"mcpServers": {"wayfire": {"command": "cargo",
-  "args": ["run", "--release", "-q", "--manifest-path", "../wayfire-engine/cli/Cargo.toml", "--", "mcp"]}}}
-```
+Claude Code and approve the server. A game of your own gets its `.mcp.json` from `wayfire new` (below).
 
 Measured on the valley on one Windows PC: `walk.txt` (490 frames) as a fresh `--run` takes 3.6 s; in a live
 world one more line takes 0.03 s, and `build` after touching the game, playing all 491 frames again, 11.5 to
 11.9 s.
+
+## Your first game
+
+```sh
+git clone https://github.com/roney492/wayfire-engine
+cd wayfire-engine
+cargo run --release -p wayfire -- new ../my-game
+cd ../my-game
+cargo run --release -- --run test.txt   # its test, with no window
+cargo run --release                     # play it
+claude                                  # or ask a coding agent for your game
+```
+
+`wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
+test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. The game builds into the engine's
+`target` folder with the engine's lock file, so what is built already is not built again, and it builds with no
+network once the engine has.
 
 ## Tests that answer in text
 
@@ -144,6 +156,7 @@ has been tested. Scripts also run with no card: pictures are then drawn in softw
 git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
+cargo run --release --example first                                     # the small game `wayfire new` starts with
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
 cargo run --release --example valley -- --smoke 600                      # the window's loop, no window
 cargo test --release --workspace --all-targets -- --include-ignored  # needs a graphics card and a sound device

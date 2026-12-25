@@ -5,7 +5,7 @@ use std::path::Path;
 
 use rapier3d::glamx::{Mat4, Vec3};
 
-use crate::assets::{material_of, open};
+use crate::assets::{material_of, open, tinted};
 use crate::world::Pulled;
 use crate::{Mesh, Vertex, World};
 
@@ -70,13 +70,15 @@ impl Skin {
         let mut uvs = reader.read_tex_coords(0).map(|t| t.into_f32()).into_iter().flatten();
         let held = reader.read_joints(0).ok_or("no joints")?.into_u16();
         let weights = reader.read_weights(0).ok_or("no weights")?.into_f32();
+        let mut colors = tinted(&part.material(), reader.read_colors(0));
         let (mut rest, mut pulls, mut as_bound) = (Vec::new(), Vec::new(), Vec::new());
         for (((p, n), j), w) in positions.zip(normals).zip(held).zip(weights) {
             let total: f32 = w.iter().sum();
             let j = j.map(|j| (j as usize).min(joints.len() - 1));
             as_bound.push((j, w.map(|w| w / total)));
             pulls.push((j.map(|j| order[j]), w.map(|w| w / total)));
-            rest.push(Vertex { pos: p, normal: n, color: [1.0; 3], uv: uvs.next().unwrap_or([0.0; 2]) });
+            let color = colors.next().unwrap_or([1.0; 3]);
+            rest.push(Vertex { pos: p, normal: n, color, uv: uvs.next().unwrap_or([0.0; 2]) });
         }
         let rest = skinned(&rest, &as_bound, &carry);
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();

@@ -13,16 +13,68 @@ pub(crate) const TEXTURE_LIMIT: u32 = 1024;
 
 /// A .gltf or .glb file with the bytes of its buffers.
 pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Error>> {
-    let folder = path.parent().unwrap_or(Path::new("."));
     let file = gltf::Gltf::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut buffers = Vec::new();
     for buffer in file.buffers() {
         buffers.push(match buffer.source() {
             gltf::buffer::Source::Bin => file.blob.clone().ok_or("the file has no binary part")?,
-            gltf::buffer::Source::Uri(uri) => std::fs::read(folder.join(uri))?,
+            gltf::buffer::Source::Uri(uri) => bytes(path, uri)?,
         });
     }
     Ok((file, buffers))
+}
+
+/// What a URI in the model at `path` names: a file beside it, or what a `data:` URI carries.
+fn bytes(path: &Path, uri: &str) -> Result<Vec<u8>, String> {
+    if let Some(data) = uri.strip_prefix("data:") {
+        let data = data.split_once(";base64,").and_then(|(_, text)| unbase64(text));
+        return data.ok_or_else(|| format!("{}: a data: URI that is not base64", path.display()));
+    }
+    let file = path.parent().unwrap_or(Path::new(".")).join(uri);
+    std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let (mut bits, mut held, mut out) = (0u32, 0, Vec::with_capacity(text.len() / 4 * 3));
+    for c in text.bytes().take_while(|&c| c != b'=') {
+        let six = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        (bits, held) = (bits << 6 | u32::from(six), held + 6);
+        if held >= 8 {
+            held -= 8;
+            out.push((bits >> held) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// The colour a model gives each of its vertices, as the light they give back: its material's base
+/// colour, times the vertex's own where the file has them.
+pub(crate) fn tinted<'a>(
+    material: &gltf::Material,
+    own: Option<gltf::mesh::util::ReadColors<'a>>,
+) -> impl Iterator<Item = [f32; 3]> + use<'a> {
+    let [r, g, b, _] = material.pbr_metallic_roughness().base_color_factor();
+    let own = own.map(|c| c.into_rgb_f32()).into_iter().flatten().chain(std::iter::repeat([1.0; 3]));
+    own.map(move |[x, y, z]| [r * x, g * y, b * z])
+}
+
+/// A picture the model carries itself, read later.
+fn carried(path: &Path, bytes: Vec<u8>) -> Picture {
+    let model = path.display().to_string();
+    Box::new(move || match image::load_from_memory(&bytes) {
+        Ok(picture) => Some(shrunk(picture)),
+        Err(e) => {
+            eprintln!("using a plain colour: a picture in {model}: {e}");
+            None
+        }
+    })
 }
 
 fn shrunk(picture: image::DynamicImage) -> RgbaImage {
@@ -40,8 +92,12 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
     let folder = path.parent().unwrap_or(Path::new("."));
     match texture.source().source() {
         gltf::image::Source::View { view, .. } => {
-            let bytes = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec();
-            Some(Box::new(move || image::load_from_memory(&bytes).ok().map(shrunk)))
+            let held = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec();
+            Some(carried(path, held))
+        }
+        gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
+            let held = bytes(path, uri).map_err(|e| eprintln!("using a plain colour: {e}")).ok()?;
+            Some(carried(path, held))
         }
         gltf::image::Source::Uri { uri, .. } => {
             let file = folder.join(uri);
@@ -64,7 +120,8 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
     }
 }
 
-/// A model's material in the world, or none when it has no picture.
+/// A model's material in the world, or none when it has no picture: then its colour is all in the
+/// vertices, as `tinted` gives it.
 pub(crate) fn material_of(
     world: &mut World,
     path: &Path,
@@ -94,18 +151,19 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
             let (Some(positions), Some(indices)) = (reader.read_positions(), reader.read_indices()) else { continue };
             let mut normals = reader.read_normals().into_iter().flatten();
             let mut uvs = reader.read_tex_coords(0).map(|t| t.into_f32()).into_iter().flatten();
+            let material = primitive.material();
             let vertices = positions
-                .map(|p| Vertex {
+                .zip(tinted(&material, reader.read_colors(0)))
+                .map(|(p, color)| Vertex {
                     pos: place.transform_point3(Vec3::from_array(p)).to_array(),
                     normal: place
                         .transform_vector3(Vec3::from_array(normals.next().unwrap_or([0.0, 1.0, 0.0])))
                         .normalize_or_zero()
                         .to_array(),
-                    color: [1.0; 3],
+                    color,
                     uv: uvs.next().unwrap_or([0.0; 2]),
                 })
                 .collect();
-            let material = primitive.material();
             let picture = *materials
                 .entry(material.index())
                 .or_insert_with(|| material_of(world, path, &buffers, &material));
@@ -135,4 +193,56 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
         });
     }
     Mesh::new(vertices, indices, mesh.material)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Skin;
+
+    /// A triangle three times over, coloured by its material and vertex colours, by a picture, and
+    /// by nothing, hung on one bone; all it needs is inside the file.
+    const MODEL: &str = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0,1]}],
+"nodes":[{"mesh":0,"skin":0},{"name":"root"}],"skins":[{"joints":[1],"inverseBindMatrices":5}],
+"meshes":[{"primitives":[
+{"attributes":{"POSITION":0,"COLOR_0":1,"NORMAL":2,"JOINTS_0":3,"WEIGHTS_0":4},"indices":6,"material":0},
+{"attributes":{"POSITION":0},"indices":6,"material":1},
+{"attributes":{"POSITION":0},"indices":6}]}],
+"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.25,1,1]}},
+{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+"textures":[{"source":0}],
+"images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="}],
+"accessors":[
+{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+{"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+{"bufferView":2,"componentType":5126,"count":3,"type":"VEC3"},
+{"bufferView":3,"componentType":5121,"count":3,"type":"VEC4"},
+{"bufferView":4,"componentType":5126,"count":3,"type":"VEC4"},
+{"bufferView":5,"componentType":5126,"count":1,"type":"MAT4"},
+{"bufferView":6,"componentType":5123,"count":3,"type":"SCALAR"}],
+"bufferViews":[
+{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},
+{"buffer":0,"byteOffset":72,"byteLength":36},{"buffer":0,"byteOffset":108,"byteLength":12},
+{"buffer":0,"byteOffset":120,"byteLength":48},{"buffer":0,"byteOffset":168,"byteLength":64},
+{"buffer":0,"byteOffset":232,"byteLength":6}],
+"buffers":[{"byteLength":238,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAACAPwAAgD8AAIA/AAAAPwAAAD8AAAA/AAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAACAPwAAAQACAA=="}]}"#;
+
+    #[test]
+    fn a_model_keeps_its_colours_and_reads_what_it_carries_inside() {
+        let file = std::env::temp_dir().join(format!("wayfire-model-{}.gltf", std::process::id()));
+        std::fs::write(&file, MODEL).expect("written");
+        let mut world = World::new();
+        let meshes = load_model(&mut world, &file).expect("a model");
+        let skin = Skin::load(&mut world, &file).expect("a skin");
+        std::fs::remove_file(&file).expect("removed");
+        let colours = |mesh: usize| world.mesh(mesh).vertices.iter().map(|v| v.color).collect::<Vec<_>>();
+        let tinted = [[0.5, 0.25, 1.0], [0.25, 0.125, 0.5], [0.0, 0.25, 0.0]];
+        assert_eq!(colours(meshes[0]), tinted);
+        assert_eq!(colours(skin.mesh), tinted, "and a character's");
+        assert_eq!(colours(meshes[1]), [[1.0; 3]; 3]);
+        assert_eq!(colours(meshes[2]), [[1.0; 3]; 3], "no material is white");
+        let picture = world.mesh(meshes[1]).material.expect("a picture");
+        let picture = (world.materials[picture].color)().expect("decoded");
+        assert_eq!(picture.get_pixel(0, 0).0, [255, 0, 0, 255]);
+    }
 }

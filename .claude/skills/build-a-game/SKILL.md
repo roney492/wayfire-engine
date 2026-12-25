@@ -125,7 +125,9 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   then `world.add_mesh(mesh)`.
 - Pictures: `mesh.material = Some(world.add_material_file(path))`; `set_normal_map(material, path)` adds relief.
 - `load_model(&mut world, path)` reads glTF and returns one mesh id for each part. It puts nothing in the
-  scene: add each with `add_static`, `add_prop` or `add_batch`.
+  scene: add each with `add_static`, `add_prop` or `add_batch`. A part's base colour and vertex colours are
+  in its vertices' `color` (overwrite that to tint it); buffers and pictures may be files or `data:` URIs.
+  A part with no index list is left out.
 - A prop's mesh must be centred on its origin: see `prop_model` in the valley.
 - `simplified(mesh, ratio)` gives a lighter mesh for far away.
 

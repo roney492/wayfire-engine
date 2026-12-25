@@ -1,5 +1,12 @@
 //! Sounds by name. What a world plays is written down, so a script can read it without ears; the
-//! window plays it. No file is opened until a window plays it, and no script opens an audio device.
+//! window plays it. No script opens an audio device, and no file is opened until a window plays it, but
+//! for a look at how long a piece of music or a bird's call is.
+//! What plays by itself is in `sound/`: steps, moments of an animation, beds, voices and music.
+
+mod around;
+mod cues;
+mod mix;
+mod steps;
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -13,8 +20,16 @@ use rapier3d::glamx::Vec3;
 use rodio::source::{ChannelVolume, from_iter};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 
-use crate::World;
+use crate::{DT, World};
+use crate::under::Dull;
 use crate::world::Print;
+
+use around::Around;
+pub use around::{Bed, Music, Voices, When};
+pub use cues::Cues;
+pub use mix::{Audio, Group, Outside, Volumes};
+pub use steps::{Footsteps, Surface};
+use steps::Tread;
 
 /// Nearer the camera than this a sound is at its full volume; farther, it falls as one over distance.
 const NEAR: f32 = 5.0;
@@ -28,6 +43,11 @@ pub(crate) struct Sounds {
     pub(crate) loops: BTreeMap<String, (Option<Vec3>, f32)>,
     /// All that has been played, in order, for the fingerprint.
     all: Print,
+    /// Everybody's feet, by name.
+    treads: BTreeMap<String, Tread>,
+    pub(crate) around: Around,
+    /// How far indoors the listener is, eased.
+    indoors: f32,
 }
 
 impl Sounds {
@@ -45,6 +65,38 @@ impl Sounds {
 pub(crate) struct Sound {
     files: Vec<PathBuf>,
     pub(crate) played: usize,
+    /// The file played last.
+    last: Option<usize>,
+    group: Group,
+}
+
+impl Sound {
+    /// Take one of the files as chance has it, but not the one before; none if there are no files.
+    fn another(&mut self) -> Option<usize> {
+        let count = self.files.len();
+        let any = |of: usize| (chance(self.played as u64, count as u64) * of as f32) as usize % of.max(1);
+        let file = match self.last {
+            Some(last) if count > 1 => (last + 1 + any(count - 1)) % count,
+            _ => any(count),
+        };
+        self.played += 1;
+        self.last = Some(file).filter(|_| count > 0);
+        self.last
+    }
+}
+
+/// 0 to 1, by chance but always the same for the same two numbers.
+fn chance(a: u64, b: u64) -> f32 {
+    let mut v = a.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_add(1).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    v = (v ^ (v >> 30)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    v = (v ^ (v >> 27)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    ((v ^ (v >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+}
+
+/// How many seconds a file plays, if it can be read.
+fn length(file: &Path) -> Option<f32> {
+    let clip = Decoder::try_from(File::open(file).ok()?).ok()?;
+    clip.total_duration().map(|d| d.as_secs_f32())
 }
 
 /// One sound as it reached the camera.
@@ -56,33 +108,78 @@ pub(crate) struct Heard {
     pub(crate) volume: f32,
     /// -1 is hard left, 1 hard right.
     pub(crate) pan: f32,
+    /// How much faster than recorded, and so higher.
+    pitch: f32,
+    /// Not anywhere, as a menu's click, and so the same under water.
+    nowhere: bool,
 }
 
 impl World {
     /// Name a sound. Several files give variety: each play takes the next one.
     pub fn add_sound(&mut self, name: &str, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
         let files = files.into_iter().map(Into::into).collect();
-        self.sounds.known.insert(name.into(), Sound { files, played: 0 });
+        self.sounds.known.insert(name.into(), Sound { files, played: 0, last: None, group: Group::Effects });
     }
 
     /// Play a sound once at a place, or `None` for one that is not anywhere, as a menu's click;
     /// `volume` is 0 to 1.
     pub fn play(&mut self, name: &str, at: impl Into<Option<Vec3>>, volume: f32) {
-        let (at, asked) = (at.into(), volume);
-        let (distance, volume, pan) = self.hearing(at, volume);
+        let at = at.into();
         let frame = self.frame;
         let Some(sound) = self.sounds.known.get_mut(name) else {
             return eprintln!("no sound named {name}");
         };
         let file = sound.played % sound.files.len().max(1);
         sound.played += 1;
+        sound.last = Some(file);
         // as asked for, not as heard: a script's camera changes what is heard
         let all = &mut self.sounds.all;
         all.text(name);
         all.add(frame);
         all.floats(&at.map_or([0.0; 3], |a| a.to_array()));
-        all.floats(&[at.is_some() as u8 as f32, asked]);
-        self.sounds.new.push(Heard { frame, name: name.into(), file, distance, volume, pan });
+        all.floats(&[at.is_some() as u8 as f32, volume]);
+        self.sound_out(name, file, at, volume, 1.0);
+    }
+
+    /// Play a sound that is heard over and over, as a step or an axe: one of its files as chance has
+    /// it but never the same twice running, a little higher or lower and louder or softer each time.
+    /// It is not in a script's `state=`, as `play` is.
+    pub fn play_varied(&mut self, name: &str, at: impl Into<Option<Vec3>>, volume: f32) {
+        let Some(sound) = self.sounds.known.get_mut(name) else {
+            return eprintln!("no sound named {name}");
+        };
+        let Some(file) = sound.another() else { return };
+        let either = |what| chance(sound.played as u64, what) * 2.0 - 1.0;
+        let (pitch, louder) = (1.0 + 0.07 * either(100), 1.0 + 0.15 * either(101));
+        self.sound_out(name, file, at.into(), volume * louder, pitch);
+    }
+
+    /// Put a sound among those to be heard, as it reaches the camera.
+    fn sound_out(&mut self, name: &str, file: usize, at: Option<Vec3>, volume: f32, pitch: f32) {
+        let volume = volume * self.share(self.sounds.known[name].group);
+        let (distance, volume, pan) = if at.is_some() { self.hearing(at, volume) } else { (0.0, volume, 0.0) };
+        let (frame, name, nowhere) = (self.frame, name.into(), at.is_none());
+        self.sounds.new.push(Heard { frame, name, file, distance, volume, pan, pitch, nowhere });
+    }
+
+    /// Every loop there is, the game's and the beds: its name, and the distance, volume and pan at which it is
+    /// heard now.
+    pub(crate) fn loops_heard(&self) -> impl Iterator<Item = (&str, f32, f32, f32)> {
+        let own = &self.sounds.loops;
+        let beds = self.sounds.around.beds.iter().filter(|(name, _)| !own.contains_key(name));
+        let all = own.iter().map(|(name, &(at, volume))| (name, at, volume)).chain(beds.map(|(n, v)| (n, None, *v)));
+        all.map(|(name, at, volume)| {
+            let (distance, volume, pan) = self.hearing(at, volume * self.share(self.sounds.known[name].group));
+            (name.as_str(), distance, volume, pan)
+        })
+    }
+
+    /// The volume at which a loop, a bed or the music of this name is heard now; none for no such sound.
+    pub(crate) fn loop_volume(&self, name: &str) -> Option<f32> {
+        self.sounds.known.get(name)?;
+        let music = self.sounds.around.piece.as_ref().filter(|p| p.sound == name).map(|_| self.music_volume());
+        let going = || self.loops_heard().find(|l| l.0 == name).map(|l| l.2);
+        Some(music.or_else(going).unwrap_or(0.0))
     }
 
     /// Keep a sound going round at this loudness, its files one after another. Call it again to
@@ -94,8 +191,10 @@ impl World {
         self.sounds.loops.insert(name.into(), (at, volume));
     }
 
-    /// Distance from the camera, the volume that reaches it, and how far to the right it comes from.
+    /// Distance from the camera, the volume that reaches it, less through water, and how far to the
+    /// right it comes from.
     pub(crate) fn hearing(&self, at: Option<Vec3>, volume: f32) -> (f32, f32, f32) {
+        let volume = volume * self.dulled(at);
         let Some(at) = at else { return (0.0, volume, 0.0) };
         let (eye, target) = self.camera();
         let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
@@ -130,6 +229,11 @@ pub(crate) struct Output {
     volume: f32,
     /// The loops that have been started, and the volume of each of their ears.
     loops: BTreeMap<String, Arc<[AtomicU32; 2]>>,
+    /// How much of each new sample gets through to an ear that may be under water, and of the ambience
+    /// to one that may be indoors as well.
+    clear: [Arc<AtomicU32>; 2],
+    /// The music that is on: which piece, and its volume, below zero to stop it.
+    music: Option<(u32, Arc<AtomicU32>)>,
 }
 
 impl Output {
@@ -137,35 +241,88 @@ impl Output {
     pub(crate) fn open(volume: f32) -> Option<Output> {
         let mut device = DeviceSinkBuilder::open_default_sink().ok()?;
         device.log_on_drop(false);
-        Some(Output { device, volume, loops: BTreeMap::new() })
+        Some(Output { device, volume, loops: BTreeMap::new(), clear: [shared(1.0), shared(1.0)], music: None })
     }
 
     /// Start what has been played since the last call, and keep the loops as the world has them.
     pub(crate) fn update(&mut self, world: &World, heard: &[Heard]) {
+        for (shared, group) in self.clear.iter().zip([Group::Effects, Group::Ambience]) {
+            shared.store(world.through(group).to_bits(), Relaxed);
+        }
+        let clear = &self.clear;
+        let through = |name: &str| {
+            let shared = clear[(world.sounds.known[name].group == Group::Ambience) as usize].clone();
+            move || f32::from_bits(shared.load(Relaxed))
+        };
         for h in heard {
             if let Some(clip) = world.sounds.known[&h.name].files.get(h.file).and_then(|f| open(f)) {
                 let ears = ears(h.volume * self.volume, h.pan);
-                self.device.mixer().add(ChannelVolume::new(clip, ears.to_vec()));
+                let sound = ChannelVolume::new(clip.speed(h.pitch), ears.to_vec());
+                if h.nowhere {
+                    self.device.mixer().add(sound);
+                } else {
+                    self.device.mixer().add(Dull::new(sound, through(&h.name)));
+                }
             }
         }
-        for (name, &(at, volume)) in &world.sounds.loops {
-            let (_, volume, pan) = world.hearing(at, volume);
-            let gains = self.loops.entry(name.clone()).or_insert_with(|| {
+        // a bed that has been taken away is not among those heard
+        self.loops.values().flat_map(|gains| gains.iter()).for_each(|gain| gain.store(0, Relaxed));
+        for (name, _, volume, pan) in world.loops_heard() {
+            // no file is opened before it is heard
+            if volume <= 0.0 && !self.loops.contains_key(name) {
+                continue;
+            }
+            let gains = self.loops.entry(name.into()).or_insert_with(|| {
                 let gains: Arc<[AtomicU32; 2]> = Arc::default();
                 let shared = gains.clone();
                 let going = ChannelVolume::new(round_and_round(&world.sounds.known[name].files), vec![0.0; 2]);
-                self.device.mixer().add(going.periodic_access(Duration::from_millis(20), move |going| {
+                let going = going.periodic_access(Duration::from_millis(20), move |going| {
                     for (ear, gain) in shared.iter().enumerate() {
                         going.set_volume(ear, f32::from_bits(gain.load(Relaxed)));
                     }
-                }));
+                });
+                self.device.mixer().add(Dull::new(going, through(name)));
                 gains
             });
             for (gain, ear) in gains.iter().zip(ears(volume * self.volume, pan)) {
                 gain.store(ear.to_bits(), Relaxed);
             }
         }
+        self.play_music(world);
     }
+
+    fn play_music(&mut self, world: &World) {
+        let piece = world.sounds.around.piece.as_ref();
+        if self.music.as_ref().map(|m| m.0) != piece.map(|p| p.number) {
+            if let Some((_, gain)) = self.music.take() {
+                gain.store((-1f32).to_bits(), Relaxed);
+            }
+            if let Some(piece) = piece {
+                let gain = shared(0.0);
+                if let Some(clip) = world.sounds.known[&piece.sound].files.get(piece.file).and_then(|f| open(f)) {
+                    // a window that was minimised takes it up where it is
+                    let gone = Duration::from_secs_f32((world.frame - piece.began) as f32 * DT);
+                    let told = gain.clone();
+                    // both ears as they were recorded
+                    let clip = clip.skip_duration(gone).amplify(0.0).stoppable();
+                    self.device.mixer().add(clip.periodic_access(Duration::from_millis(5), move |clip| {
+                        match f32::from_bits(told.load(Relaxed)) {
+                            stop if stop < 0.0 => clip.stop(),
+                            volume => clip.inner_mut().set_factor(volume),
+                        }
+                    }));
+                }
+                self.music = Some((piece.number, gain));
+            }
+        }
+        if let Some((_, gain)) = &self.music {
+            gain.store((world.music_volume() * self.volume).to_bits(), Relaxed);
+        }
+    }
+}
+
+fn shared(value: f32) -> Arc<AtomicU32> {
+    Arc::new(AtomicU32::new(value.to_bits()))
 }
 
 #[cfg(test)]
@@ -200,6 +357,49 @@ mod tests {
     }
 
     #[test]
+    fn a_varied_sound_is_never_the_same_twice_running() {
+        let mut world = World::new();
+        world.add_sound("step", ["a.wav", "b.wav", "c.wav", "d.wav"]);
+        world.add_sound("one", ["a.wav"]);
+        for _ in 0..200 {
+            world.play_varied("step", None, 0.5);
+            world.play_varied("one", None, 0.5);
+        }
+        let of = |name: &str| world.sounds.new.iter().filter(|h| h.name == name).collect::<Vec<_>>();
+        let steps = of("step");
+        assert!(steps.windows(2).all(|p| p[0].file != p[1].file && p[0].pitch != p[1].pitch));
+        for file in 0..4 {
+            let share = steps.iter().filter(|h| h.file == file).count();
+            assert!((30..=70).contains(&share), "file {file} {share} times in 200");
+        }
+        for h in steps.iter().chain(&of("one")) {
+            assert!((0.93..=1.07).contains(&h.pitch) && (0.42..=0.58).contains(&h.volume), "{} {}", h.pitch, h.volume);
+        }
+    }
+
+    #[test]
+    fn each_group_has_its_volume() {
+        let mut world = World::new();
+        for (name, group) in [("knock", Group::Effects), ("river", Group::Ambience)] {
+            world.add_sound(name, ["a.wav"]);
+            world.set_group(name, group);
+        }
+        world.set_loop("river", None, 0.8);
+        world.audio.volumes = Volumes { all: 0.5, effects: 0.5, ambience: 0.25, music: 1.0 };
+        world.play("knock", None, 1.0);
+        assert_eq!(world.sounds.new[0].volume, 0.25);
+        assert_eq!(world.value("loop.river"), Some(0.1));
+        assert_eq!(world.audio.volumes.of(Group::Music), 0.5);
+        // under water the ambience is dulled as all else is, and music only softer
+        world.set_terrain(crate::Terrain::from_fn(16, 2.0, |_, _| -8.0));
+        world.add_water(0.0, 16.0);
+        world.camera.fixed = Some((Vec3::NEG_Y * 2.0, Vec3::new(0.0, -2.0, 1.0)));
+        let groups = [Group::Effects, Group::Ambience, Group::Music];
+        assert_eq!(groups.map(|g| world.through(g) < 0.1), [true, true, false]);
+        assert_eq!(world.share(Group::Music), 0.25);
+    }
+
+    #[test]
     fn a_loop_goes_round_all_its_files() {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/valley/assets/sounds");
         let files = [folder.join("step_grass.wav"), folder.join("step_wood.wav")];
@@ -217,8 +417,16 @@ mod tests {
         world.add_sound("step", [clip.clone()]);
         world.play("step", Vec3::ZERO, 1.0);
         world.set_loop("step", Some(Vec3::ZERO), 1.0);
+        world.play_varied("step", Vec3::ZERO, 1.0);
+        world.add_sound("tune", [clip.clone()]);
+        world.audio.music = Some(Music { first: 0.0, ..Music::new("tune", 1.0) });
+        world.step(&crate::Input::default());
         let heard = std::mem::take(&mut world.sounds.new);
         output.update(&world, &heard);
+        assert!(output.music.is_some() && output.loops.contains_key("step"));
+        world.sounds.around.piece = None;
+        output.update(&world, &[]);
+        assert!(output.music.is_none());
 
         // the device takes samples: a clip of a quarter of a second is used up within two
         let player = rodio::Player::connect_new(output.device.mixer());

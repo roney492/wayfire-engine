@@ -58,9 +58,16 @@ stir it. It does not float things.
 
 Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 m under, go at 1.15 m/s and 2.2 with
 `run`, and stand again in 1.15 m. At a steep bank, a rock or a jetty up to 1.2 m over the water they climb out if there
-is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
+is room. `swimming("anna")` is `Some(Swim { going, fast, out, under, low, rise })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
+They dive with `controls.dive` (`Steer::dive`) held, rise with jump and drift up at 0.15 m/s left alone; the camera goes
+under with the player. `under` says the mouth is under water: there is no limit to how long, so air is the game's to
+count. A diver lies up to 0.6 m (`low`) lower over `feet` than on the surface, and `rise` is metres a second upwards.
+Under water the picture is blue-green and closes in at about 12 m, light plays on the bed, motes drift, and sounds are
+quiet and dull; all of that is by itself. `bubbles(at, count, spread)` is not: call it for breath and plunges.
+`Look::Weed` sways slowly by `uv.y` (0 root, 1 tip); `Look::Fish` wags by `uv.y` (0 nose, 1 tail) and swims along +Z.
+`move_batch(name, transforms)` moves a school every step.
 ## Picking up and throwing
 
 The game says what may be picked up and what people make of being hit; the engine finds what is within
@@ -96,7 +103,7 @@ world.on_step(|w| {
 `world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again
 whenever it changes: the engine draws it and decides nothing, so what follows what, how fast, and the sounds are the game's.
 Rain and snow fall round the camera on whatever is topmost and fixed there: not under a roof, nor on the ground below one.
-Leaves let them through. It costs nothing while it is all 0. `wet` darkens ground and what faces up, with puddles
+Leaves let them through, and none is seen under water. It costs nothing while it is all 0. `wet` darkens ground and what faces up, with puddles
 where it is level; `snowed` is how much snow lies; let both change slowly. `flash` is lightning, from
 `flash_from`. `set_worn(name, Worn { line, soak, top, legs })` shows a `Skin` character wet up to a height or all
 over, and snowy on top and on the legs. Whether somebody is under a roof is the game's to say.
@@ -127,7 +134,7 @@ world.on_step(|world| {
 - `held(key)`, `pressed(key)`: names in the `playtest` skill. The engine's controls (WASD, Shift, Space, `PadSouth`,
   `PadRightTrigger2`, `PadLeftThumb`) act too, until remapped or turned off (below). `keeps_escape = true` gives
   the game `Escape`.
-- `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
+- `steer(name, Steer { go, run, face, jump, dive })` holds until the next call. A `go` of length 1 or more is full
   pace; `steer` alone does no path finding: walkers go straight and slide round what they meet (`world.ways` finds routes). `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
@@ -168,7 +175,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
   `expect image "coin"`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
-  `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
+  `controls.forward`, `back`, `left`, `right`, `run`, `jump`, `dive` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.
 - `left_stick()`, `right_stick()` (right and up positive), `mouse()` (screen units, `None` until over the
   window), `wheel()` (notches this step, away positive), clicks as `pressed("MouseLeft")`.
@@ -182,6 +189,22 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   Let the world run a second before pausing it, so that what was put just above the ground has landed.
 - Saving is the game's: write a file. `thing_pose(name)` says where a thing or walker is, `move_thing` puts it
   back, and a thing that is gone has no pose. Under `--run`, use a folder of the run's own, not the player's.
+
+## Sound
+
+- `add_sound(name, files)` (WAV only), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
+  and over `play_varied`, which never takes the same file twice running and varies pitch and loudness.
+- `world.audio` holds what the engine plays by itself; the README's part on sound has the lines to start from, and
+  `examples/valley/sounds.rs` a whole game's. `footsteps`: a closure from a point to `Surface::outdoors(sound)` or
+  `indoors(sound)`, and the sounds for snow, wet, wading, strokes and landings. `beds` (`When::Wind` gusts, `Day`, `Night`, `Rain`,
+  `Always`), `voices` (birds: `When::Day` has a dawn chorus; owls: `Night`) from `places`, and `music`.
+- Say the weather in `audio.outside` whenever it changes, and `indoors` as 1 when the player is in a house.
+- A walker you pose needs `place_feet(name, [left, right])` in every step, or `stride(name, phase)`; otherwise its
+  steps go by distance and will not fit the feet.
+- An animation with a sound in it: keep a `Cues` beside it and call `reach` with its time in every step.
+- `audio.volumes` is for a menu's sliders. Save it with the settings.
+- `play` and `set_loop` are in `state=`, the rest is not. Check with `listen`, `expect heard.NAME`, `expect loop.NAME`. Nobody
+  hears a script: say so when a sound has only been checked by its numbers.
 
 ## Meshes and models
 

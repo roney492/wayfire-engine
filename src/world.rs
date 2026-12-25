@@ -15,7 +15,7 @@ use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
 use crate::report::Recorder;
 use crate::scenery::{Scenery, Solid};
-use crate::sound::Sounds;
+use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
 mod hold;
@@ -200,10 +200,17 @@ pub enum Look {
     /// A pane: the mesh's colour, seen through, with the sky in it at a low angle. It casts no
     /// shadow, and `look` sees past it.
     Glass,
+    /// Growing under water: lit like the ground under it and swayed slowly, all of it by `uv.y`, which
+    /// is 0 at the root and 1 at a tip that goes as far as it can.
+    Weed = 7,
+    /// Swimming along its own +Z: its picture and colour, wagging from side to side by `uv.y`, 0 at the
+    /// nose and 1 at the tail.
+    Fish = 8,
 }
 
-/// Many copies of one thing that stays put: drawn together, left out when out of sight. One of them
-/// can be taken out, moved or put back with `World::set_instance`.
+/// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one
+/// can be taken out, moved or put back with `World::set_instance`, and all of a batch without shadows be
+/// moved at once with `World::move_batch`.
 pub struct Batch {
     pub name: String,
     /// Meshes from nearest to farthest, each used up to its distance from the camera in metres.
@@ -390,6 +397,8 @@ pub struct Steer {
     pub face: Option<f32>,
     /// Leave the ground at the next step, if on it. Asked once.
     pub jump: bool,
+    /// Go down, for one who swims. With `jump` one who is under goes up.
+    pub dive: bool,
     /// Where it means to end up. Nothing moves it there: a script warns of one who gets no nearer.
     pub to: Option<Vec3>,
 }
@@ -459,6 +468,8 @@ pub struct Input {
     pub right: f32,
     pub run: bool,
     pub jump: bool,
+    /// Go down under the water.
+    pub dive: bool,
     /// Radians this frame, positive to the right.
     pub turn: f32,
     /// Radians this frame, positive up.
@@ -483,6 +494,8 @@ pub struct Controls {
     pub right: Vec<String>,
     pub run: Vec<String>,
     pub jump: Vec<String>,
+    /// Goes under water, for one who swims.
+    pub dive: Vec<String>,
 }
 
 impl Default for Controls {
@@ -498,6 +511,7 @@ impl Default for Controls {
             right: names(&["KeyD"]),
             run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
             jump: names(&["Space", "PadSouth"]),
+            dive: names(&["KeyC", "ControlLeft", "PadEast"]),
         }
     }
 }
@@ -596,6 +610,8 @@ pub struct World {
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
+    /// Those that have been moved.
+    batches_moved: BTreeSet<String>,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -662,6 +678,8 @@ pub struct World {
     /// How far the camera has risen for want of room behind the player, 0 to 1.
     lift: f32,
     pub(crate) sounds: Sounds,
+    /// Steps, ambience and music, which the engine plays by itself, and the volumes.
+    pub audio: Audio,
     pub(crate) scenery: Scenery,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
@@ -1020,6 +1038,19 @@ impl World {
         self.batches.push(batch);
         self.still += 1;
         self.batches.len() - 1
+    }
+
+    /// Put the copies of a batch somewhere else, as a school of fish is every step. Only for a batch
+    /// without shadows.
+    pub fn move_batch(&mut self, name: &str, instances: Vec<Mat4>) {
+        match self.batches.iter_mut().find(|b| b.name == name) {
+            Some(batch) if !batch.shadows => {
+                self.batches_moved.insert(name.into());
+                batch.instances = instances;
+            }
+            Some(_) => eprintln!("move_batch: {name} casts shadows, which are not drawn again"),
+            None => eprintln!("move_batch: no batch named {name}"),
+        }
     }
 
     pub fn set_terrain(&mut self, terrain: Terrain) {
@@ -1583,6 +1614,7 @@ impl World {
         input.right = (input.right + axis(&controls.right, &controls.left) + walk.x).clamp(-1.0, 1.0);
         input.run |= any(&controls.run);
         input.jump |= any(&controls.jump);
+        input.dive |= any(&controls.dive);
         input.turn += look.x * TURN * DT * controls.look_speed;
         input.look += look.y * TILT * DT * controls.look_speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
         input
@@ -1633,6 +1665,7 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        self.sound_around();
         while let Some((name, what)) = self.told.pop_first() {
             self.mistake(format!("tell {name} {what}: the game does not ask for {name}"));
         }
@@ -1731,6 +1764,7 @@ impl World {
                 order.go += forward * input.forward + right * input.right;
                 order.run |= input.run;
                 order.jump |= input.jump;
+                order.dive |= input.dive;
             }
             self.advance(i, order);
         }
@@ -2078,12 +2112,11 @@ impl World {
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
         let far = camera.distance.max(0.01);
         let mut eye = target - look * self.clear_behind(target, -look, far);
+        if let Some(level) = self.water_level() {
+            eye.y = crate::under::same_side(eye.y, target.y, level, far);
+        }
         if let Some(ground) = self.height_at(eye.x, eye.z) {
             eye.y = eye.y.max(ground + 0.3);
-        }
-        // not under the water while what is looked at is out of it
-        if let Some(level) = self.water_level().filter(|&level| target.y > level) {
-            eye.y = eye.y.max(level + 0.25);
         }
         (eye, target)
     }
@@ -2099,7 +2132,8 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water), `anna.depth` (of water over her feet) ...
+    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         self.engine_value(name).or_else(|| self.reports.get(name).copied())
     }
@@ -2109,8 +2143,7 @@ impl World {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
         }
         if let Some(sound) = name.strip_prefix("loop.") {
-            self.sounds.known.get(sound)?;
-            return Some(self.sounds.loops.get(sound).map_or(0.0, |&(at, volume)| self.hearing(at, volume).1));
+            return self.loop_volume(sound);
         }
         match name {
             "frame" => return Some(self.frame as f32),
@@ -2122,6 +2155,8 @@ impl World {
             "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
             "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
+            "bubbles" => return self.water.as_ref().map(|w| w.bubbles.made as f32),
+            "camera.depth" => return Some(self.water_depth(self.camera().0)),
             "rain" => return Some(self.weather.rain),
             "overcast" => return Some(self.weather.overcast),
             "wet" => return Some(self.weather.wet),
@@ -2146,6 +2181,7 @@ impl World {
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
+            "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
             "soak" => return found.map(|i| self.things[i].worn.soak),
             "line" => return found.map(|i| self.things[i].worn.line),
@@ -2187,7 +2223,12 @@ impl World {
         for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }
-        self.batches.iter().for_each(|b| print.add(b.instances.len() as u64));
+        for batch in &self.batches {
+            print.add(batch.instances.len() as u64);
+            if self.batches_moved.contains(&batch.name) {
+                batch.instances.iter().for_each(|at| print.floats(&at.to_cols_array()));
+            }
+        }
         self.scenery.print(&self.batches, self.grass.as_ref(), &mut print);
         self.walkers.iter().for_each(|w| print.floats(&[w.facing]));
         let (eye, target) = self.games_camera();

@@ -238,6 +238,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                         "left" => input.right = -1.0,
                         "run" => input.run = true,
                         "jump" => input.jump = true,
+                        "dive" => input.dive = true,
                         name if is_key(name) => held.push(name.to_string()),
                         _ => return Err(bad()),
                     }
@@ -689,11 +690,11 @@ fn listen(world: &mut World) {
     for h in std::mem::take(&mut world.sounds.new) {
         line("hear", h.frame, &h.name, h.distance, h.volume, h.pan);
     }
-    for (name, &(at, volume)) in &world.sounds.loops {
-        let (distance, volume, pan) = world.hearing(at, volume);
-        if volume > 0.0 {
-            line("loop", world.frame, name, distance, volume, pan);
-        }
+    for (name, distance, volume, pan) in world.loops_heard().filter(|l| l.2 > 0.0) {
+        line("loop", world.frame, name, distance, volume, pan);
+    }
+    if let Some(piece) = &world.sounds.around.piece {
+        line("music", world.frame, &piece.sound, 0.0, world.music_volume(), 0.0);
     }
 }
 

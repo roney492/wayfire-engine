@@ -11,13 +11,13 @@ use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
 use crate::{Lamp, Look, Vertex, World};
 
-/// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
+/// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
 /// Added to the look of what gives way to people.
-const BENDS: u32 = 8;
+const BENDS: u32 = 16;
 /// And to that of a character whose clothes show what they have been through: a matrix just before its
 /// bones says what.
-const WORN: u32 = 16;
+const WORN: u32 = 32;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -268,6 +268,7 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     spray_pipeline: wgpu::RenderPipeline,
+    afloat: crate::under::Afloat,
     /// Drops in the air, where they strike, and flakes.
     rain_pipelines: [wgpu::RenderPipeline; 3],
     shadow_pipeline: wgpu::RenderPipeline,
@@ -574,7 +575,10 @@ impl Renderer {
             Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
+        });
         // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
         let views = surface.is_none()
             || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
@@ -755,6 +759,9 @@ impl Renderer {
             pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
         let spray_pipeline =
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
+        let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
+            pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
+        });
         let rain_pipelines = ["vs_drop", "vs_strike", "vs_flake"]
             .map(|vs| pipeline(&frame_layout, vs, "fs_drop", &[], spray, false, less, flat, samples, false));
 
@@ -863,6 +870,7 @@ impl Renderer {
             sky_pipeline,
             water_pipeline,
             spray_pipeline,
+            afloat,
             rain_pipelines,
             shadow_pipeline,
             skinned_pipelines,
@@ -1043,10 +1051,13 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass);
+            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
+        // under water nothing is seen from farther than this
+        let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
+        let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
             let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
@@ -1185,6 +1196,8 @@ impl Renderer {
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;
+        // an eye under the water sees none of it fall
+        let drops = if world.eye_under() { [0; 3] } else { weather.drops() };
         let day = world.hour.map(|hour| crate::day::at_hour(hour).under(weather));
         let night = day.as_ref().map_or(0.0, |d| d.night);
         // under heavy cloud lamps are lit before the night
@@ -1248,7 +1261,7 @@ impl Renderer {
             light: near_light,
             far_light,
             sun: sun.extend(world.frame as f32 * crate::DT).to_array(),
-            eye: eye.extend(1.0).to_array(),
+            eye: eye.extend(if world.eye_under() { 0.15 } else { 1.0 }).to_array(),
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
@@ -1369,12 +1382,11 @@ impl Renderer {
                 pass.set_bind_group(1, &bound.plain, &[]);
                 pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
-            if weather.rain > 0.0 || weather.snow > 0.0 {
-                pass.set_bind_group(1, &bound.plain, &[]);
-                for (pipeline, count) in self.rain_pipelines.iter().zip(weather.drops()).filter(|(_, count)| *count > 0) {
-                    pass.set_pipeline(pipeline);
-                    pass.draw(0..count, 0..1);
-                }
+            pass.set_bind_group(1, &bound.plain, &[]);
+            self.afloat.draw(&self.queue, &mut pass, world);
+            for (pipeline, count) in self.rain_pipelines.iter().zip(drops).filter(|(_, count)| *count > 0) {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..count, 0..1);
             }
             pass.set_pipeline(&self.glass_pipeline);
             for run in visible.iter().filter(|r| r.glass) {
@@ -1429,9 +1441,9 @@ impl Renderer {
             runs.iter().map(triangles).sum::<u64>()
         };
         self.stats = Stats {
-            draws: visible.len() as u32 + 1 + weather.drops().iter().filter(|&&n| n > 0).count() as u32,
+            draws: visible.len() as u32 + 1 + drops.iter().filter(|&&n| n > 0).count() as u32,
             instances: visible.iter().map(|r| r.to - r.from).sum(),
-            triangles: count(&visible) + weather.drops().map(|n| n as u64 / 3).iter().sum::<u64>(),
+            triangles: count(&visible) + drops.map(|n| n as u64 / 3).iter().sum::<u64>(),
             shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
         };
     }

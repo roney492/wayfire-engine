@@ -1,10 +1,11 @@
-# What is heard on the way to the cottage: wind and birds, steps, a jump and its landing, knocks.
+# What is heard on the way to the cottage: wind, birds in the trees, steps, a jump and its landing, knocks;
+# then the night: crickets and an owl.
 wait 30
 expect grounded true
 expect heard.knock == 0
 expect loop.wind > 0
 # the river is over 200 m from the cottage
-expect loop.water == 0
+expect loop.river == 0
 listen
 forward 90
 expect heard.step_grass >= 3
@@ -16,5 +17,21 @@ listen
 forward+run 150
 wait 60
 expect heard.knock > 0
+listen
+# three raps at the door
+put player -198.4 15.4 149 0
+wait 60
+KeyE 1
+wait 40
+listen
+# what sings by day is quiet at night
+expect heard.bird > 0
+expect loop.crickets 0
+expect heard.owl 0
+hour 23
+wait 3600
+expect loop.crickets > 0.1
+expect heard.owl > 0
+expect heard.piano > 0
 listen
 expect clips 0

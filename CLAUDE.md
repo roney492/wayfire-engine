@@ -7,7 +7,9 @@ text script with no window and answers in text.
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
-- `src/world/swim.rs` walkers out of their depth; `src/world/hold.rs` picking up, carrying, setting down, throwing
+- `src/world/swim.rs` walkers out of their depth, and divers
+- `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
+- `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/report.rs` the F8 bug report: what a player did, written down as a script
@@ -16,6 +18,7 @@ text script with no window and answers in text.
 - `src/weather.rs` rain, snow, cloud, wet ground and wet clothes; `src/water.rs` water, its rings and spray
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
+- `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts

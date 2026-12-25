@@ -270,7 +270,7 @@ impl Watch {
             self.filed = now;
             self.scenery.clear();
             for (b, batch) in world.batches.iter().enumerate() {
-                if world.gives_way(&batch.name, batch.look) || batch.look == Look::Glass {
+                if world.gives_way(&batch.name, batch.look) || matches!(batch.look, Look::Glass | Look::Weed | Look::Fish) {
                     continue;
                 }
                 let Some(&(mesh, _)) = batch.levels.first() else { continue };

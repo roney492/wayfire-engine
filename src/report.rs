@@ -393,6 +393,56 @@ mod tests {
         }
     }
 
+    /// A lake with a school that moves by itself, in a game that counts the breath held and lets bubbles go.
+    fn lake() -> World {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 1.0, |x, _| -5.0 + (x * 0.3).sin()));
+        world.add_water(0.0, 32.0);
+        world.add_player(Vec3::new(0.0, -1.35, 0.0), 0.0);
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]));
+        let school = |at: Vec3| vec![rapier3d::glamx::Mat4::from_translation(at)];
+        let look = crate::Look::Fish;
+        let levels = vec![(mesh, 20.0)];
+        world.add_batch(crate::Batch { name: "school".into(), levels, instances: school(Vec3::ZERO), look, shadows: false });
+        let (mut held, mut fish) = (0.0, Vec3::new(2.0, -3.0, 2.0));
+        world.on_step(move |w| {
+            let Some(m) = w.player_motion() else { return };
+            let under = w.swimming("player").is_some_and(|s| s.under);
+            held = if under { held + crate::DT } else { 0.0 };
+            fish += (fish - m.feet).normalize_or_zero() * 0.01;
+            w.move_batch("school", school(fish));
+            if under && w.frame.is_multiple_of(50) {
+                w.bubbles(m.feet, 6, 0.1);
+            }
+            w.report("breath", held);
+        });
+        world
+    }
+
+    #[test]
+    fn a_dive_is_done_again_by_its_report() {
+        let mut world = lake();
+        world.recorder = Some(Recorder::new());
+        let ways = [("KeyC", 200), ("KeyW", 90), ("Space", 40), ("ControlLeft", 130), ("KeyD", 77), ("PadEast", 60)];
+        for (key, frames) in ways {
+            world.hold(key);
+            for _ in 0..frames {
+                world.drag_new += Vec2::new(1.3, -0.4);
+                world.step(&Input::default());
+            }
+            if key != "KeyW" {
+                world.release(key);
+            }
+        }
+        assert!(world.value("under") == Some(1.0) && world.value("breath").unwrap() > 3.0, "{:?}", world.value("breath"));
+        let reports = std::env::temp_dir().join(format!("wayfire-report-dive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&reports);
+        let folder = save(&reports, &mut world, None, "", false).unwrap();
+        let replay = std::fs::read_to_string(folder.join("replay.txt")).unwrap();
+        assert_eq!(run_script(lake(), &format!("{replay}expect under 1\n")), 0);
+        std::fs::remove_dir_all(&reports).unwrap();
+    }
+
     #[test]
     fn a_report_holds_what_it_takes_to_come_back() {
         let home = std::env::temp_dir().join(format!("wayfire-report-test-{}", std::process::id()));

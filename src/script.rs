@@ -674,6 +674,8 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     r.overlay_picture(&world, &mut small);
                     small
                 };
+                // the folder asked for need not be there yet; if it cannot be made, saving says why
+                let _ = std::path::Path::new(file).parent().map(std::fs::create_dir_all);
                 match picture.save(file) {
                     Ok(()) => say!("shot frame={} file={file}", world.frame),
                     Err(e) => {

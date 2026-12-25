@@ -9,7 +9,7 @@ use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
-use crate::{Lamp, Look, Vertex, World};
+use crate::{Graphics, Lamp, Look, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -1028,6 +1028,8 @@ impl Renderer {
         &self,
         world: &World,
         eye: Vec3,
+        // what the shadow squares are round
+        at: Vec3,
         // the sun's two squares, near and far: what casts into one is what its view takes in, however
         // far that is towards the sun
         lit: [Mat4; 2],
@@ -1058,7 +1060,11 @@ impl Renderer {
         };
         let frustum = sides(view_proj);
         let lit = lit.map(sides);
-        let casts = seen;
+        let low = world.graphics == Graphics::Low;
+        // what casts into square `k`; low, only what is also near what the square is round
+        let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
+            seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+        };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
@@ -1092,7 +1098,7 @@ impl Renderer {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                        if (k == 0 || stays) && casts(side, center, radius) {
+                        if (k == 0 || stays) && casts(side, center, radius, k) {
                             push(square, thing.mesh, false, one.clone());
                             square.last_mut().expect("just pushed").skinned = skinned;
                         }
@@ -1113,8 +1119,8 @@ impl Renderer {
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                for (square, side) in casters.iter_mut().zip(&lit) {
-                    if thing.look != Look::Water && casts(side, center, chunk.radius) {
+                for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
+                    if thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -1144,8 +1150,8 @@ impl Renderer {
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
-                for (square, side) in shade.iter_mut().zip(&lit) {
-                    if batch.shadows && batch.look != Look::Glass && casts(side, place, radius) {
+                for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
+                    if batch.shadows && batch.look != Look::Glass && casts(side, place, radius, k) {
                         square.push(instance(*model, id, batch.look, bends));
                     }
                 }
@@ -1210,7 +1216,8 @@ impl Renderer {
             .open_drawn
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
         // what is roofed is wanted in any weather: it is what keeps the sky's light out of rooms
-        let open_again = open_kept.is_none();
+        // low, rooms take the open sky's light, and the map is wanted for rain and snow alone
+        let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
@@ -1221,7 +1228,7 @@ impl Renderer {
         let near_view = sun_view(sun, at, SHADOW_REACH[0]);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         let (instances, visible, casters, bones) =
-            self.gather(world, eye, [near_view, far_view], view_proj, dark, open_again.then_some(eye));
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, open_again.then_some(eye));
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1270,7 +1277,7 @@ impl Renderer {
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
-            lamp_count: [lamp_count, 0, 0, 0],
+            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), 0, 0],
             sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
@@ -1809,7 +1816,12 @@ mod tests {
                 frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| i32::from(v)).sum::<i32>()
             })
         };
+        // low graphics does without: only the moon shades what is under the roof
+        world.graphics = Graphics::Low;
+        let [dim, _] = floor(&mut world, 0.0);
+        world.graphics = Graphics::High;
         let [under, beside] = floor(&mut world, 0.0);
+        assert!(dim > under + 10, "low {dim}, high {under}");
         assert!(under * 10 < beside * 6, "{under} under the roof by night, {beside} beside it");
         let [noon, _] = floor(&mut world, 12.0);
         assert!(under < noon, "{under} under the roof by night, {noon} at noon");

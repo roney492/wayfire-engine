@@ -381,8 +381,10 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
     }
     // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
     // and leaves and grass, which do not roof anything, are as open as what is over them.
-    let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
-    sky_share *= mix(INDOORS, 1.0, overhead);
+    if frame.lamp_count.y == 0u {  // not on low graphics
+        let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
+        sky_share *= mix(INDOORS, 1.0, overhead);
+    }
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
         // surface is smooth

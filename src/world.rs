@@ -186,6 +186,16 @@ pub struct Lamp {
     pub sky: f32,
 }
 
+/// How much drawing is done for the look of it, `world.graphics`.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Graphics {
+    /// For a weak card: rooms take the open sky's light, and only what stands near the player casts
+    /// a shadow, so a low sun loses some of them as one moves.
+    Low,
+    #[default]
+    High,
+}
+
 /// How the shader treats a surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
@@ -692,6 +702,8 @@ pub struct World {
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
     /// it changes.
     pub weather: crate::Weather,
+    /// High, as at the start, or low for a weak card: `world.graphics = Graphics::Low`.
+    pub graphics: Graphics,
     /// How far the rain has blown, and the snow.
     pub(crate) blown: [Vec2; 2],
     /// What a script's `tell` lines have said, until the game asks.

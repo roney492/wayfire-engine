@@ -189,6 +189,22 @@ impl Ways {
         round.unwrap_or_else(|| self.route(from, to))
     }
 
+    /// Turning points for one running from `threat`, to somewhere well clear of it: straight away
+    /// if that can be walked, else round to one side or the other, never close past `threat` or over
+    /// what `blocked` says is taken. Empty if they are cornered.
+    pub fn route_from(&self, from: Vec2, threat: Vec2, blocked: impl Fn(Vec2) -> bool) -> Vec<Vec2> {
+        let away = (from - threat).normalize_or(Vec2::X);
+        // no nearer than they are now, or one already beside it could not set out at all
+        let near = from.distance(threat).min(1.8);
+        let taken = |p: Vec2| p.distance(threat) < near || blocked(p);
+        [0.0f32, 0.6, -0.6, 1.2, -1.2, 1.8, -1.8, 2.5, -2.5]
+            .into_iter()
+            .flat_map(|turn| [14.0, 8.0].map(|far| from + Vec2::from_angle(turn).rotate(away) * far))
+            .filter_map(|to| self.route_past(from, to, &taken))
+            .find(|way| way.last().is_some_and(|end| end.distance(threat) > from.distance(threat) + 3.0))
+            .unwrap_or_default()
+    }
+
     /// A route that keeps off every square whose middle `blocked` says is taken for this once, as by
     /// people standing about or what has been pushed into the way, or none if there is no such way.
     /// `blocked` is asked once a square at most, and never within 0.35 m of `from`.
@@ -219,6 +235,19 @@ mod tests {
     /// A wall across the middle of a 10 m square, with a gap at its right end.
     fn walled() -> Ways {
         Ways::new(Vec2::ZERO, Vec2::splat(10.0), 0.25, |p| !(p.y > 4.75 && p.y < 5.25 && p.x < 8.0))
+    }
+
+    #[test]
+    fn one_who_runs_goes_round_the_wall_and_never_past_the_threat() {
+        // a wall behind them as they face it, open only at its right end
+        let ways = Ways::new(Vec2::splat(-16.0), Vec2::splat(16.0), 0.25, |p| !(p.y > 2.0 && p.y < 2.5 && p.x < 3.0));
+        let (from, threat) = (Vec2::ZERO, Vec2::new(0.0, -1.0));
+        let way = ways.route_from(from, threat, |_| false);
+        let end = *way.last().expect("a way out");
+        assert!(end.distance(threat) > 6.0 && way.iter().all(|p| p.distance(threat) > 0.9), "{way:?}");
+        // shut in all round there is none
+        let shut = Ways::new(Vec2::splat(-16.0), Vec2::splat(16.0), 0.25, |p| p.length() < 2.0);
+        assert!(shut.route_from(from, threat, |_| false).is_empty());
     }
 
     fn walks(ways: &Ways, from: Vec2, route: &[Vec2]) -> bool {

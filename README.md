@@ -7,6 +7,7 @@
 <p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>
 
 <p align="center">
+  <a href="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white">
   <img alt="Graphics: wgpu" src="https://img.shields.io/badge/graphics-wgpu-2f6f9f">
   <img alt="Physics: Rapier" src="https://img.shields.io/badge/physics-Rapier-6b4fa0">
@@ -28,11 +29,11 @@
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
-| 📦 **Models** | glTF with their base and vertex colours and their colour and normal maps, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
+| 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
-| 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
+| 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
@@ -41,6 +42,7 @@
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
+| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native
@@ -76,16 +78,28 @@ folder, so it does not touch a player's saves (of a game that finds its folder w
 `wayfire_engine::data_dir`, `APPDATA` or `HOME`).
 
 This repo's `.mcp.json` starts it on the valley: run `cargo build --release -p wayfire` once, open the repo in
-Claude Code and approve the server. A game in its own folder next to the engine has this `.mcp.json`:
-
-```json
-{"mcpServers": {"wayfire": {"command": "cargo",
-  "args": ["run", "--release", "-q", "--manifest-path", "../wayfire-engine/cli/Cargo.toml", "--", "mcp"]}}}
-```
+Claude Code and approve the server. A game of your own gets its `.mcp.json` from `wayfire new` (below).
 
 Measured on the valley on one Windows PC: `walk.txt` (490 frames) as a fresh `--run` takes 3.6 s; in a live
 world one more line takes 0.03 s, and `build` after touching the game, playing all 491 frames again, 11.5 to
 11.9 s.
+
+## Your first game
+
+```sh
+git clone https://github.com/roney492/wayfire-engine
+cd wayfire-engine
+cargo run --release -p wayfire -- new ../my-game
+cd ../my-game
+cargo run --release -- --run test.txt   # its test, with no window
+cargo run --release                     # play it
+claude                                  # or ask a coding agent for your game
+```
+
+`wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
+test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. The game builds into the engine's
+`target` folder with the engine's lock file, so what is built already is not built again, and it builds with no
+network once the engine has.
 
 ## Tests that answer in text
 
@@ -115,7 +129,7 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 This is made for coding agents and CI: no screenshots to read, and a failed `expect` gives a failing exit code.
 
 `state=` is the fingerprint: where everything is and how it is drawn, the game's camera, the hour, which way
-walkers face, text and rectangles on screen, lamps, loops, every sound played so far and what the game reports.
+walkers face, text and rectangles on screen, lamps, `set_loop`s, every sound of `play` so far and what the game reports.
 Not in it: what the game was made with (colours, pictures, meshes it has not changed) and a camera a script has
 placed. It is for comparing runs made by one version of the engine.
 
@@ -131,7 +145,8 @@ placed. It is for comparing runs made by one version of the engine.
 
 The first game on the engine is the valley from *Farpost*, the game it is being built for. The ground is
 checked against heights printed by Godot at 90 points. Its boots follow slopes and steps, and steps sound of
-what is underfoot. The textures, models and sound recordings are CC0; the wind and rain are generated.
+what is underfoot. The textures, models and sound recordings are CC0; the wind and rain are generated. Where the
+newer sounds are from is in [SOURCES.md](examples/valley/assets/sounds/SOURCES.md).
 
 The hiker and the recorded walk belong to *Farpost* and are not in this repo: without them the player is a
 capsule, and everything else is the same.
@@ -145,6 +160,7 @@ has been tested. Scripts also run with no card: pictures are then drawn in softw
 git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
+cargo run --release --example first                                     # the small game `wayfire new` starts with
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
 cargo run --release --example valley -- --smoke 600                      # the window's loop, no window
 cargo test --release --workspace --all-targets -- --include-ignored  # needs a graphics card and a sound device
@@ -154,12 +170,14 @@ cargo test --release --workspace --all-targets -- --include-ignored  # needs a g
 |---|---|
 | `W` `A` `S` `D` | walk |
 | `Shift` | run |
-| `Space` | jump |
+| `Space` | jump, and rise when under water |
+| `C` or left `Ctrl` | dive, when swimming |
 | mouse | look round |
 | `Esc` | leave |
+| `E` | knock at the cabin's door (in the valley) |
 | `F8` | save a bug report in `reports/`: a picture, and all that was pressed, as a script that plays it again |
 
-On a gamepad: left stick walks, right stick looks, the bottom face button jumps, and the right trigger or a
+On a gamepad: left stick walks, right stick looks, the bottom face button jumps, the right one dives, and the right trigger or a
 click of the left stick runs.
 
 A game can remap these keys and buttons or turn them off (`world.controls`).
@@ -223,14 +241,21 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 |---|---|
 | `held("KeyE")`, `pressed("PadSouth")` | is it down; did it go down this frame |
 | `add_walker("anna", feet, yaw)` | another person, who collides and is checked for clips as the player is |
-| `steer("anna", Steer { go, run, face, jump })` | where to walk until told otherwise, a yaw to turn to, and one jump |
+| `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
-| `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water: the game poses them |
+| `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
+| `bubbles(at, count, spread)` | let bubbles go at a point under water: they wobble up to the surface |
+| `move_batch("minnows", transforms)` | put the copies of a batch without shadows somewhere else, every step if need be |
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
+| `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
+| `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room, throw it (the heavier the less far: `throw_energy`), or drop it |
+| `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
+| `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
+| `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |
 | `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
 | `lamps.push(Lamp { at, color, reach, room, sky })` | a light that stays inside the box `room`, where only `sky` of the sky's light gets in; the 8 nearest are lit; no shadows of its own |
 | `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
@@ -247,8 +272,10 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
+| `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
+| `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
-| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
+| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
 | `closing()` | true for one last step when the player closes the window: save then |
@@ -262,6 +289,11 @@ Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft
 buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
 (`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls above act as well, unless the game remaps or turns them off.
 `Escape` closes the window unless the game sets `world.keeps_escape = true`.
+
+A material says how it shines as glTF's metallic-roughness materials do: `rough` from 0, a mirror, to 1,
+`metal` from 0, paint or wood, to 1, bare metal, and `glow`, light of its own. Those that say something get
+glints from the sun and the lamps and mirror the sky above and the ground below; the rest, the ground, grass
+and plain colours stay matte. A glow lights nothing round it: put a `Lamp` there for that.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
 moved or removed. Its edge is a wall to walkers; one put past it falls.
@@ -301,30 +333,65 @@ world.on_step(move |world| {
 the world runs on. A sound with no place, such as a menu's click, is `play("click", None, 1.0)`. A game saves by
 writing its own files, with `thing_pose` to say where things are and `closing` to save on the way out.
 
+### Sound
+
+`add_sound("knock", files)` names one, `play("knock", at, volume)` plays it and `set_loop` keeps one going. The rest the
+engine plays by itself, from what is in `world.audio`:
+
+```rust
+let audio = &mut world.audio;
+// each step as the foot comes down; the game says what is where
+audio.footsteps = Some(Footsteps {
+    snow: "snow".into(), wet: "squelch".into(), wade: "wade".into(), stroke: "stroke".into(), land: "land".into(),
+    ..Footsteps::new(|world, at| match world.name_below(at + Vec3::Y * 0.3) {
+        Some("floor") => Underfoot::indoors("boards"),
+        _ => Underfoot::outdoors("grass"),
+    })
+});
+audio.beds = vec![Bed::new("wind", When::Wind, 0.6), Bed::new("rain", When::Rain, 0.7), Bed::new("crickets", When::Night, 0.2)];
+audio.voices.push(Voices { sound: "robin".into(), places: treetops, when: When::Day, every: 8.0, volume: 1.0 });
+audio.music = Some(Music::new("tunes", 0.4)); // first after a minute, then with 3 to 7 minutes of quiet between
+```
+
+| In a step | Does |
+|---|---|
+| `audio.outside.rain = 0.8` (`wind`, `snow`, `wet`, `snowed`, `indoors`) | the weather and whether one is inside, 0 to 1: beds fade over, steps get wet or snowy, birds keep quiet, walls muffle what is outside |
+| `audio.volumes.music = 0.5` (`all`, `effects`, `ambience`) | the volume of a group, for a menu's slider and a saved setting; `set_group("river", Group::Ambience)` says where a sound belongs |
+| `place_feet("anna", [left, right])` or `stride("anna", phase)` | where the pose has the feet, or how far through a stride it is, so that steps fit it; with neither they go by the distance walked |
+| `cues.reach(world, t, at, volume)` | `Cues::new([(0.4, "chop")])` plays its sounds as an animation comes to their moments |
+| `play_varied("chop", at, volume)` | never the same file twice running, and a little different in pitch and loudness each time |
+
+None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV files.
+
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
+
+A picture is named once, before or during play, and drawn in each step like the rest:
+`world.add_image("coin", "coin.png")`, then `world.draw_image("coin", at, Vec2::splat(48.0), [1.0; 4])`.
+A script's `read` lists the pictures on screen with their names, and `expect image "coin"` holds them there.
 
 ## Script words
 
 | Line | Meaning |
 |---|---|
-| `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`) |
+| `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`, `dive`) |
 | `KeyE 1`, `forward+PadEast 30`, `MouseLeft 5` | hold keys and buttons by name; one named on two lines running stays down |
 | `turn 90` | turn right, in degrees |
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
-| `read` | each line of text on screen: where, how big and what it says |
+| `read` | each line of text and each picture on screen: where, how big and what it says or is named |
 | `close` | what the window's close button does: one last step, then no more |
 | `focus off`, `focus on` | the window loses the focus, letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
+| `expect image "coin"`, `expect no image "coin"` | the same for a picture of that name |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
-| `listen` | each sound played since the last `listen`, and each loop that can be heard |
+| `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

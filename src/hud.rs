@@ -1,8 +1,9 @@
-//! What a game writes over the picture: text and flat rectangles, said again each step, and the
-//! pass that draws them. Places and sizes are on a screen 720 units high, so a layout holds at any
+//! What a game writes over the picture: text, flat rectangles and pictures, said again each step, and
+//! the pass that draws them. Places and sizes are on a screen 720 units high, so a layout holds at any
 //! window size, and letters are cut at the number of pixels they are shown at.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::sync::Arc;
 
 use ab_glyph::{Font, FontRef, Glyph, ScaleFont, point};
@@ -22,6 +23,8 @@ pub(crate) struct Hud {
     pub(crate) screen: Vec2,
     /// What has been drawn since the last step, the first underneath.
     pub(crate) draws: Vec<Draw>,
+    /// The game's pictures, by their names.
+    images: BTreeMap<String, Arc<RgbaImage>>,
 }
 
 impl Hud {
@@ -32,6 +35,9 @@ impl Hud {
             if let Some((text, size)) = &d.text {
                 print.text(text);
                 print.floats(&[*size]);
+            }
+            if let Some((name, _)) = &d.picture {
+                print.text(name);
             }
         }
     }
@@ -46,7 +52,7 @@ impl Hud {
 
 impl Default for Hud {
     fn default() -> Hud {
-        Hud { screen: screen_of(16, 9), draws: Vec::new() }
+        Hud { screen: screen_of(16, 9), draws: Vec::new(), images: BTreeMap::new() }
     }
 }
 
@@ -59,8 +65,9 @@ pub(crate) struct Draw {
     edge: f32,
     /// The words and their size; none is a flat rectangle.
     text: Option<(String, f32)>,
-    /// Drawn over the box in its own colours, for the engine's splash.
-    picture: Option<Arc<RgbaImage>>,
+    /// Drawn over the box, its colours times the box's, with the name the game gave it (none for
+    /// the splash's).
+    picture: Option<(String, Arc<RgbaImage>)>,
 }
 
 /// The screen of a window of this shape.
@@ -170,10 +177,65 @@ impl World {
         self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text, picture: None });
     }
 
-    /// A picture stretched over the box, until the next step.
+    /// Name a picture from a PNG or JPEG file, to draw over the game with `draw_image`: an icon, a
+    /// crosshair, a title, a map. The same name again changes it.
+    pub fn add_image(&mut self, name: &str, file: impl AsRef<Path>) {
+        match image::open(file.as_ref()) {
+            Ok(picture) => self.keep_image(name, picture.to_rgba8()),
+            Err(e) => self.mistake(format!("add_image {name}: {}: {e}", file.as_ref().display())),
+        }
+    }
+
+    /// The same from pixels made in code: `width` by `height` of red, green, blue and how solid,
+    /// a byte each, row by row from the top.
+    pub fn add_image_pixels(&mut self, name: &str, width: u32, height: u32, rgba: Vec<u8>) {
+        let bytes = rgba.len();
+        match RgbaImage::from_raw(width, height, rgba).filter(|p| p.as_raw().len() == bytes) {
+            Some(picture) => self.keep_image(name, picture),
+            None => self.mistake(format!("add_image_pixels {name}: {width}x{height} takes 4 bytes a pixel, not {bytes} in all")),
+        }
+    }
+
+    fn keep_image(&mut self, name: &str, picture: RgbaImage) {
+        let (width, height) = picture.dimensions();
+        if width == 0 || height == 0 || width.max(height) > WIDEST {
+            return self.mistake(format!("add_image {name}: {width}x{height} is not between 1 and {WIDEST} a side"));
+        }
+        self.hud.images.insert(name.into(), Arc::new(picture));
+    }
+
+    /// The pixels of a picture, to keep its shape when drawing it.
+    pub fn image_size(&self, name: &str) -> Option<Vec2> {
+        self.hud.images.get(name).map(|p| Vec2::new(p.width() as f32, p.height() as f32))
+    }
+
+    /// The named picture stretched over the box, until the next step. `color` multiplies it:
+    /// `[1.0; 4]` is as it is, less alpha fades it, and a white picture takes any colour.
+    pub fn draw_image(&mut self, name: &str, at: Vec2, size: Vec2, color: [f32; 4]) {
+        match self.hud.images.get(name) {
+            Some(picture) => {
+                let picture = Some((name.to_string(), picture.clone()));
+                self.hud.draws.push(Draw { at, size, color, radius: 0.0, edge: 0.0, text: None, picture });
+            }
+            None => self.mistake(format!("draw_image: no image named {name} (add_image names one)")),
+        }
+    }
+
+    /// The splash's own pictures, which are not the game's.
     pub(crate) fn draw_picture(&mut self, picture: Arc<RgbaImage>, at: Vec2, size: Vec2) {
-        let picture = Some(picture);
+        let picture = Some((String::new(), picture));
         self.hud.draws.push(Draw { at, size, color: [1.0; 4], radius: 0.0, edge: 0.0, text: None, picture });
+    }
+
+    /// The game's pictures that can be seen: where, how big and their names.
+    pub(crate) fn images(&self) -> impl Iterator<Item = (Vec2, Vec2, &str)> {
+        let screen = self.hud.screen;
+        self.hud.draws.iter().filter_map(move |d| {
+            let (name, _) = d.picture.as_ref()?;
+            let inside = d.at.cmplt(screen).all() && (d.at + d.size).cmpgt(Vec2::ZERO).all();
+            (inside && d.color[3] > 0.0 && d.size.cmpgt(Vec2::ZERO).all() && !name.is_empty())
+                .then_some((d.at, d.size, name.as_str()))
+        })
     }
 
     /// The width and height a line of text takes, to centre it or to draw a box round it.
@@ -213,7 +275,8 @@ pub(crate) struct Painter {
     smp: wgpu::Sampler,
 }
 
-/// Texels ready to draw with: one byte each of how much is covered, or a picture's colours.
+/// Texels ready to draw with: one byte each of how much is covered, or a picture's colours, which
+/// have ever smaller copies too, so that an icon drawn small does not sparkle.
 fn sheet(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -224,10 +287,12 @@ fn sheet(
     (width, height): (u32, u32),
 ) -> wgpu::BindGroup {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    let coloured = texels.len() == 4 * (width * height) as usize;
+    let levels = if coloured { width.max(height).ilog2() + 1 } else { 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size,
-        mip_level_count: 1,
+        mip_level_count: levels,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -238,6 +303,15 @@ fn sheet(
     let row = texels.len() as u32 / height;
     let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
     queue.write_texture(texture.as_image_copy(), texels, layout, size);
+    let mut smaller = coloured.then(|| RgbaImage::from_raw(width, height, texels.to_vec())).flatten();
+    for level in 1..levels {
+        let Some(picture) = &mut smaller else { break };
+        *picture = crate::render::halved(picture);
+        let (width, height) = picture.dimensions();
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * width), rows_per_image: None };
+        let to = wgpu::TexelCopyTextureInfo { mip_level: level, ..texture.as_image_copy() };
+        queue.write_texture(to, picture, layout, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
+    }
     let view = texture.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
@@ -289,6 +363,7 @@ impl Painter {
         let smp = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let solid = sheet(device, queue, &pipeline, &smp, wgpu::TextureFormat::R8Unorm, &[255], (1, 1));
@@ -320,7 +395,7 @@ impl Painter {
                     let extent = ((at + draw.size * scale).round() - at.round()).max(Vec2::ONE);
                     let bound = match &draw.picture {
                         None => self.solid.clone(),
-                        Some(picture) => {
+                        Some((_, picture)) => {
                             let key = Arc::as_ptr(picture) as usize;
                             let held = self.pictures.entry(key).or_insert_with(|| {
                                 shown.remove(&key).unwrap_or_else(|| {
@@ -461,6 +536,51 @@ mod tests {
         let two = world.text_size("New game\r\nNew", 40.0);
         assert_eq!(two.x, one.x, "as wide as the widest line");
         assert!(two.y > 1.9 * one.y, "{two} against {one}");
+    }
+
+    /// Two squares by two: red, green, blue and nothing.
+    fn four() -> World {
+        let mut world = World::new();
+        let rgba = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 255, 0]].concat();
+        world.add_image_pixels("four", 2, 2, rgba);
+        world
+    }
+
+    #[test]
+    fn a_named_picture_is_drawn_read_and_expected_and_a_name_not_given_fails_the_run() {
+        let mut world = four();
+        assert_eq!(world.image_size("four"), Some(Vec2::new(2.0, 2.0)));
+        world.on_step(|w| w.draw_image("four", Vec2::new(10.0, 10.0), Vec2::splat(64.0), WHITE));
+        let script = "wait 1\nread\nexpect image \"four\"\nexpect no image \"coin\"";
+        assert_eq!(run_script(world, script), 0);
+        assert_eq!(run_script(four(), "wait 1\nexpect image \"four\""), 1, "not drawn");
+        let mut wrong = four();
+        wrong.on_step(|w| w.draw_image("five", Vec2::ZERO, Vec2::splat(8.0), WHITE));
+        assert_eq!(run_script(wrong, "wait 1"), 1);
+        let mut short = four();
+        short.add_image_pixels("short", 4, 4, vec![0; 12]);
+        short.add_image("gone", "no/such.png");
+        assert_eq!(short.mistakes.len(), 2);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_picture_shows_its_colours_times_the_one_given_and_its_holes() {
+        let mut world = four();
+        world.on_step(|w| {
+            w.draw_rect(Vec2::ZERO, Vec2::splat(400.0), [0.0, 0.0, 0.0, 1.0]);
+            w.draw_image("four", Vec2::ZERO, Vec2::splat(200.0), WHITE);
+            w.draw_image("four", Vec2::new(200.0, 0.0), Vec2::splat(200.0), [0.0, 1.0, 1.0, 1.0]);
+        });
+        let file = "image_shot_test.png";
+        assert_eq!(run_script(world, &format!("wait 1\nshot {file} 1280x720")), 0);
+        let picture = image::open(file).expect("the shot").to_rgba8();
+        std::fs::remove_file(file).expect("the shot");
+        let pixel = |x: u32, y: u32| picture.get_pixel(x, y).0;
+        // the middles of the four quarters, away from where one shades into the next
+        assert_eq!([pixel(40, 40), pixel(160, 40), pixel(40, 160)], [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
+        assert_eq!(pixel(160, 160), [0, 0, 0, 255], "where it has nothing, what is under shows");
+        assert_eq!([pixel(240, 40), pixel(360, 40)], [[0, 0, 0, 255], [0, 255, 0, 255]], "red is taken out");
     }
 
     /// Through a script's `shot`, so the whole way from the game's calls to the saved picture.

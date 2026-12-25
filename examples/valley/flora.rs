@@ -762,7 +762,8 @@ fn grass(world: &mut World, sites: &[Vec3], taken: Taken) {
     }));
 }
 
-pub fn add(world: &mut World, sites: &[Vec3], assets: &Path) {
+/// Returns where the trees stand.
+pub fn add(world: &mut World, sites: &[Vec3], assets: &Path) -> Vec<Vec3> {
     let mut taken = Taken::default();
     rocks(world, assets, sites, &mut taken);
     let leaf = Some(world.add_material_file(assets.join("veg/broadleaf.png")));
@@ -770,4 +771,5 @@ pub fn add(world: &mut World, sites: &[Vec3], assets: &Path) {
     bushes(world, sites, &taken, &feet, leaf);
     plants(world, assets, sites, &taken, &feet);
     grass(world, sites, taken);
+    feet
 }

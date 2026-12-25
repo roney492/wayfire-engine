@@ -208,12 +208,12 @@ fn build() -> World {
     let home = valley.sites[0];
     cabin(&mut world, &assets, home);
     props(&mut world, &assets, home);
-    flora::add(&mut world, &valley.sites, &assets);
+    let trees = flora::add(&mut world, &valley.sites, &assets);
     let start = home + Vec3::new(0.0, 0.0, -11.0);
     let feet = world.height_at(start.x, start.z).unwrap_or(0.0);
     world.add_player(Vec3::new(start.x, feet, start.z), 0.0);
     hiker::add(&mut world);
-    sounds::add(&mut world, &assets);
+    sounds::add(&mut world, &assets, &trees, home + Vec3::new(1.6, 1.0, -0.2));
     world
 }
 

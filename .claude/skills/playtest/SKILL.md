@@ -89,7 +89,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 (how wet their clothes are and up to where, and the snow on them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `bodies` (parts of characters that are in something now: every part, their own body and the ground too, each listed when the `expect` fails), `gap.anna.RightHand.bo.Spine1` (metres from the drawn skin of one part to a character, a part of one, a thing or scenery), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

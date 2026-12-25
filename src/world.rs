@@ -2133,7 +2133,8 @@ impl World {
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
-    /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
+    /// `bubbles` (bursts of them made), `bodies` (`body_clips` now),
+    /// `gap.anna.RightHand.bo.Spine1` (metres, `body_gap`), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         self.engine_value(name).or_else(|| self.reports.get(name).copied())
     }
@@ -2145,10 +2146,16 @@ impl World {
         if let Some(sound) = name.strip_prefix("loop.") {
             return self.loop_volume(sound);
         }
+        if let Some(rest) = name.strip_prefix("gap.") {
+            let (of_whom, rest) = rest.split_once('.')?;
+            let (part, of) = rest.split_once('.')?;
+            return self.body_gap(of_whom, part, of);
+        }
         match name {
             "frame" => return Some(self.frame as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
+            "bodies" => return Some(self.body_clips().len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
             "paused" => return Some(self.paused as u8 as f32),

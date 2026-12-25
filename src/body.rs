@@ -158,8 +158,8 @@ pub(crate) fn limb(parts: &[Part], i: usize, vertices: usize) -> Vec<bool> {
     let mut of = vec![false; vertices];
     let up = match parts[i].kind {
         Kind::Hand => 2,
-        Kind::Forearm | Kind::Head => 1,
-        Kind::Other => 0,
+        // the rest are only asked by `World::body_clips`: the flesh goes on into what a part hangs from
+        Kind::Forearm | Kind::Head | Kind::Other => 1,
     };
     let above: Vec<usize> = std::iter::successors(Some(i), |&k| parts[k].joined).take(up + 1).collect();
     for (k, part) in parts.iter().enumerate() {

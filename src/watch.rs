@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
 use rapier3d::glamx::{Mat4, Vec3};
-use rapier3d::parry::query::intersection_test;
+use rapier3d::parry::query::{PointQuery, intersection_test};
 use rapier3d::parry::shape::{Capsule, TriMesh};
 use rapier3d::prelude::Pose;
 
@@ -81,6 +81,9 @@ pub(crate) struct Watch {
     /// Pairs of parts looked at and found apart: how far in their capsules were, and when.
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
+    /// Set for `World::body_clips`: every part is asked, nothing is remembered, and all is put here.
+    every: bool,
+    found: Vec<(String, String, f32)>,
 }
 
 /// A warning to tell: its kind and the rest of its line.
@@ -264,7 +267,8 @@ impl Watch {
         near
     }
 
-    fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
+    /// Which scenery reaches into which square of ground, anew if it has changed.
+    fn file(&mut self, world: &World) {
         let now = (world.batches.len(), world.scenery.version);
         if self.filed != now {
             self.filed = now;
@@ -285,6 +289,10 @@ impl Watch {
                 }
             }
         }
+    }
+
+    fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
+        self.file(world);
         for person in world.people() {
             let body: Vec<_> = if person.held || !person.limbs.is_empty() {
                 person.limbs.iter().map(|&(a, b, r)| (a, b, r * HELD)).collect()
@@ -414,7 +422,7 @@ impl Watch {
                 things.iter().filter(|t| low.cmple(t.takes_up.1).all() && high.cmpge(t.takes_up.0).all()).collect();
             for (i, part) in me.parts.iter().enumerate() {
                 let Some((a, b, radius)) = me.at[i] else { continue };
-                if part.kind == Kind::Other {
+                if part.kind == Kind::Other && !self.every {
                     continue;
                 }
                 let name = format!("{}.{}", me.name, part.name);
@@ -435,19 +443,23 @@ impl Watch {
                         }
                         let with = format!("{}.{}", other.name, met.name);
                         // two that are each warned of are one pair, whichever is looked at first
-                        if self.told.contains(&("body", name.clone(), with.clone()))
-                            || met.kind != Kind::Other && self.told.contains(&("body", with.clone(), name.clone()))
+                        if !self.every && self.told.contains(&("body", name.clone(), with.clone()))
+                            || !self.every && met.kind != Kind::Other && self.told.contains(&("body", with.clone(), name.clone()))
                         {
                             continue;
                         }
                         let pair = (name.clone(), with);
                         let lately = |&(was, when): &(f32, u64)| close < was + FURTHER && world.frame < when + AGAIN;
-                        if self.apart.get(&pair).is_some_and(lately) {
+                        if !self.every && self.apart.get(&pair).is_some_and(lately) {
                             continue;
                         }
                         // the capsules only say where to look: the skins say whether
                         let depth = sunk(world, me, i, (other, &skins[theirs], there), own.then_some(met));
                         if depth > SUNK {
+                            // every pair of parts once, whichever is looked at first
+                            if self.every && self.found.iter().any(|(a, b, _)| *a == pair.1 && *b == pair.0) {
+                                continue;
+                            }
                             self.tell_body(out, &pair.0, &pair.1, depth, (a + b) * 0.5);
                         } else {
                             self.apart.insert(pair, (close, world.frame));
@@ -469,6 +481,8 @@ impl Watch {
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()
+                // what is worn is bent as its wearer is, and is looked at by `worn`
+                || self.every && !thing.bones.is_empty()
             {
                 continue;
             }
@@ -513,10 +527,108 @@ impl Watch {
         }
     }
 
+    /// How deep the parts of each body are under the ground, and in what others wear.
+    fn ground_and_worn(&mut self, world: &World) {
+        let bodies = posed(world);
+        let worn: Vec<usize> = (0..world.things.len())
+            .filter(|&i| !world.things[i].bones.is_empty() && world.meshes[world.things[i].mesh].parts.is_empty())
+            .collect();
+        for me in &bodies {
+            let thing = &world.things[me.thing];
+            let mesh = &world.meshes[thing.mesh];
+            for (i, part) in me.parts.iter().enumerate() {
+                let Some(here) = me.at[i] else { continue };
+                let name = format!("{}.{}", me.name, part.name);
+                let points = bent(mesh, part.vertices.iter().copied(), model_of(world, me.thing), &thing.bones);
+                // the third deepest, as between two skins
+                let mut under: Vec<f32> =
+                    points.iter().filter_map(|p| Some(world.height_at(p.x, p.z)? - p.y)).filter(|&d| d > DEEP).collect();
+                under.sort_by(|a, b| b.total_cmp(a));
+                if let Some(&depth) = under.get(2) {
+                    self.found.push((name.clone(), "ground".into(), depth));
+                }
+                for &w in &worn {
+                    let other = &world.things[w];
+                    // one's own clothes go wherever one does
+                    if other.bones == thing.bones {
+                        continue;
+                    }
+                    let cloth = &world.meshes[other.mesh];
+                    let all = 0..cloth.vertices.len() as u32;
+                    let at = bent(cloth, all, model_of(world, w), &other.bones);
+                    let depth = deep(&points, here, &at, &cloth.indices, &[], SUNK);
+                    if depth > SUNK {
+                        self.found.push((name.clone(), other.name.clone(), depth));
+                    }
+                }
+            }
+        }
+    }
+
     fn tell_body(&mut self, out: &mut Vec<Warning>, a: &str, b: &str, depth: f32, at: Vec3) {
+        if self.every {
+            return self.found.push((a.into(), b.into(), depth));
+        }
         if self.told.insert(("body", a.into(), b.into())) {
             out.push(("body", format!("a={a} b={b} depth={depth:.2} at={:.1},{:.1},{:.1}", at.x, at.y, at.z)));
         }
+    }
+}
+
+impl World {
+    /// Every part of every posed character that is in something as things stand now: another part of
+    /// its own body or of another's, what someone wears, a drawn thing or scenery, or the ground.
+    /// Each with how deep, in metres: what a script's `body` warning measures, of every part and
+    /// every time. It poses skins on the processor, so ask now and then, not every frame.
+    pub fn body_clips(&self) -> Vec<(String, String, f32)> {
+        let mut watch = Watch { every: true, ..Default::default() };
+        watch.file(self);
+        watch.body(self, &mut Vec::new());
+        watch.ground_and_worn(self);
+        watch.found
+    }
+
+    /// Metres from the drawn skin of `name`'s part (`RightHand`) to the drawn surface of `of`, a
+    /// character, one of their parts (`anna.Spine1`) or a thing: 0 or near it when they touch. None
+    /// if either is not there.
+    pub fn body_gap(&self, name: &str, part: &str, of: &str) -> Option<f32> {
+        let bodies = posed(self);
+        let me = bodies.iter().find(|b| b.name == name)?;
+        let limb = me.parts.iter().find(|p| p.name == part)?;
+        let thing = &self.things[me.thing];
+        let points = bent(&self.meshes[thing.mesh], limb.vertices.iter().copied(), model_of(self, me.thing), &thing.bones);
+        let (of, only) = of.split_once('.').map_or((of, None), |(a, b)| (a, Some(b)));
+        let surface = if let Some(i) = self.things.iter().position(|t| t.name == of) {
+            let (other, model) = (&self.things[i], model_of(self, i));
+            let mesh = &self.meshes[other.mesh];
+            let at = if other.bones.is_empty() {
+                mesh.vertices.iter().map(|v| model.transform_point3(Vec3::from_array(v.pos))).collect()
+            } else {
+                bent(mesh, 0..mesh.vertices.len() as u32, model, &other.bones)
+            };
+            let part = only.and_then(|only| mesh.parts.iter().find(|p| p.name == only));
+            let faces = mesh.indices.chunks_exact(3).filter(|f| part.is_none_or(|p| f.iter().any(|v| p.vertices.contains(v))));
+            TriMesh::new(at, faces.map(|f| [f[0], f[1], f[2]]).collect()).ok()?
+        } else {
+            // scenery: every batch of that name, the instances within a metre of the part
+            let near = points.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), &p| (l.min(p - 1.0), h.max(p + 1.0)));
+            let (mut at, mut faces) = (Vec::new(), Vec::new());
+            let mut watch = Watch::default();
+            for batch in self.batches.iter().filter(|b| b.name == of) {
+                let Some(&(mesh, _)) = batch.levels.first() else { continue };
+                for &model in &batch.instances {
+                    let (low, high) = watch.takes_up(self, mesh, model);
+                    if low.cmpgt(near.1).any() || high.cmplt(near.0).any() {
+                        continue;
+                    }
+                    let (first, mesh) = (at.len() as u32, &self.meshes[mesh]);
+                    at.extend(mesh.vertices.iter().map(|v| model.transform_point3(Vec3::from_array(v.pos))));
+                    faces.extend(mesh.indices.chunks_exact(3).map(|f| [f[0], f[1], f[2]].map(|v| first + v)));
+                }
+            }
+            TriMesh::new(at, faces).ok()?
+        };
+        points.into_iter().map(|p| surface.project_local_point(p, false).point.distance(p)).min_by(f32::total_cmp)
     }
 }
 
@@ -648,6 +760,22 @@ mod tests {
         // the arm hanging into someone standing close, and not into one an arm's width off
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.24, 90.0, 0.0)]), told), 0);
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.6, 90.0, 0.0)]), quiet), 0);
+    }
+
+    #[test]
+    fn every_clip_there_is_now_is_given_every_time_it_is_asked_for() {
+        let mut apart = rigs(&[("anna", 0.0, 0.0, 0.0), ("bo", 3.0, 0.0, 0.0)]);
+        apart.step(&Default::default());
+        assert_eq!(apart.body_clips(), []);
+        let mut into = rigs(&[("anna", 0.0, 0.0, 0.0), ("bo", 0.12, 0.0, 0.0)]);
+        into.step(&Default::default());
+        let clips = into.body_clips();
+        assert!(!clips.is_empty() && clips == into.body_clips(), "no memory of what was told: {clips:?}");
+        // the trunk too, which a script is not warned of
+        assert!(clips.iter().any(|(a, b, _)| a.ends_with("Spine") || b.ends_with("Spine")), "{clips:?}");
+        let gap = |of: &str| into.body_gap("anna", "Spine", of).unwrap();
+        assert!(gap("bo") < 0.02 && apart.body_gap("anna", "Spine", "bo").unwrap() > 2.0);
+        assert_eq!(into.body_gap("anna", "Spine", "nobody"), None);
     }
 
     #[test]

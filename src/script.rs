@@ -601,6 +601,8 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             }
             Step::Expect { line, name, op, value } => {
                 // what the last `stats` found can be expected too
+                // posing every skin is not done twice: the count and the list are of one look
+                let clips = (name == "bodies").then(|| world.body_clips());
                 let found = match (name.as_str(), &cost) {
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
@@ -610,7 +612,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                         | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded",
                         _,
                     ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
-                    _ => world.value(name),
+                    _ => clips.as_ref().map_or_else(|| world.value(name), |c| Some(c.len() as f32)),
                 };
                 let Some(got) = found else {
                     complain!("line {line}: no value named {name}");
@@ -628,6 +630,9 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                 if !held {
                     failed += 1;
                     say!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
+                    for (a, b, depth) in clips.iter().flatten() {
+                        say!("clip a={a} b={b} depth={depth:.2}");
+                    }
                 }
             }
         }

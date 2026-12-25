@@ -105,22 +105,26 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
         // words in quotes may hold spaces and #, so they are taken out before the comment is cut
         let (code, quoted) = match line.split_once('"') {
             Some((before, rest)) if !before.contains('#') => match rest.split_once('"') {
-                Some((quoted, after)) if after.split('#').next().unwrap_or("").trim().is_empty() => {
-                    (before, Some(quoted))
-                }
-                _ => return Err(bad()),
+                Some((quoted, after)) => (before, Some((quoted, after.split('#').next().unwrap_or("").trim()))),
+                None => return Err(bad()),
             },
             _ => (line.split('#').next().unwrap_or(""), None),
         };
-        let words: Vec<&str> = code.split_whitespace().collect();
-        if let Some(text) = quoted {
-            let there = match words.as_slice() {
-                ["expect", "text"] => true,
-                ["expect", "no", "text"] => false,
+        let mut words: Vec<&str> = code.split_whitespace().collect();
+        if let Some((quoted, after)) = quoted {
+            match (words.as_slice(), after) {
+                (["expect", "text"] | ["expect", "no", "text"], "") => {
+                    let there = words.len() == 2;
+                    steps.push(Step::ExpectText { line: line_number, text: quoted.into(), there });
+                    continue;
+                }
+                // a file name with spaces
+                (["shot"], _) => {
+                    words.push(quoted);
+                    words.extend(after.split_whitespace());
+                }
                 _ => return Err(bad()),
-            };
-            steps.push(Step::ExpectText { line: line_number, text: text.into(), there });
-            continue;
+            }
         }
         let number = |word: &str| word.parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(bad);
         let step = match words.as_slice() {
@@ -170,7 +174,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Step::Camera { line: line_number, eye: Some(Eye::Fixed(from, to)) }
             }
             ["turn", degrees] => {
-                let turn = degrees.parse::<f32>().map_err(|_| bad())?.to_radians();
+                let turn = number(degrees)?.to_radians();
                 Step::Play(Input { turn, ..Default::default() }, Vec::new(), 1)
             }
             ["expect", name, value] => expect(line_number, name, "==", value).ok_or_else(bad)?,
@@ -259,6 +263,10 @@ mod tests {
         assert!(super::parse("listen\nexpect heard.knock > 0\nexpect loop.wind >= 0.1").is_ok());
         assert!(super::parse("shot a.png 1280x720\nshot a.png raw\nshot a.png 64x64 raw").is_ok());
         assert!(super::parse("stats\nstats 1920x1080").is_ok() && super::parse("stats big").is_err());
+        assert!(super::parse("turn nan").is_err() && super::parse("turn inf").is_err());
+        let quoted = super::parse("shot \"my file.png\" 640x360 raw  # two words").unwrap();
+        assert!(matches!(quoted.as_slice(), [super::Step::Shot(file, (640, 360), true)] if file == "my file.png"));
+        assert!(super::parse("shot \"a.png\" \"b.png\"").is_err());
         assert!(super::parse("camera follow\ncamera at anna 90 -20 3\ncamera 0 1 2 3 4 5").is_ok());
         assert!(super::parse("camera at anna 90").is_err() && super::parse("shot a.png raw 64x64").is_err());
         assert!(super::parse("forward+KeyE+Digit1+F12+Space+MouseLeft+PadDPadUp 3").is_ok());

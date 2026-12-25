@@ -103,7 +103,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   `draw_border(at, size, radius, width, color)`, `draw_text(text, at, size, color)`: over the picture, later on
   top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
-  A line is not wrapped. No widgets: a button is a rectangle, a text and a test of `mouse()`.
+  `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
 - The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
   `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,

@@ -258,7 +258,7 @@ moved or removed. Its edge is a wall to walkers; one put past it falls.
 Draw again in every step: what is not drawn is gone. Places and sizes are on a screen **720 units high**, from
 its left top corner, and as wide as the window's shape makes it (`screen()`, 1280 in a script), so a layout
 holds at any window size. Colours are red, green, blue and how solid, 0 to 1. Later calls draw on top. A text's
-`size` is its em, as on the web; a line is not wrapped. There are no widgets: a button is a rectangle, a text
+`size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own. There are no widgets: a button is a rectangle, a text
 and a test of where the pointer is.
 
 ```rust
@@ -306,7 +306,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |
-| `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
+| `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |

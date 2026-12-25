@@ -86,23 +86,30 @@ fn font() -> FontRef<'static> {
     FontRef::try_from_slice(FONT).expect("the built-in font")
 }
 
-/// The letters of a line along its baseline, and the box the line takes. `size` is the em, as on
-/// the web; ab_glyph sizes a font by its full height.
+/// The letters of a text along their baselines, a new one after each `\n`, and the box they take.
+/// `size` is the em, as on the web; ab_glyph sizes a font by its full height.
 fn line(font: &FontRef, text: &str, size: f32) -> (Vec<Glyph>, Vec2) {
     let scaled = font.as_scaled(size * font.height_unscaled() / font.units_per_em().unwrap_or(1000.0));
-    let (mut x, mut last) = (0.0, None);
+    let (mut x, mut y, mut wide, mut last) = (0.0, 0.0, 0.0f32, None);
     let glyphs = text
         .chars()
-        .map(|c| {
+        .filter_map(|c| {
+            if c == '\n' {
+                (x, y, last) = (0.0, y + scaled.height() + scaled.line_gap(), None);
+            }
+            if c == '\n' || c == '\r' {
+                return None;
+            }
             let id = scaled.glyph_id(c);
             x += last.map_or(0.0, |before| scaled.kern(before, id));
-            let glyph = id.with_scale_and_position(scaled.scale(), point(x, scaled.ascent()));
+            let glyph = id.with_scale_and_position(scaled.scale(), point(x, y + scaled.ascent()));
             x += scaled.h_advance(id);
+            wide = wide.max(x);
             last = Some(id);
-            glyph
+            Some(glyph)
         })
         .collect();
-    (glyphs, Vec2::new(x, scaled.height()))
+    (glyphs, Vec2::new(wide, y + scaled.height()))
 }
 
 /// How much of each pixel the letters of a line cover, `px` pixels to the em, with `pad` pixels to
@@ -112,7 +119,7 @@ fn cut(text: &str, px: f32) -> (Vec<u8>, u32, u32, u32) {
     let (glyphs, size) = line(&font, text, px);
     let pad = (px / 8.0).ceil() as u32 + 1;
     let width = (size.x.ceil() as u32 + 2 * pad).min(WIDEST);
-    let height = size.y.ceil() as u32 + 2 * pad;
+    let height = (size.y.ceil() as u32 + 2 * pad).min(WIDEST);
     let mut cover = vec![0u8; (width * height) as usize];
     for mut glyph in glyphs {
         glyph.position.x += pad as f32;
@@ -445,6 +452,15 @@ mod tests {
             assert!(whole, "{size:?}: {corner} {scale}");
         }
         assert_eq!(screen_of(2560, 1080), Vec2::new(1706.6666, 720.0));
+    }
+
+    #[test]
+    fn a_new_line_in_text_starts_a_new_line() {
+        let world = World::new();
+        let one = world.text_size("New game", 40.0);
+        let two = world.text_size("New game\r\nNew", 40.0);
+        assert_eq!(two.x, one.x, "as wide as the widest line");
+        assert!(two.y > 1.9 * one.y, "{two} against {one}");
     }
 
     /// Through a script's `shot`, so the whole way from the game's calls to the saved picture.

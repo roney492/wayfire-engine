@@ -64,7 +64,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel) |
-| `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
+| `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |

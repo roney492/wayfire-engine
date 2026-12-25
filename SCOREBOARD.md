@@ -22,11 +22,11 @@ Godot has not been measured on this scene.
 
 | What | Wayfire |
 |---|---|
-| Game in a 1280x720 window | 60 fps (vsync), 899-932 MB |
+| Game in a 1280x720 window | 60 fps (vsync), 871-932 MB |
 | First frame, when meshes and pictures are loaded | 1.3-1.4 s |
-| A frame drawn with no window (`stats`), graphics card otherwise idle | 7 ms |
+| A frame drawn with no window (`stats`), graphics card otherwise idle | 6-7 ms |
 | Memory, physics-only test with no window | 94 MB |
-| Memory, test with `look` or `shot` | 698 MB |
+| Memory, test with `look` or `shot` | 591 MB |
 
 ## Features
 
@@ -36,7 +36,7 @@ Godot has not been measured on this scene.
 | Scripted test that reports what is on screen and what a frame costs, in text | built in, sound included | written by hand for each test | Wayfire |
 | Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames) | written by hand | Wayfire |
 | Code change to running game | about 11 s for game code, 45 s for engine code | scripts need no compile | Godot |
-| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing | global illumination and more | Godot |
+| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass | global illumination and more | Godot |
 | Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself) | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
@@ -48,7 +48,7 @@ Godot has not been measured on this scene.
 
 ## Next rows to take, in order
 
-1. Doors and other moving parts, day and night.
+1. Day and night, and more moving parts.
 2. Characters that can be posed by any action, and path finding.
 3. Indirect light.
 4. Memory: bring the window back down as features arrive.

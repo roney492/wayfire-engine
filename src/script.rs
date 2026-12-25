@@ -629,10 +629,11 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
 /// pixel, one frame after another with no screen to wait for.
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
-    let (counts, ms) = r.measure(world, width, height, 30);
+    let (counts, ms, parts) = r.measure_passes(world, width, height, 30);
+    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
     let software = if r.software.is_some() { " software=true" } else { "" };
     let line = format!(
-        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{software}",
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{parts}{software}",
         world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
     );
     Some((counts, line))

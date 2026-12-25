@@ -63,6 +63,7 @@ struct Surface {
 const PI = 3.14159265;
 const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
+const HAIR = 64u;    // and this: how far its hair has swung is just before them, after that
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -164,6 +165,7 @@ struct Pull {
     @location(9) first: u32,    // where its thing's bones begin
     @location(10) bones: vec4u,
     @location(11) weights: vec4f,
+    @location(12) hair: f32,  // how much of the swing of its thing's hair it takes
 }
 
 // The vertex carried by the weighted mix of its bones.
@@ -173,6 +175,9 @@ fn bent(in: In, pull: Pull) -> In {
         + bones[at.z] * pull.weights.z + bones[at.w] * pull.weights.w;
     var out = in;
     out.pos = (blend * vec4f(in.pos, 1.0)).xyz;
+    if (in.thing.y & HAIR) != 0u {
+        out.pos += bones[pull.first - 1u][0].xyz * pull.hair;
+    }
     out.normal = (blend * vec4f(in.normal, 0.0)).xyz;
     return out;
 }
@@ -216,7 +221,7 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
     out.uv = at.uv;
     out.thing = at.thing;
     if (in.thing.y & WORN) != 0u {
-        let worn = bones[pull.first - 1u];
+        let worn = bones[pull.first - select(1u, 2u, (in.thing.y & HAIR) != 0u)];
         out.worn = worn[0];
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }

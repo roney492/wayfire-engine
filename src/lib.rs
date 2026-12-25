@@ -8,6 +8,7 @@ mod body;
 mod day;
 mod front;
 mod garment;
+mod hair;
 mod hud;
 mod live;
 mod render;

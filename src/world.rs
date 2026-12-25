@@ -89,6 +89,8 @@ pub struct Mesh {
     pub(crate) pulled: Vec<Pulled>,
     /// A skinned mesh's body, a capsule to a bone, for the script watcher.
     pub(crate) parts: Vec<crate::body::Part>,
+    /// How its hair swings, from `Skin::grow_hair`.
+    pub(crate) hair: Option<crate::hair::Hair>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -97,6 +99,8 @@ pub struct Mesh {
 pub(crate) struct Pulled {
     pub(crate) bones: [u16; 4],
     pub(crate) weights: [f32; 4],
+    /// How much of the swing of its thing's hair it takes: 0 for what is not hair.
+    pub(crate) hair: f32,
 }
 
 /// A run of a mesh's indices, and the ball round what it draws.
@@ -108,7 +112,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None }
     }
 
     /// A box; its picture repeats every two metres.
@@ -347,6 +351,8 @@ pub(crate) struct Thing {
     pub bones: Vec<Mat4>,
     /// What a character's clothes have been through.
     pub worn: crate::Worn,
+    /// Where its hair has swung to.
+    pub sway: crate::hair::Sway,
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -944,7 +950,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
         self.still += 1;
     }
 
@@ -953,7 +959,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -980,7 +986,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -1186,7 +1192,7 @@ impl World {
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -1665,6 +1671,10 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        // after the game has posed and placed them
+        if !self.paused {
+            self.swing_hair();
+        }
         self.sound_around();
         while let Some((name, what)) = self.told.pop_first() {
             self.mistake(format!("tell {name} {what}: the game does not ask for {name}"));
@@ -2187,6 +2197,8 @@ impl World {
             "line" => return found.map(|i| self.things[i].worn.line),
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
+            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.off.length()),
+            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.off.x),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -2219,6 +2231,9 @@ impl World {
             print.add(thing.mesh as u64);
             print.add(thing.look as u64);
             thing.bones.iter().for_each(|bone| print.floats(&bone.to_cols_array()));
+            if self.meshes[thing.mesh].hair.is_some() {
+                print.floats(&thing.sway.shift.to_array());
+            }
         }
         for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));

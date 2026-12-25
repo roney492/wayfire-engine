@@ -31,6 +31,9 @@ pub(crate) struct Draw {
     at: Vec2,
     size: Vec2,
     color: [f32; 4],
+    /// How round the corners are, and how wide the edge; an edge of 0 fills the box.
+    radius: f32,
+    edge: f32,
     /// The words and their size; none is a flat rectangle.
     text: Option<(String, f32)>,
 }
@@ -112,13 +115,26 @@ impl World {
     /// A flat rectangle over the picture, its left top corner at `at`, until the next step. `color`
     /// is red, green, blue and how solid it is, each 0 to 1. What is drawn later is on top.
     pub fn draw_rect(&mut self, at: Vec2, size: Vec2, color: [f32; 4]) {
-        self.hud.draws.push(Draw { at, size, color, text: None });
+        self.draw_round_rect(at, size, 0.0, color);
+    }
+
+    /// A rectangle with its corners rounded by `radius`; half its height or more makes a pill, and
+    /// a square that round a disc.
+    pub fn draw_round_rect(&mut self, at: Vec2, size: Vec2, radius: f32, color: [f32; 4]) {
+        self.hud.draws.push(Draw { at, size, color, radius, edge: 0.0, text: None });
+    }
+
+    /// Just the edge of such a rectangle, `width` wide and inside it.
+    pub fn draw_border(&mut self, at: Vec2, size: Vec2, radius: f32, width: f32, color: [f32; 4]) {
+        if width > 0.0 {
+            self.hud.draws.push(Draw { at, size, color, radius, edge: width, text: None });
+        }
     }
 
     /// A line of text, its left top corner at `at` and `size` units to the em, until the next step.
     pub fn draw_text(&mut self, text: &str, at: Vec2, size: f32, color: [f32; 4]) {
         let taken = self.text_size(text, size);
-        self.hud.draws.push(Draw { at, size: taken, color, text: Some((text.into(), size)) });
+        self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text: Some((text.into(), size)) });
     }
 
     /// The width and height a line of text takes, to centre it or to draw a box round it.
@@ -193,7 +209,7 @@ fn linear(c: f32) -> f32 {
 impl Painter {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Painter {
         let shader = device.create_shader_module(wgpu::include_wgsl!("hud.wgsl"));
-        let per_box = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4];
+        let per_box = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,
@@ -202,7 +218,7 @@ impl Painter {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<[f32; 8]>() as u64,
+                    array_stride: size_of::<[f32; 12]>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &per_box,
                 })],
@@ -233,7 +249,7 @@ impl Painter {
         let (scale, corner) = fit(hud.screen, size);
         let pixels = Vec2::new(size.0 as f32, size.1 as f32);
         let mut before = std::mem::take(&mut self.lines);
-        let (mut boxes, mut covers) = (Vec::<[f32; 8]>::new(), Vec::new());
+        let (mut boxes, mut covers) = (Vec::<[f32; 12]>::new(), Vec::new());
         for draw in &hud.draws {
             let at = corner + draw.at * scale;
             // whole pixels, so that edges are sharp and letters are not smeared over two
@@ -265,7 +281,10 @@ impl Painter {
             let [r, g, b] = if self.format.remove_srgb_suffix() != self.format { [r, g, b].map(linear) } else { [r, g, b] };
             let low = from / pixels * 2.0 - 1.0;
             let span = extent / pixels * 2.0;
-            boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a]);
+            // the corners and the edge in pixels, for the shader; letters have neither
+            let radius = (draw.radius * scale).min(extent.min_element() * 0.5).max(0.0);
+            let edge = if draw.edge > 0.0 { (draw.edge * scale).max(1.0) } else { 0.0 };
+            boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a, extent.x, extent.y, radius, edge]);
             covers.push(cover);
         }
         if boxes.is_empty() {
@@ -323,9 +342,11 @@ mod tests {
         let big_soft = big.iter().filter(|&&v| v > 20 && v < 235).count();
         assert!(big_soft < 3 * soft, "soft edges grow with the outline, not the area: {soft} to {big_soft}");
         // arrows are in the font, and a letter it lacks shows as a box rather than nothing
-        for text in ["\u{2190}", "\u{2192}", "\u{25b6}"] {
-            assert!(cut(text, 24.0).0.iter().any(|&v| v > 0), "{text}");
+        for c in ['\u{2190}', '\u{2192}', '\u{00d7}'] {
+            assert_ne!(font().glyph_id(c).0, 0, "{c}");
         }
+        assert_eq!(font().glyph_id('\u{25b6}').0, 0);
+        assert!(cut("\u{25b6}", 24.0).0.iter().any(|&v| v > 0));
     }
 
     #[test]
@@ -365,6 +386,9 @@ mod tests {
             w.draw_rect(at(200.0, 0.0), at(200.0, 200.0), [0.0, 0.0, 0.0, 0.5]);
             w.draw_rect(at(0.0, 200.0), at(400.0, 200.0), [0.0, 0.0, 0.0, 1.0]);
             w.draw_rect(at(400.0, 0.0), at(200.0, 200.0), [0.8, 0.4, 0.2, 1.0]);
+            // a disc, and the edge of a rounded box
+            w.draw_round_rect(at(600.0, 200.0), at(200.0, 200.0), 100.0, [0.0, 0.0, 0.0, 1.0]);
+            w.draw_border(at(800.0, 200.0), at(200.0, 200.0), 40.0, 20.0, [0.0, 0.0, 0.0, 1.0]);
             w.draw_text("HHHH", at(20.0, 240.0), 100.0, WHITE);
         });
         let file = "hud_shot_test.png";
@@ -378,6 +402,11 @@ mod tests {
         let shade = pixel(300, 100)[0];
         assert!((126..=129).contains(&shade), "half black over white is mid grey, not {shade}");
         assert_eq!(pixel(10, 390), [0, 0, 0, 255]);
+        let sky = |p: [u8; 4]| p[2] > 100;
+        assert_eq!(pixel(700, 300), [0, 0, 0, 255]);
+        assert!(sky(pixel(610, 210)) && sky(pixel(790, 390)), "a disc has no corners");
+        assert_eq!(pixel(900, 208), [0, 0, 0, 255], "the edge is drawn");
+        assert!(sky(pixel(900, 300)) && sky(pixel(804, 204)), "and nothing within it or past its corner");
         let letters: Vec<u8> = (10..200).flat_map(|x| (120..180).map(move |y| (x, y)))
             .map(|(x, y)| picture.get_pixel(x, y).0[0])
             .collect();

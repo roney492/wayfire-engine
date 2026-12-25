@@ -62,7 +62,8 @@ world.on_step(|world| {
   pace; walkers go straight and slide round what they meet, with no path finding. `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
-  and say whether there was one. A walker's feet go to `pose`. The ground stays. A fixed thing that has
+  and say whether there was one. A walker's feet go to `pose` and it faces the way `pose` is turned.
+  `thing_pose(name)` reads it back. The ground stays. A fixed thing that has
   moved casts no shadow beyond 45 m.
 - `set_speeds(name, walk, run, jump)`: metres a second.
 - `camera.yaw`, `.pitch` (kept within -1.2 to 0.6), `.distance`, `.height`; `camera.fixed = Some((eye,
@@ -72,19 +73,25 @@ world.on_step(|world| {
 
 Draw in `on_step`, every step: what is not drawn again is gone.
 
-- `draw_rect(at, size, [r, g, b, a])`, `draw_text(text, at, size, [r, g, b, a])`: over the picture, later on
+- `draw_rect(at, size, [r, g, b, a])`, `draw_round_rect(at, size, radius, color)`,
+  `draw_border(at, size, radius, width, color)`, `draw_text(text, at, size, color)`: over the picture, later on
   top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   A line is not wrapped. No widgets: a button is a rectangle, a text and a test of `mouse()`.
-- The font is Fira Sans Medium, with arrows but no `▶`; what it lacks shows as a box.
+- The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
   `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.
 - `left_stick()`, `right_stick()` (right and up positive), `mouse()` (screen units, `None` until over the
   window), `wheel()` (notches this step, away positive), clicks as `pressed("MouseLeft")`.
 - `free_mouse = true` shows the pointer, lets it leave and stops it turning the camera; `false` grabs it again.
-- `quit()` closes the window. The window's own close button does not tell the game.
-- The world does not stop for a menu. Saving is the game's: write a file.
+- `controls.look_speed` and `controls.invert_stick_y` are a settings screen's; `fullscreen = true` fills the screen.
+- `quit()` closes the window. When the player closes it, `closing()` is true for one last step: save then.
+- `paused = true` stops the world behind a menu: walkers, physics and clips stand still, `hits()` is empty, keys
+  are read and `on_step` runs. **Your own `on_step` code must check `paused`** where it animates or makes sounds.
+  Let the world run a second before pausing it, so that what was put just above the ground has landed.
+- Saving is the game's: write a file. `thing_pose(name)` says where a thing or walker is, `move_thing` puts it
+  back, and a thing that is gone has no pose. Under `--run`, use a folder of the run's own, not the player's.
 
 ## Meshes and models
 

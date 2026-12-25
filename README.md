@@ -28,7 +28,7 @@
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text and see-through rectangles over the picture, sharp at any window size; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -163,11 +163,17 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
 | `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
+| `thing_pose("crate0")` | where a thing or a walker is, as `move_thing` takes it back: for saving a game |
+| `paused = true` | walkers, physics and clip checks stop; keys are read, `on_step` runs and the picture still moves |
 | `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
 | `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
+| `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
+| `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
+| `fullscreen = true` | fill the screen with the window |
+| `closing()` | true for one last step when the player closes the window: save then |
 | `left_stick()`, `right_stick()` | a pad's sticks past their dead zone, right and up positive |
 | `mouse()`, `wheel()` | where the pointer is on the screen, and the wheel's notches this step |
 | `free_mouse = true` | show the pointer and let it go; it no longer turns the camera |
@@ -195,7 +201,7 @@ let (mut paused, health) = (false, 73.0);
 world.on_step(move |world| {
     if world.pressed("Escape") || world.pressed("PadStart") {
         paused = !paused;
-        (world.free_mouse, world.controls.on) = (paused, !paused);
+        (world.free_mouse, world.paused) = (paused, paused);
     }
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(300.0, 14.0), [0.0, 0.0, 0.0, 0.5]);
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(3.0 * health, 14.0), [0.9, 0.3, 0.25, 1.0]);
@@ -212,8 +218,9 @@ world.on_step(move |world| {
 });
 ```
 
-The world keeps running behind a menu; `controls.on = false` only stops the player and the camera. A game saves
-by writing its own files: the engine adds nothing and is in the way of nothing.
+`paused` stops the world behind a menu; `controls.on = false` alone only stops the player and the camera while
+the world runs on. A sound with no place, such as a menu's click, is `play("click", None, 1.0)`. A game saves by
+writing its own files, with `thing_pose` to say where things are and `closing` to save on the way out.
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
 
@@ -228,13 +235,14 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
 | `read` | each line of text on screen: where, how big and what it says |
+| `close` | what the window's close button does: one last step, then no more |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

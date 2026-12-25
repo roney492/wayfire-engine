@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use image::RgbaImage;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
-use rapier3d::glamx::{Mat4, Vec2, Vec3};
+use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
 use rapier3d::prelude::*;
 
 use crate::hud::Hud;
@@ -17,6 +17,8 @@ pub const DT: f32 = 1.0 / 60.0;
 const TILE: usize = 64;
 /// The character controller keeps the capsule this far off the floor: 1% of its height.
 const HOVER: f32 = 0.018;
+/// Where a walker's middle is put above the floor its feet are moved to.
+const MIDDLE: f32 = 0.92;
 /// Overlap a player would see, in metres.
 const CLIP_DEPTH: f32 = 0.03;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
@@ -337,6 +339,10 @@ pub struct Controls {
     /// False stops every control of the player and the camera, sticks and mouse too, for a menu.
     /// The game can still read all of them.
     pub on: bool,
+    /// How fast the mouse and the right stick turn the camera: 1 as it comes, 2 twice that.
+    pub look_speed: f32,
+    /// True makes the right stick pushed up look down.
+    pub invert_stick_y: bool,
     pub forward: Vec<String>,
     pub back: Vec<String>,
     pub left: Vec<String>,
@@ -350,6 +356,8 @@ impl Default for Controls {
         let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect();
         Controls {
             on: true,
+            look_speed: 1.0,
+            invert_stick_y: false,
             forward: names(&["KeyW"]),
             back: names(&["KeyS"]),
             left: names(&["KeyA"]),
@@ -361,6 +369,11 @@ impl Default for Controls {
 }
 
 type Animator = Box<dyn FnMut(&mut World)>;
+
+/// A yaw as degrees from -180 to 180.
+fn degrees(yaw: f32) -> f32 {
+    (yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
+}
 
 /// How to get a picture's pixels: asked when it is first drawn, and the pixels are not kept, so a
 /// run that draws nothing decodes nothing.
@@ -398,6 +411,12 @@ pub struct World {
     /// True shows the mouse pointer and lets it leave the window, for a menu; it then does not turn
     /// the camera. False, as at the start, hides it and keeps it in the window.
     pub free_mouse: bool,
+    /// True stops walkers, physics, clip checks and hits, as behind a menu. Keys and the pointer
+    /// are still read, `on_step` still runs and may draw, and the picture still moves.
+    pub paused: bool,
+    /// True fills the screen with the window.
+    pub fullscreen: bool,
+    pub(crate) closing: bool,
     pub(crate) quitting: bool,
     /// The left and right stick, past their dead zone.
     pub(crate) sticks: [Vec2; 2],
@@ -701,6 +720,21 @@ impl World {
         self.walker_motion("player")
     }
 
+    /// Where the thing of this name is, as `move_thing` would take it back: the origin of its mesh
+    /// and how it is turned; for a walker its feet and the way it faces. None for the ground.
+    pub fn thing_pose(&self, name: &str) -> Option<Pose> {
+        let thing = self.things.iter().find(|t| t.name == name && t.look != Look::Ground)?;
+        let body = &self.physics.bodies[thing.body];
+        if let Some(w) = self.walkers.iter().find(|w| w.body == thing.body) {
+            return Some(Pose::from_parts(body.translation() - Vec3::Y * MIDDLE, Quat::from_rotation_y(w.facing)));
+        }
+        if body.is_dynamic() {
+            return Some(*body.position());
+        }
+        let (_, turned, at) = thing.local.to_scale_rotation_translation();
+        Some(*body.position() * Pose::from_parts(at, turned))
+    }
+
     /// Put the thing of this name somewhere else: the origin of its mesh goes to `to`, turned as
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
@@ -709,7 +743,9 @@ impl World {
         };
         let body = &mut self.physics.bodies[thing.body];
         if let Some(w) = self.walkers.iter_mut().find(|w| w.body == thing.body) {
-            let middle = Pose::from_translation(to.translation + Vec3::Y * 0.92);
+            let middle = Pose::from_translation(to.translation + Vec3::Y * MIDDLE);
+            let ahead = to.rotation * Vec3::Z;
+            w.facing = ahead.x.atan2(ahead.z);
             body.set_position(middle, true);
             // it looks about from its collider, which otherwise follows only at the next step
             self.physics.colliders[w.collider].set_position(middle);
@@ -776,6 +812,19 @@ impl World {
         self.quitting = true;
     }
 
+    /// True for the one step after the player has asked to close the window: a game saves then.
+    /// The window goes when that step ends.
+    pub fn closing(&self) -> bool {
+        self.closing
+    }
+
+    /// What the window's close button does.
+    pub(crate) fn close(&mut self) {
+        self.closing = true;
+        self.step(&Input::default());
+        self.quitting = true;
+    }
+
     /// The left stick of a pad, right and up positive: no longer than 1, and zero at rest.
     pub fn left_stick(&self) -> Vec2 {
         self.sticks[0]
@@ -809,8 +858,8 @@ impl World {
         input.right = (input.right + axis(&controls.right, &controls.left) + walk.x).clamp(-1.0, 1.0);
         input.run |= any(&controls.run);
         input.jump |= any(&controls.jump);
-        input.turn += look.x * TURN * DT;
-        input.look += look.y * TILT * DT;
+        input.turn += look.x * TURN * DT * controls.look_speed;
+        input.look += look.y * TILT * DT * controls.look_speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
         input
     }
 
@@ -825,11 +874,16 @@ impl World {
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
-        let input = self.controlled(*input);
-        self.walk(&input);
-        self.physics.step();
-        self.check_clips();
-        self.find_hits();
+        if self.paused {
+            // what was struck has been told, and is not struck again
+            self.hits.clear();
+        } else {
+            let input = self.controlled(*input);
+            self.walk(&input);
+            self.physics.step();
+            self.check_clips();
+            self.find_hits();
+        }
         self.grow_grass();
         let mut animators = std::mem::take(&mut self.animators);
         for animate in &mut animators {
@@ -1018,7 +1072,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now) ...
+    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen` ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         if let Some(sound) = name.strip_prefix("heard.") {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
@@ -1032,13 +1086,17 @@ impl World {
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
+            "paused" => return Some(self.paused as u8 as f32),
+            "fullscreen" => return Some(self.fullscreen as u8 as f32),
+            "camera.yaw" => return Some(degrees(self.camera.yaw)),
+            "camera.pitch" => return Some(self.camera.pitch.to_degrees()),
             _ => {}
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
         match axis {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
-            "facing" => return self.walker(thing).map(|w| (w.facing.to_degrees() + 180.0).rem_euclid(360.0) - 180.0),
+            "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
         }
@@ -1282,6 +1340,83 @@ mod tests {
         let script = "wait 60\nKeyW 30\nforward+run+jump 30\nstick left 0 1\nstick right 1 0\nturn 90\n\
                       wait 60\nexpect z 0\nexpect x 0\nexpect grounded true\nstick left 0 0\n\
                       stick right 0 0\nwait 100\nforward 60\nexpect z > 1.7\nexpect x 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn where_a_thing_is_can_be_read_and_given_back() {
+        let mut world = flat();
+        world.add_box("crate", Vec3::new(0.0, 0.5, 3.0), Vec3::splat(0.5), [1.0; 3], true);
+        world.add_box("post", Vec3::new(5.0, 1.0, 4.0), Vec3::ONE, [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        for _ in 0..90 {
+            world.step(&Input { forward: 1.0, right: 0.2, ..Default::default() });
+        }
+        let names = ["crate", "post", "player"];
+        let left = names.map(|n| world.thing_pose(n).expect(n));
+        assert!(left[0].translation.z > 3.1, "the crate was pushed: {}", left[0].translation);
+        assert!(left[1].translation.abs_diff_eq(Vec3::new(5.0, 1.0, 4.0), 1e-5));
+        assert!(left[2].translation.y.abs() < 0.01, "a walker's place is its feet: {}", left[2].translation);
+        for name in names {
+            assert!(world.move_thing(name, Pose::from_translation(Vec3::new(-6.0, 3.0, -6.0))));
+        }
+        for (name, pose) in names.into_iter().zip(left) {
+            assert!(world.move_thing(name, pose));
+            let back = world.thing_pose(name).expect(name);
+            assert!(back.translation.abs_diff_eq(pose.translation, 1e-4), "{name}: {} {}", back.translation, pose.translation);
+            assert!(back.rotation.angle_between(pose.rotation) < 1e-3, "{name} is turned back");
+        }
+        assert!(world.thing_pose("ground").is_none() && world.thing_pose("nothing").is_none());
+    }
+
+    #[test]
+    fn a_paused_world_stands_still_but_is_still_read() {
+        let mut world = flat();
+        world.add_box("crate", Vec3::new(0.0, 3.0, 3.0), Vec3::splat(0.5), [1.0; 3], true);
+        world.add_player(Vec3::ZERO, 0.0);
+        world.on_step(|w| {
+            if w.pressed("KeyP") {
+                w.paused = !w.paused;
+            }
+        });
+        let script = "KeyP 1\nexpect paused true\nforward+run+jump 60\nturn 90\nwait 60\nexpect z 0\n\
+                      expect camera.yaw 0\nexpect crate.y > 2.9\nKeyP 1\nexpect paused false\nwait 90\n\
+                      forward 30\nturn 90\nexpect camera.yaw -90\nexpect crate.y < 0.6\nexpect z > 0.5";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn the_right_stick_looks_as_fast_and_the_way_the_game_says() {
+        let looked = |speed, invert| {
+            let mut world = flat();
+            world.add_player(Vec3::ZERO, 0.0);
+            world.camera.pitch = 0.0;
+            (world.controls.look_speed, world.controls.invert_stick_y) = (speed, invert);
+            world.sticks[1] = Vec2::new(0.5, 0.5);
+            for _ in 0..30 {
+                world.step(&Input::default());
+            }
+            (world.value("camera.yaw").unwrap(), world.value("camera.pitch").unwrap())
+        };
+        let (yaw, pitch) = looked(1.0, false);
+        assert!(yaw < -30.0 && pitch > 20.0, "{yaw} {pitch}");
+        let (fast, inverted) = looked(2.0, true);
+        assert!((fast - 2.0 * yaw).abs() < 0.01 && inverted < -30.0, "{fast} {inverted}");
+    }
+
+    #[test]
+    fn a_game_is_told_the_window_is_closing() {
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.add_sound("saved", ["a.wav"]);
+        world.on_step(|w| {
+            if w.closing() {
+                w.play("saved", Vec3::ZERO, 1.0);
+            }
+        });
+        // one step to say so, and nothing is played on after it
+        let script = "wait 10\nexpect heard.saved 0\nclose\nexpect heard.saved 1\nexpect quit true\n\
+                      wait 30\nclose\nexpect heard.saved 1\nexpect frame 11";
         assert_eq!(run_script(world, script), 0);
     }
 

@@ -50,9 +50,10 @@ impl World {
         self.sounds.known.insert(name.into(), Sound { files, played: 0 });
     }
 
-    /// Play a sound once at a place; `volume` is 0 to 1.
-    pub fn play(&mut self, name: &str, at: Vec3, volume: f32) {
-        let (distance, volume, pan) = self.hearing(Some(at), volume);
+    /// Play a sound once at a place, or `None` for one that is not anywhere, as a menu's click;
+    /// `volume` is 0 to 1.
+    pub fn play(&mut self, name: &str, at: impl Into<Option<Vec3>>, volume: f32) {
+        let (distance, volume, pan) = self.hearing(at.into(), volume);
         let frame = self.frame;
         let Some(sound) = self.sounds.known.get_mut(name) else {
             return eprintln!("no sound named {name}");
@@ -165,6 +166,9 @@ mod tests {
         assert!(heard[1].pan < -0.8, "a sound on the left has pan {}", heard[1].pan);
         assert_eq!(world.value("heard.knock"), Some(3.0));
         assert_eq!(world.value("heard.nothing"), None, "a mistyped name is not a count of zero");
+        world.play("knock", None, 0.6);
+        let click = world.sounds.new.last().expect("played");
+        assert_eq!((click.distance, click.volume, click.pan), (0.0, 0.6, 0.0));
 
         assert_eq!(world.value("loop.knock"), Some(0.0));
         world.set_loop("knock", None, 0.3);

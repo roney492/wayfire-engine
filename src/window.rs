@@ -12,7 +12,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 use crate::hud::{on_screen, screen_of};
 use crate::sound::Output;
@@ -36,7 +36,8 @@ fn looked(world: &World, (x, y): (f32, f32)) -> Input {
     if world.free_mouse {
         return Input::default();
     }
-    Input { turn: x * 0.0025, look: -y * 0.0025, ..Default::default() }
+    let speed = 0.0025 * world.controls.look_speed;
+    Input { turn: x * speed, look: -y * speed, ..Default::default() }
 }
 
 /// The wheel's notches; a touchpad gives pixels, of which forty are taken for one.
@@ -51,6 +52,11 @@ fn notches(delta: MouseScrollDelta) -> f32 {
 fn point(window: &Window, free: bool) {
     let _ = window.set_cursor_grab(if free { CursorGrabMode::None } else { CursorGrabMode::Confined });
     window.set_cursor_visible(free);
+}
+
+/// Fill the screen with the window, or put it back.
+fn fill(window: &Window, full: bool) {
+    window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
 }
 
 /// A key going down or up. True closes the window.
@@ -91,8 +97,9 @@ struct App {
     world: World,
     screen: Option<Screen>,
     mouse: (f32, f32),
-    /// Whether the pointer was last left free.
+    /// Whether the pointer was last left free, and the window filling the screen.
     freed: bool,
+    filled: bool,
     pads: Option<Gilrs>,
     audio: Option<Output>,
     last: Instant,
@@ -133,9 +140,11 @@ impl ApplicationHandler for App {
         let depth = renderer.depth_view(config.width, config.height);
         let color = renderer.color_view(config.width, config.height);
         self.freed = self.world.free_mouse;
+        self.filled = self.world.fullscreen;
         if self.stop_after.is_none() {
-            // a check run leaves the mouse alone
+            // a check run leaves the mouse and the screen alone
             point(&window, self.freed);
+            fill(&window, self.filled);
         }
         self.world.hud.screen = screen_of(config.width, config.height);
         self.screen = Some(Screen { window, surface, config, renderer, color, depth });
@@ -157,7 +166,10 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         let Some(screen) = &mut self.screen else { return };
         match event {
-            WindowEvent::CloseRequested => events.exit(),
+            WindowEvent::CloseRequested => {
+                self.world.close();
+                events.exit();
+            }
             WindowEvent::Focused(false) => self.world.keys_down.clear(),
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
@@ -176,6 +188,7 @@ impl ApplicationHandler for App {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && key(&mut self.world, code, event.state == ElementState::Pressed)
                 {
+                    self.world.close();
                     events.exit();
                 }
             }
@@ -223,6 +236,12 @@ impl ApplicationHandler for App {
                     self.mouse = (0.0, 0.0);
                     if self.stop_after.is_none() {
                         point(&screen.window, self.freed);
+                    }
+                }
+                if self.world.fullscreen != self.filled {
+                    self.filled = self.world.fullscreen;
+                    if self.stop_after.is_none() {
+                        fill(&screen.window, self.filled);
                     }
                 }
                 let heard = std::mem::take(&mut self.world.sounds.new);
@@ -275,6 +294,7 @@ pub(crate) fn open(world: World) {
         screen: None,
         mouse: (0.0, 0.0),
         freed: false,
+        filled: false,
         pads: None,
         audio: None,
         last: Instant::now(),
@@ -368,6 +388,10 @@ mod tests {
         world.free_mouse = true;
         let free = looked(&world, (100.0, -40.0));
         assert_eq!((free.turn, free.look), (0.0, 0.0));
+        world.free_mouse = false;
+        world.controls.look_speed = 2.0;
+        let fast = looked(&world, (100.0, -40.0));
+        assert!((fast.turn - 2.0 * held.turn).abs() < 1e-6 && (fast.look - 2.0 * held.look).abs() < 1e-6);
 
         // the wheel adds up between steps and is told for one
         assert_eq!(notches(MouseScrollDelta::PixelDelta((0.0, -80.0).into())), -2.0);

@@ -16,6 +16,8 @@ enum Step {
     Look,
     Stats,
     Listen,
+    /// What the window's close button does.
+    Close,
     Shot(String, (u32, u32)),
     Expect { line: usize, name: String, op: String, value: f32 },
     /// The lines of text on screen.
@@ -102,6 +104,7 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["stats"] => Step::Stats,
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
+            ["close"] => Step::Close,
             ["mouse", x, y] => Step::Mouse(Vec2::new(number(x)?, number(y)?)),
             ["stick", side @ ("left" | "right"), x, y] => {
                 Step::Stick(usize::from(*side == "right"), dead_zone(number(x)?, number(y)?))
@@ -323,6 +326,12 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 cost = Some(stats);
             }
             Step::Listen => listen(&mut world),
+            Step::Close => {
+                if !world.quitting {
+                    world.close();
+                    println!("quit frame={}", world.frame);
+                }
+            }
             Step::Mouse(at) => world.mouse = Some(*at),
             Step::Stick(side, at) => world.sticks[*side] = *at,
             Step::Wheel(notches) => world.wheel_new += notches,

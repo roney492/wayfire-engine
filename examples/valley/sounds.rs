@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use wayfire_engine::math::Vec3;
-use wayfire_engine::{Bed, Cues, DT, Footsteps, Group, Music, Surface, Voices, When, World};
+use wayfire_engine::{Bed, Cues, DT, Footsteps, Group, Music, Underfoot, Voices, When, World};
 
 use super::Valley;
 
@@ -37,16 +37,16 @@ fn takes(assets: &Path, clip: &str, count: usize) -> impl Iterator<Item = PathBu
     (1..=count).map(move |n| assets.join("sounds").join(file(n)))
 }
 
-fn underfoot(world: &World, at: Vec3) -> Surface {
+fn underfoot(world: &World, at: Vec3) -> Underfoot {
     match world.name_below(at + Vec3::Y * 0.3) {
         // the water's edge is wet
-        Some("ground") if at.y < 0.15 => Surface { wet: 0.6, ..Surface::outdoors("step_sand") },
-        Some("ground") if at.y < SAND => Surface::outdoors("step_sand"),
-        Some("ground") if at.y > SNOW => Surface::outdoors("step_snow"),
-        Some("ground") | None => Surface::outdoors("step_grass"),
-        Some("rock") => Surface::outdoors("step_rock"),
+        Some("ground") if at.y < 0.15 => Underfoot { wet: 0.6, ..Underfoot::outdoors("step_sand") },
+        Some("ground") if at.y < SAND => Underfoot::outdoors("step_sand"),
+        Some("ground") if at.y > SNOW => Underfoot::outdoors("step_snow"),
+        Some("ground") | None => Underfoot::outdoors("step_grass"),
+        Some("rock") => Underfoot::outdoors("step_rock"),
         // crates, barrels, the stool, the cabin
-        Some(_) => Surface::outdoors("step_wood"),
+        Some(_) => Underfoot::outdoors("step_wood"),
     }
 }
 

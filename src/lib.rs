@@ -31,7 +31,7 @@ pub use render::{Renderer, Stats};
 pub use scenery::Solid;
 pub use script::run_script;
 pub use skin::{Bone, Clip, Skin};
-pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Surface, Voices, Volumes, When};
+pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
 pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};

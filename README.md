@@ -343,8 +343,8 @@ let audio = &mut world.audio;
 audio.footsteps = Some(Footsteps {
     snow: "snow".into(), wet: "squelch".into(), wade: "wade".into(), stroke: "stroke".into(), land: "land".into(),
     ..Footsteps::new(|world, at| match world.name_below(at + Vec3::Y * 0.3) {
-        Some("floor") => Surface::indoors("boards"),
-        _ => Surface::outdoors("grass"),
+        Some("floor") => Underfoot::indoors("boards"),
+        _ => Underfoot::outdoors("grass"),
     })
 });
 audio.beds = vec![Bed::new("wind", When::Wind, 0.6), Bed::new("rain", When::Rain, 0.7), Bed::new("crickets", When::Night, 0.2)];

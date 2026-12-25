@@ -28,7 +28,7 @@ use around::Around;
 pub use around::{Bed, Music, Voices, When};
 pub use cues::Cues;
 pub use mix::{Audio, Group, Outside, Volumes};
-pub use steps::{Footsteps, Surface};
+pub use steps::{Footsteps, Underfoot};
 use steps::Tread;
 
 /// Nearer the camera than this a sound is at its full volume; farther, it falls as one over distance.

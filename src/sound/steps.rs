@@ -22,7 +22,7 @@ const JUMP: u32 = 15;
 
 /// What a foot comes down on.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Surface {
+pub struct Underfoot {
     /// The sound of a step on it; an empty name is none.
     pub sound: String,
     /// Under the open sky: rain wets it and snow lies on it.
@@ -31,17 +31,17 @@ pub struct Surface {
     pub wet: f32,
 }
 
-impl Surface {
-    pub fn outdoors(sound: &str) -> Surface {
-        Surface { sound: sound.into(), open: true, wet: 0.0 }
+impl Underfoot {
+    pub fn outdoors(sound: &str) -> Underfoot {
+        Underfoot { sound: sound.into(), open: true, wet: 0.0 }
     }
 
-    pub fn indoors(sound: &str) -> Surface {
-        Surface { open: false, ..Surface::outdoors(sound) }
+    pub fn indoors(sound: &str) -> Underfoot {
+        Underfoot { open: false, ..Underfoot::outdoors(sound) }
     }
 }
 
-type Under = Box<dyn Fn(&World, Vec3) -> Surface>;
+type Under = Box<dyn Fn(&World, Vec3) -> Underfoot>;
 
 /// Steps for the player and every walker. The names are those of sounds; an empty one is not played.
 pub struct Footsteps {
@@ -60,7 +60,7 @@ pub struct Footsteps {
 }
 
 impl Footsteps {
-    pub fn new(surface: impl Fn(&World, Vec3) -> Surface + 'static) -> Footsteps {
+    pub fn new(surface: impl Fn(&World, Vec3) -> Underfoot + 'static) -> Footsteps {
         let none = String::new;
         Footsteps {
             surface: Box::new(surface),
@@ -265,8 +265,8 @@ mod tests {
             stroke: "stroke".into(),
             land: "land".into(),
             ..Footsteps::new(|world, at| match world.name_below(at + Vec3::Y * 0.3) {
-                Some("deck") => Surface::indoors("boards"),
-                _ => Surface::outdoors("grass"),
+                Some("deck") => Underfoot::indoors("boards"),
+                _ => Underfoot::outdoors("grass"),
             })
         });
         world

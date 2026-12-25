@@ -457,7 +457,7 @@ mod tests {
                 w.audio.music = Some(Music { first: 1.0, ..Music::new("tune", 1.0) });
                 let (sound, places) = ("bird".into(), vec![Vec3::Y * 20.0]);
                 w.audio.voices = vec![Voices { sound, places, when: When::Day, every: 1.0, volume: 1.0 }];
-                w.audio.footsteps = Some(super::super::Footsteps::new(|_, _| super::super::Surface::outdoors("step")));
+                w.audio.footsteps = Some(super::super::Footsteps::new(|_, _| super::super::Underfoot::outdoors("step")));
             }
             let input = Input { forward: 1.0, run: true, ..Default::default() };
             (0..900).for_each(|_| w.step(&input));

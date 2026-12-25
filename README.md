@@ -28,11 +28,11 @@
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
-| 📦 **Models** | glTF with their base and vertex colours and their colour and normal maps, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
+| 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
@@ -41,6 +41,7 @@
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
+| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native
@@ -76,16 +77,28 @@ folder, so it does not touch a player's saves (of a game that finds its folder w
 `wayfire_engine::data_dir`, `APPDATA` or `HOME`).
 
 This repo's `.mcp.json` starts it on the valley: run `cargo build --release -p wayfire` once, open the repo in
-Claude Code and approve the server. A game in its own folder next to the engine has this `.mcp.json`:
-
-```json
-{"mcpServers": {"wayfire": {"command": "cargo",
-  "args": ["run", "--release", "-q", "--manifest-path", "../wayfire-engine/cli/Cargo.toml", "--", "mcp"]}}}
-```
+Claude Code and approve the server. A game of your own gets its `.mcp.json` from `wayfire new` (below).
 
 Measured on the valley on one Windows PC: `walk.txt` (490 frames) as a fresh `--run` takes 3.6 s; in a live
 world one more line takes 0.03 s, and `build` after touching the game, playing all 491 frames again, 11.5 to
 11.9 s.
+
+## Your first game
+
+```sh
+git clone https://github.com/roney492/wayfire-engine
+cd wayfire-engine
+cargo run --release -p wayfire -- new ../my-game
+cd ../my-game
+cargo run --release -- --run test.txt   # its test, with no window
+cargo run --release                     # play it
+claude                                  # or ask a coding agent for your game
+```
+
+`wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
+test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. The game builds into the engine's
+`target` folder with the engine's lock file, so what is built already is not built again, and it builds with no
+network once the engine has.
 
 ## Tests that answer in text
 
@@ -145,6 +158,7 @@ has been tested. Scripts also run with no card: pictures are then drawn in softw
 git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
+cargo run --release --example first                                     # the small game `wayfire new` starts with
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
 cargo run --release --example valley -- --smoke 600                      # the window's loop, no window
 cargo test --release --workspace --all-targets -- --include-ignored  # needs a graphics card and a sound device
@@ -252,6 +266,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
+| `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
+| `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
@@ -267,6 +283,11 @@ Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft
 buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
 (`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls above act as well, unless the game remaps or turns them off.
 `Escape` closes the window unless the game sets `world.keeps_escape = true`.
+
+A material says how it shines as glTF's metallic-roughness materials do: `rough` from 0, a mirror, to 1,
+`metal` from 0, paint or wood, to 1, bare metal, and `glow`, light of its own. Those that say something get
+glints from the sun and the lamps and mirror the sky above and the ground below; the rest, the ground, grass
+and plain colours stay matte. A glow lights nothing round it: put a `Lamp` there for that.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
 moved or removed. Its edge is a wall to walkers; one put past it falls.
@@ -308,6 +329,10 @@ writing its own files, with `thing_pose` to say where things are and `closing` t
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
 
+A picture is named once, before or during play, and drawn in each step like the rest:
+`world.add_image("coin", "coin.png")`, then `world.draw_image("coin", at, Vec2::splat(48.0), [1.0; 4])`.
+A script's `read` lists the pictures on screen with their names, and `expect image "coin"` holds them there.
+
 ## Script words
 
 | Line | Meaning |
@@ -318,10 +343,11 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
-| `read` | each line of text on screen: where, how big and what it says |
+| `read` | each line of text and each picture on screen: where, how big and what it says or is named |
 | `close` | what the window's close button does: one last step, then no more |
 | `focus off`, `focus on` | the window loses the focus, letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
+| `expect image "coin"`, `expect no image "coin"` | the same for a picture of that name |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |

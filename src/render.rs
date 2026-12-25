@@ -1,5 +1,6 @@
 //! Draws a world: colour and, beside it, which thing each pixel is.
 
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
@@ -37,9 +38,15 @@ const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
 const FAR_STEP: f32 = 10.0;
 /// How far past a square's side its shadows are looked for, toward the light and away.
 const SHADOW_DEEP: f32 = 150.0;
+/// The near shadow of what never moves is kept, in a picture this many texels wider on each side,
+/// and drawn again only when the near square has left it, or the camera has gone this far.
+const STILL_MARGIN: u32 = 128;
+const STILL_STEP: f32 = 5.0;
 /// A kept shadow picture still serves while the sun is within this angle, in radians, of where it
 /// was when the picture was drawn: a running day moves it a little every step.
 const SUN_STEP: f32 = 0.00175;
+/// A thing casts into the kept picture once it has been where it is for this many frames.
+const CALM: u32 = 30;
 /// As many lamps as are lit at once, the nearest to the camera: fully to the first of these
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
@@ -304,6 +311,15 @@ pub struct Renderer {
     open_map: wgpu::TextureView,
     sampler: wgpu::Sampler,
     shadow_binding: [wgpu::BindGroup; 3],
+    /// For `Still`: its picture, what draws into it, and what copies it into the near square.
+    still_drawn: Option<Still>,
+    /// By thing: where it was last drawn, and for how many frames it has been there.
+    calm: Vec<(Mat4, u32)>,
+    still_map: wgpu::TextureView,
+    still_uniforms: wgpu::Buffer,
+    still_binding: wgpu::BindGroup,
+    still_shift: wgpu::Buffer,
+    still_copy: (wgpu::RenderPipeline, wgpu::BindGroup),
     /// Each square's depth picture to draw into, and both together to read.
     shadow_layers: [wgpu::TextureView; 2],
     shadow_map: wgpu::TextureView,
@@ -359,12 +375,45 @@ pub(crate) fn model_of(world: &World, thing: usize) -> Mat4 {
 
 /// The sun's view of the square round `at`, moved in whole texels so shadow edges do not crawl.
 fn sun_view(sun: Vec3, at: Vec3, reach: f32) -> Mat4 {
+    sun_square(sun, sun_cell(sun, at, reach), reach, reach)
+}
+
+/// Which texel of a square of this reach `at` falls in, as the sun sees it.
+fn sun_cell(sun: Vec3, at: Vec3, reach: f32) -> Vec3 {
     let view = camera::rh::view::look_at_mat4(sun * 100.0, Vec3::ZERO, Vec3::Y);
-    let texel = 2.0 * reach / SHADOW_MAP as f32;
-    let c = (view.transform_point3(at) / texel).floor() * texel;
+    (view.transform_point3(at) / (2.0 * reach / SHADOW_MAP as f32)).floor()
+}
+
+/// The sun's view round a texel of a square of this reach, `half` each way: with the same texels and
+/// the same depths whatever `half` is.
+fn sun_square(sun: Vec3, cell: Vec3, reach: f32, half: f32) -> Mat4 {
+    let view = camera::rh::view::look_at_mat4(sun * 100.0, Vec3::ZERO, Vec3::Y);
+    let c = cell * (2.0 * reach / SHADOW_MAP as f32);
     // deep enough for a hill to shade the square from outside it
-    let (r, deep) = (reach, reach + SHADOW_DEEP);
+    let (r, deep) = (half, reach + SHADOW_DEEP);
     camera::rh::proj::directx::orthographic(c.x - r, c.x + r, c.y - r, c.y + r, -c.z - deep, -c.z + deep) * view
+}
+
+/// The kept picture of the near shadow of what never moves, and what it was drawn for.
+#[derive(Clone, Copy)]
+struct Still {
+    sun: Vec3,
+    /// The texel it is centred on.
+    cell: Vec3,
+    /// What it was drawn round, and from where the camera saw then.
+    at: Vec3,
+    eye: Vec3,
+    held: u64,
+    /// A sum of all that is drawn in it.
+    drawn: u64,
+}
+
+impl Still {
+    fn view(&self) -> Mat4 {
+        let reach = SHADOW_REACH[0];
+        let wider = reach * (1.0 + 2.0 * STILL_MARGIN as f32 / SHADOW_MAP as f32);
+        sun_square(self.sun, self.cell, reach, wider)
+    }
 }
 
 /// The six sides of what the camera sees; a point is inside a side when its dot with it is positive.
@@ -385,6 +434,11 @@ fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3) -> bool {
     // the edge is soft, and looked for a little off the surface
     let radius = radius + 0.5;
     sides.iter().all(|p| p.truncate().dot(at).max(p.truncate().dot(end)) + p.w > -radius)
+}
+
+/// Whether what has this look moves of itself, with the wind or the water.
+fn sways(look: Look) -> bool {
+    matches!(look, Look::Grass | Look::Weed | Look::Fish)
 }
 
 /// Whether something at `at` is near enough to somebody to be bent out of their way.
@@ -807,7 +861,8 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let shadow_binding = [&uniforms, &far_uniforms, &open_uniforms].map(|uniforms| {
+        let still_uniforms = buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let [near_binding, far_binding, open_binding, still_binding] = [&uniforms, &far_uniforms, &open_uniforms, &still_uniforms].map(|uniforms| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &shadow_layout,
@@ -818,6 +873,7 @@ impl Renderer {
                 ],
             })
         });
+        let shadow_binding = [near_binding, far_binding, open_binding];
         let depths = |side, layers| device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
@@ -830,6 +886,40 @@ impl Renderer {
             texture_binding_view_dimension: None,
         });
         let shadows = depths(SHADOW_MAP, 2);
+        let still_map = depths(SHADOW_MAP + 2 * STILL_MARGIN, 1).create_view(&Default::default());
+        let still_shift = buffer(&device, 16, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let still_copy = {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: None,
+                source: wgpu::ShaderSource::Wgsl(include_str!("still.wgsl").into()),
+            });
+            let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+                primitive: Default::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs"), compilation_options: Default::default(), targets: &[] }),
+                multiview_mask: None,
+                cache: None,
+            });
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&still_map) },
+                    wgpu::BindGroupEntry { binding: 1, resource: still_shift.as_entire_binding() },
+                ],
+            });
+            (pipeline, binding)
+        };
         let open_map = depths(OPEN_MAP, 1).create_view(&Default::default());
         let shadow_layers = [0, 1].map(|layer| {
             shadows.create_view(&wgpu::TextureViewDescriptor {
@@ -915,6 +1005,13 @@ impl Renderer {
             painter,
             far_drawn: None,
             open_drawn: None,
+            still_drawn: None,
+            calm: Vec::new(),
+            still_map,
+            still_uniforms,
+            still_binding,
+            still_shift,
+            still_copy,
             open_map,
             clock: None,
             sampler,
@@ -1076,10 +1173,12 @@ impl Renderer {
         far: bool,
         bodies: &Bodies,
         open: Option<Vec3>,
-    ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>) {
+        // the kept near shadow: what never moves casts into it, seen or not
+        kept: &Still,
+    ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 4], Vec<[[f32; 4]; 4]>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
-        let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
+        let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new(), Vec::new()]);
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
@@ -1105,6 +1204,11 @@ impl Renderer {
         // what casts into square `k`; low, only what is also near what the square is round
         let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
             seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+        };
+        let kept_sides = sides(kept.view());
+        let into_kept = |center: Vec3, radius: f32| {
+            let wider = SHADOW_REACH[0] * 1.5 + STILL_MARGIN as f32 * 2.0 * SHADOW_REACH[0] / SHADOW_MAP as f32;
+            seen(&kept_sides, center, radius) && (!low || center.distance(kept.at) < wider + radius)
         };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
@@ -1140,12 +1244,16 @@ impl Renderer {
                 if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
-                    for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { far && stays };
-                        if falls && casts(side, center, radius, k) {
-                            push(square, thing.mesh, false, one.clone());
-                            square.last_mut().expect("just pushed").skinned = skinned;
-                        }
+                    let never = self.calm[i].1 >= CALM && !skinned && !sways(thing.look) && !world.gives_way(&thing.name, thing.look);
+                    if never && into_kept(center, radius) {
+                        push(&mut casters[3], thing.mesh, false, one.clone());
+                    } else if !never && shades_seen(&frustum, center, radius, sun) && casts(&lit[0], center, radius, 0) {
+                        push(&mut casters[0], thing.mesh, false, one.clone());
+                        casters[0].last_mut().expect("just pushed").skinned = skinned;
+                    }
+                    if far && stays && casts(&lit[1], center, radius, 1) {
+                        push(&mut casters[1], thing.mesh, false, one.clone());
+                        casters[1].last_mut().expect("just pushed").skinned = skinned;
                     }
                     if stays && !skinned && keeps_off(thing.look, center, radius) {
                         push(&mut casters[2], thing.mesh, false, one.clone());
@@ -1163,11 +1271,17 @@ impl Renderer {
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
-                    if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
-                        push(square, thing.mesh, false, one.clone());
-                        square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                if thing.look != Look::Water {
+                    let never = self.calm[i].1 >= CALM && !sways(thing.look) && !world.gives_way(&thing.name, thing.look);
+                    let near = if never && into_kept(center, chunk.radius) {
+                        Some(3)
+                    } else {
+                        (!never && shades_seen(&frustum, center, chunk.radius, sun) && casts(&lit[0], center, chunk.radius, 0)).then_some(0)
+                    };
+                    let far = (far && casts(&lit[1], center, chunk.radius, 1)).then_some(1);
+                    for k in near.into_iter().chain(far) {
+                        push(&mut casters[k], thing.mesh, false, one.clone());
+                        casters[k].last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
                 }
                 if keeps_off(thing.look, center, chunk.radius) {
@@ -1185,25 +1299,30 @@ impl Renderer {
             let id = world.things.len() + 1 + b;
             let bends = world.gives_way(&batch.name, batch.look);
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
-            let mut shade = [Vec::new(), Vec::new(), Vec::new()];
+            let mut shade = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            let never = !sways(batch.look) && !world.gives_way(&batch.name, batch.look);
+            let drawn_to = batch.levels.last().map_or(0.0, |&(_, reach)| reach);
             // one that has been taken out is all zeros
             for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
-                let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
+                let level = batch.levels.iter().position(|&(_, reach)| distance <= reach);
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
+                let casting = batch.shadows && batch.look != Look::Glass;
+                // by where the camera was when the kept picture was drawn, or it would be drawn all the time
+                if casting && never && place.distance(kept.eye) <= drawn_to && into_kept(place, radius) {
+                    shade[3].push(instance(*model, id, batch.look, false));
+                }
+                let Some(level) = level else { continue };
                 let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
-                for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
-                    if batch.shadows
-                        && batch.look != Look::Glass
-                        && casts(side, place, radius, k)
-                        && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
-                    {
-                        square.push(instance(*model, id, batch.look, bends));
-                    }
+                if casting && !never && casts(&lit[0], place, radius, 0) && shades_seen(&frustum, place, radius, sun) {
+                    shade[0].push(instance(*model, id, batch.look, bends));
+                }
+                if casting && far && casts(&lit[1], place, radius, 1) {
+                    shade[1].push(instance(*model, id, batch.look, bends));
                 }
                 if keeps_off(batch.look, place, radius) {
                     shade[2].push(instance(*model, id, batch.look, bends));
@@ -1219,7 +1338,7 @@ impl Renderer {
             }
             // shadows are soft, so a middle level of detail will do close by, and the coarsest far off
             let middle = batch.levels.len().min(2) - 1;
-            let casting = [middle, batch.levels.len() - 1, middle];
+            let casting = [middle, batch.levels.len() - 1, middle, middle];
             for ((square, found), level) in casters.iter_mut().zip(shade).zip(casting) {
                 push(square, batch.levels[level].0, false, found);
             }
@@ -1271,15 +1390,51 @@ impl Renderer {
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
         let bodies = people_near(world.bodies(), eye);
-        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
+        let near_sun = |lit: Vec3| lit.distance(sun) < SUN_STEP;
+        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && near_sun(lit) && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
         if kept.is_none() {
             self.far_drawn = Some((at, far_view, held, sun));
         }
-        let near_view = sun_view(sun, at, SHADOW_REACH[0]);
+        // how many texels the near square has moved since the kept picture, if it is still within it
+        let shifted = |still: &Still| {
+            let by = sun_cell(still.sun, at, SHADOW_REACH[0]) - still.cell;
+            (by.x.abs().max(by.y.abs()) <= STILL_MARGIN as f32).then_some(by)
+        };
+        let old = self.still_drawn.filter(|s| {
+            s.held == held && near_sun(s.sun) && s.eye.distance(eye) < STILL_STEP && shifted(s).is_some()
+        });
+        let cell = sun_cell(sun, at, SHADOW_REACH[0]);
+        let mut still = old.unwrap_or(Still { sun, cell, at, eye, held, drawn: 0 });
+        let by = shifted(&still).unwrap_or_default();
+        // the near square goes with the camera, in the depths of the kept picture
+        let near_view = sun_square(still.sun, (still.cell.truncate() + by.truncate()).extend(still.cell.z), SHADOW_REACH[0], SHADOW_REACH[0]);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
+        for i in 0..world.things.len() {
+            let model = model_of(world, i);
+            match self.calm.get_mut(i) {
+                Some((was, frames)) if *was == model => *frames = (*frames + 1).min(CALM),
+                Some(seen) => *seen = (model, 0),
+                // one not seen before has not been seen to move
+                None => self.calm.push((model, CALM)),
+            }
+        }
         let (instances, visible, casters, bones) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye));
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), &still);
+        // what is kept is drawn again when anything in it is not as it was: a door swung, a tree felled
+        let drawn = {
+            let mut sum = std::hash::DefaultHasher::new();
+            for run in &casters[3] {
+                (run.mesh, &run.part, self.meshes[run.mesh].revision).hash(&mut sum);
+                bytemuck::cast_slice::<Instance, u8>(&instances[run.from as usize..run.to as usize]).hash(&mut sum);
+            }
+            sum.finish()
+        };
+        let still_again = old.is_none_or(|old| old.drawn != drawn);
+        still.drawn = drawn;
+        self.still_drawn = Some(still);
+        let shift = [STILL_MARGIN as i32 + by.x as i32, STILL_MARGIN as i32 - by.y as i32, 0, 0];
+        self.queue.write_buffer(&self.still_shift, 0, bytemuck::cast_slice(&shift));
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1348,6 +1503,10 @@ impl Renderer {
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if still_again {
+            uniforms.light = still.view().to_cols_array_2d();
+            self.queue.write_buffer(&self.still_uniforms, 0, bytemuck::bytes_of(&uniforms));
+        }
         uniforms.light = far_light;
         self.queue.write_buffer(&self.far_uniforms, 0, bytemuck::bytes_of(&uniforms));
         if open_again {
@@ -1380,9 +1539,15 @@ impl Renderer {
                 stencil_ops: None,
             })
         };
-        let again = [true, kept.is_none(), open_again];
-        let layers = self.shadow_layers.iter().chain([&self.open_map]);
-        for (i, (((layer, binding), casting), again)) in layers.zip(&self.shadow_binding).zip(&casters).zip(again).enumerate() {
+        // the kept picture first, as the near square starts from it
+        let passes = [
+            (still_again, &self.still_map, &self.still_binding, &casters[3], None, false),
+            (true, &self.shadow_layers[0], &self.shadow_binding[0], &casters[0], Some(0), true),
+            (kept.is_none(), &self.shadow_layers[1], &self.shadow_binding[1], &casters[1], Some(1), false),
+            // what the rain reaches is drawn again only now and then, and is not timed
+            (open_again, &self.open_map, &self.shadow_binding[2], &casters[2], None, false),
+        ];
+        for (again, layer, binding, casting, timed, over_kept) in passes {
             if !again {
                 continue;
             }
@@ -1390,11 +1555,15 @@ impl Renderer {
                 label: None,
                 color_attachments: &[],
                 depth_stencil_attachment: clear_depth(layer),
-                // what the rain reaches is drawn again only now and then, and is not timed
-                timestamp_writes: clock.filter(|_| i < 2).map(|c| c.times(i)),
+                timestamp_writes: clock.zip(timed).map(|(c, i)| c.times(i)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if over_kept {
+                pass.set_pipeline(&self.still_copy.0);
+                pass.set_bind_group(0, &self.still_copy.1, &[]);
+                pass.draw(0..3, 0..1);
+            }
             pass.set_bind_group(0, binding, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for run in casting {
@@ -1516,7 +1685,7 @@ impl Renderer {
             draws: visible.len() as u32 + 1 + drops.iter().filter(|&&n| n > 0).count() as u32,
             instances: visible.iter().map(|r| r.to - r.from).sum(),
             triangles: count(&visible) + drops.map(|n| n as u64 / 3).iter().sum::<u64>(),
-            shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
+            shadow_triangles: casters.iter().zip([true, kept.is_none(), open_again, still_again]).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
         };
     }
 
@@ -1855,6 +2024,44 @@ mod tests {
         };
         let (behind, beside) = (light(Vec3::ZERO), light(across * 6.0));
         assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
+    }
+
+    /// The near shadow of what never moves is kept from frame to frame; what one sees must be as if
+    /// it had not been.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn the_kept_shadow_is_as_if_drawn_afresh() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+        world.hour = Some(16.0);
+        world.add_box("post", Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.3, 1.5, 0.3), [1.0; 3], false);
+        world.add_box("wall", Vec3::new(4.0, 1.0, 3.0), Vec3::new(0.2, 1.0, 2.0), [1.0; 3], false);
+        let look = |world: &mut World, along: f32| {
+            world.camera.fixed = Some((Vec3::new(along, 9.0, -9.0), Vec3::new(along, 0.0, 0.0)));
+        };
+        let mut kept = Renderer::offscreen();
+        let mut same = |world: &World, what: &str| {
+            // the other two kept pictures are not what is tried here
+            (kept.far_drawn, kept.open_drawn) = (None, None);
+            let (a, b) = (kept.capture(world, 320, 180), Renderer::offscreen().capture(world, 320, 180));
+            let off = a.rgba.iter().zip(&b.rgba).filter(|(a, b)| a.abs_diff(**b) > 2).count();
+            assert!(off == 0, "{what}: {off} values differ");
+            a.rgba
+        };
+        look(&mut world, 0.0);
+        let first = same(&world, "the first frame");
+        look(&mut world, 1.3);
+        same(&world, "the camera a little on");
+        look(&mut world, 9.0);
+        same(&world, "the camera past what was kept");
+        look(&mut world, 0.0);
+        world.move_thing("wall", Pose::from_parts(Vec3::new(-3.0, 1.0, 2.0), rapier3d::glamx::Quat::IDENTITY));
+        let moved = same(&world, "a thing moved");
+        assert!(first != moved, "the move is not to be seen");
+        world.move_thing("wall", Pose::from_parts(Vec3::new(-2.0, 1.0, 1.0), rapier3d::glamx::Quat::IDENTITY));
+        same(&world, "and moved again");
+        world.hour = Some(16.5);
+        same(&world, "the sun gone on");
     }
 
     /// The sky's light does not get under a roof, by night either, when no sun's shadow says so.

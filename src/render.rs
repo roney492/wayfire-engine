@@ -8,7 +8,7 @@ use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::world::Pulled;
-use crate::{Lamp, Look, Vertex, World};
+use crate::{Batch, Lamp, Look, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -157,6 +157,10 @@ struct Uploaded {
     revision: u32,
     made: u32,
 }
+
+/// The copies in one batch that are to be drawn: in view, by level of detail, and into the two shadow
+/// pictures.
+type Sorted = (Vec<Vec<Instance>>, [Vec<Instance>; 2]);
 
 /// A run of instances of one mesh.
 struct Run {
@@ -1007,9 +1011,10 @@ impl Renderer {
                 runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, part: None, skinned: false, bends });
             }
         };
+        let lamps = &world.lamps;
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
             let at = model.w_axis.truncate();
-            let lit = look == Look::Glass && night > 0.0 && pane_lit(&world.lamps, at, eye);
+            let lit = look == Look::Glass && night > 0.0 && pane_lit(lamps, at, eye);
             let look = if lit { LIT_PANE } else { look as u32 };
             let look = if bends { look | BENDS } else { look };
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
@@ -1074,30 +1079,54 @@ impl Renderer {
                 }
             }
         }
-        for (b, batch) in world.batches.iter().enumerate() {
-            let id = world.things.len() + 1 + b;
-            let bends = world.gives_way(&batch.name, batch.look);
-            let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
-            let mut shade = [Vec::new(), Vec::new()];
-            // one that has been taken out is all zeros
-            for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
-                let place = model.w_axis.truncate();
-                let distance = place.distance(eye);
-                let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
-                let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
-                let bends = bends && beside_people(bodies, place, radius);
-                if seen(&frustum, place, radius) {
-                    near[level].push(instance(*model, id, batch.look, bends));
-                }
-                for (k, (square, reach)) in shade.iter_mut().zip(SHADOW_REACH).enumerate() {
-                    if batch.shadows
-                        && batch.look != Look::Glass
-                        && place.distance(at) < reach + radius
-                        && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
-                    {
-                        square.push(instance(*model, id, batch.look, bends));
+        // the copies are gone through by several threads, each taking a share of every batch
+        let all_bend: Vec<bool> = world.batches.iter().map(|b| world.gives_way(&b.name, b.look)).collect();
+        let (batches, meshes, first) = (&world.batches, &self.meshes, world.things.len() + 1);
+        let share = |part: usize, parts: usize| -> Vec<Sorted> {
+            let sort = |(b, batch): (usize, &Batch)| {
+                let count = batch.instances.len();
+                let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
+                let mut shade = [Vec::new(), Vec::new()];
+                // one that has been taken out is all zeros
+                for model in batch.instances[count * part / parts..count * (part + 1) / parts].iter().filter(|m| **m != Mat4::ZERO) {
+                    let place = model.w_axis.truncate();
+                    let distance = place.distance(eye);
+                    let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
+                    let radius = meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
+                    let bends = all_bend[b] && beside_people(bodies, place, radius);
+                    if seen(&frustum, place, radius) {
+                        near[level].push(instance(*model, first + b, batch.look, bends));
+                    }
+                    for (k, (square, reach)) in shade.iter_mut().zip(SHADOW_REACH).enumerate() {
+                        if batch.shadows
+                            && batch.look != Look::Glass
+                            && place.distance(at) < reach + radius
+                            && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
+                        {
+                            square.push(instance(*model, first + b, batch.look, bends));
+                        }
                     }
                 }
+                (near, shade)
+            };
+            batches.iter().enumerate().map(sort).collect()
+        };
+        let copies: usize = batches.iter().map(|b| b.instances.len()).sum();
+        // a thread takes a while to start, so a few copies are not worth one
+        let parts = std::thread::available_parallelism().map_or(1, |n| n.get().min(4)).min(1 + copies / 10_000);
+        let mut shares = std::thread::scope(|scope| {
+            let share = &share;
+            let others: Vec<_> = (1..parts).map(|part| scope.spawn(move || share(part, parts))).collect();
+            let mut shares = vec![share(0, parts).into_iter()];
+            shares.extend(others.into_iter().map(|o| o.join().expect("sorting copies does not fail").into_iter()));
+            shares
+        });
+        for batch in batches {
+            // put together in the order they are in, whoever took them
+            let mut sorted = shares.iter_mut().map(|s| s.next().expect("one for each batch"));
+            let (mut near, mut shade) = sorted.next().expect("at least one share");
+            for (more_near, more_shade) in sorted {
+                near.iter_mut().zip(more_near).chain(shade.iter_mut().zip(more_shade)).for_each(|(to, more)| to.extend(more));
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
                 if found.is_empty() {
@@ -1610,7 +1639,7 @@ mod tests {
         let mut pane = crate::Mesh::cuboid(Vec3::new(4.0, 3.0, 0.01), [1.0, 0.0, 0.0]);
         pane.material = None;
         let pane = world.add_mesh(pane);
-        let glass = crate::Batch {
+        let glass = Batch {
             name: "pane".into(),
             levels: vec![(pane, 100.0)],
             instances: vec![Mat4::from_translation(Vec3::Z * 3.0)],
@@ -1679,7 +1708,7 @@ mod tests {
         // a wall of leaves, seen face on, with someone standing in it
         let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(2.0, 2.0, 0.005), [1.0; 3]));
         let at = Mat4::from_translation(Vec3::new(0.0, 1.0, 4.0));
-        let leaves = crate::Batch {
+        let leaves = Batch {
             name: "leaves".into(),
             levels: vec![(mesh, 100.0)],
             instances: vec![at],

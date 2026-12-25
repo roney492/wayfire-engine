@@ -81,6 +81,9 @@ impl Recorder {
         if world.drag_new != Vec2::ZERO && !world.free_mouse {
             let _ = writeln!(new, "drag {} {}", world.drag_new.x, world.drag_new.y);
         }
+        for (name, what) in &world.told {
+            let _ = writeln!(new, "tell {name} {what}");
+        }
         // a key that no script can name is left out, or none of it could be played
         let held: BTreeSet<String> =
             world.keys_down.union(&world.keys_new).filter(|k| is_key(k)).cloned().collect();
@@ -312,7 +315,7 @@ mod tests {
         world.set_terrain(Terrain::from_fn(64, 2.0, |x, z| (x * 0.2).sin() + (z * 0.15).cos()));
         world.add_box("old crate", Vec3::new(0.3, 2.5, 3.0), Vec3::splat(0.4), [1.0; 3], true);
         world.add_player(Vec3::new(0.0, 1.2, 0.0), 0.0);
-        let mut sum = [0.0; 6];
+        let mut sum = [0.0; 7];
         world.on_step(move |w| {
             sum[0] += w.pressed("KeyE") as u8 as f32;
             sum[1] += w.held("KeyE") as u8 as f32;
@@ -320,10 +323,11 @@ mod tests {
             sum[3] += w.mouse().map_or(0.5, |m| m.x) * 0.01 + w.screen().x * 0.001;
             sum[4] += w.left_stick().x + w.right_stick().y + w.focused() as u8 as f32;
             sum[5] = (w.clock() % 100_000) as f32;
+            sum[6] += w.told("more").map_or(0.0, |more| more.parse().unwrap());
             if w.pressed("Tab") {
                 w.free_mouse = !w.free_mouse;
             }
-            for (name, value) in ["pressed", "held", "wheel", "mouse", "sticks", "clock"].into_iter().zip(sum) {
+            for (name, value) in ["pressed", "held", "wheel", "mouse", "sticks", "clock", "told"].into_iter().zip(sum) {
                 w.report(name, value);
             }
         });
@@ -343,6 +347,7 @@ mod tests {
             world.drag_new += Vec2::new(chance(90) as f32 / 7.0 - 6.0, chance(50) as f32 / 9.0 - 3.0);
         }
         match chance(60) {
+            11 => world.tell("more", &chance(9).to_string()),
             0 => world.mouse = Some(Vec2::new(chance(1280) as f32 / 3.0, 7.7)),
             1 => world.mouse = None,
             2 => world.wheel_new += 0.3,

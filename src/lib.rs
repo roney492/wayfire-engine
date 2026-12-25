@@ -18,6 +18,7 @@ mod under;
 mod watch;
 mod water;
 mod ways;
+mod weather;
 mod window;
 mod world;
 
@@ -31,6 +32,7 @@ pub use script::run_script;
 pub use skin::{Bone, Clip, Skin};
 pub use water::Splash;
 pub use ways::Ways;
+pub use weather::{Weather, Worn};
 pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Swim, Terrain, Vertex, World};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.

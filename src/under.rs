@@ -275,6 +275,25 @@ mod tests {
         assert!(kept.len() <= BURSTS && world.value("bubbles") == Some(200.0));
     }
 
+    /// Under the water nothing falls and nothing shines or whitens for being wet or snowed on; over it
+    /// the rain comes down as ever.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn it_does_not_rain_under_water() {
+        let mut world = lake();
+        world.add_box("stone", Vec3::new(0.0, -5.5, 4.0), Vec3::ONE, [0.5; 3], false);
+        let mut renderer = Renderer::offscreen();
+        for (y, falls) in [(-3.0, false), (1.5, true)] {
+            world.camera.fixed = Some((Vec3::new(0.0, y, 0.0), Vec3::new(0.0, y - 2.0, 5.0)));
+            world.weather = Default::default();
+            let dry = renderer.capture(&world, 320, 180).rgba;
+            world.weather = crate::Weather { rain: 1.0, snow: 1.0, wet: 1.0, snowed: 1.0, ..Default::default() };
+            let wet = renderer.capture(&world, 320, 180).rgba;
+            let differ = wet.iter().zip(&dry).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+            assert!(if falls { differ > 500 } else { differ == 0 }, "{differ} at {y}");
+        }
+    }
+
     /// Something 3 m off shows and the same at 16 m does not; bubbles are seen until they are up.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]

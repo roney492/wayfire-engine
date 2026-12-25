@@ -328,7 +328,7 @@ The valley above, on a GTX 1650:
 | | |
 |---|---|
 | Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
-| Drawn at the start | about 1.2 million triangles, 13 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
+| Drawn at the start | about 1.2 million triangles, 13-17 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
 | Physics test, nothing drawn | 94 MB committed |
 
 Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:

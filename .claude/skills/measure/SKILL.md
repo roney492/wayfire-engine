@@ -21,7 +21,8 @@ after 90 s, and writes `bench/out.txt` and `bench/err.txt`, so run one measureme
 `SCOREBOARD.md` counts **commit**, not RAM. Compare like with like:
 
 - **Physics only:** a script with no `look`, `shot` or `stats`. Those load the graphics card, and memory is then
-  several times higher. A run of under a second can read far too low, because the script only samples every
+  several times higher. `look` in one script with `shot` or `stats` loads it twice: on the valley 990 MB peak
+  against 590 MB for `look` alone. A run of under a second can read far too low, because the script only samples every
   40 ms: use thousands of frames (`wait 60001`) and run it three times.
 - **Game in a window:** this opens a window on screen. `WAYFIRE_FRAMES` closes it after that many frames.
 

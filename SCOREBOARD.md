@@ -24,7 +24,7 @@ Godot has not been measured on this scene.
 |---|---|
 | Game in a 1280x720 window (1600x900 pixels at 125% screen scaling) | 60 fps (vsync), 871-932 MB |
 | First frame, when meshes and pictures are loaded | 1.3-1.4 s, before the splash screen; the clock now starts as the window is made, not yet re-measured |
-| A frame drawn with no window (`stats`), 4 samples a pixel as the window draws | 13 ms at 1280x720, 16 ms at 1600x900, 18 ms at 1920x1080 (the 6-7 ms written before was 1 sample a pixel) |
+| A frame drawn with no window (`stats`), 4 samples a pixel as the window draws | 13-17 ms at 1280x720, 15-17 ms at 1600x900, 18-21 ms at 1920x1080, over five runs on a PC in use (the 6-7 ms written before was 1 sample a pixel) |
 | Memory, physics-only test with no window | 94 MB |
 | Memory, test with `look` or `shot` | 591 MB |
 

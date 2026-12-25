@@ -55,12 +55,12 @@ fn notches(delta: MouseScrollDelta) -> f32 {
     }
 }
 
-/// Hide the pointer and keep it in the window, or give it back.
 /// A check run is silent, as it leaves the mouse alone.
 fn loudness(stop_after: Option<u32>) -> f32 {
     if stop_after.is_some() { 0.0 } else { 1.0 }
 }
 
+/// Hide the pointer and keep it in the window, or give it back.
 fn point(window: &Window, free: bool) {
     let _ = grab(free, |mode| window.set_cursor_grab(mode));
     window.set_cursor_visible(free);
@@ -637,6 +637,7 @@ pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
 /// close button asks for. Returns the exit code: 0, 1 if the game made a mistake, 2 with nothing to
 /// draw with.
 pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> i32 {
+    let mut app = App::new(front, None, Some(frames));
     let renderer = match Renderer::try_offscreen(4) {
         Ok(renderer) => renderer,
         Err(e) => {
@@ -670,7 +671,6 @@ pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32
         view_formats: &config.view_formats,
         texture_binding_view_dimension: None,
     });
-    let mut app = App::new(front, None, Some(frames));
     app.splash_up(None, Target::Unseen(unseen), renderer, config);
     app.begin(build);
     while app.frame() {}

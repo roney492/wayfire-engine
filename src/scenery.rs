@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
 
-use crate::world::{Batch, FIXED, Grass, Look, Mesh, Print, Thing, UNSEEN, World};
+use crate::world::{Batch, FIXED, Grass, Look, Mesh, Print, Thing, UNSEEN, World, loose_groups};
 
 /// Something solid from `add_solid` or `add_thicket`, to take away or put back.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -189,7 +189,7 @@ impl World {
             .linear_damping(damping[0])
             .angular_damping(damping[1]);
         let body = self.physics.insert_body(body);
-        self.physics.insert_collider(shape.user_data(id as u128), Some(body));
+        self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
         let mesh = self.add_mesh(Mesh::new(Vec::new(), Vec::new(), None));
         let (name, look, local) = (name.into(), Look::Plain, Mat4::IDENTITY);
         self.things.push(Thing { name, mesh, look, body, local, moved: false, bones: Vec::new() });

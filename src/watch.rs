@@ -286,7 +286,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Batch, Mesh, SharedShape, Steer, Terrain, run_script};
+    use crate::{Batch, ColliderBuilder, Mesh, SharedShape, Steer, Terrain, run_script};
 
     fn flat() -> World {
         let mut world = World::new();
@@ -380,9 +380,12 @@ mod tests {
         let mut world = flat();
         world.add_thicket("bush", SharedShape::cylinder(1.0, 0.4), Pose::from_translation(Vec3::new(0.0, 1.0, -2.0)));
         world.add_player(Vec3::ZERO, 0.0);
-        for _ in 0..60 {
+        // a loose thing dropped on it goes in, down to the ground
+        world.add_loose("log", Pose::from_translation(Vec3::new(0.0, 3.0, -2.0)), ColliderBuilder::ball(0.2), [0.0, 0.0]);
+        for _ in 0..90 {
             world.step(&crate::Input::default());
         }
+        assert!(world.thing_pose("log").unwrap().translation.y < 0.3);
         let (eye, target) = world.camera();
         assert!(eye.distance(target) > 4.0, "the camera sees through it: {eye} {target}");
         // walking backwards into it stops against it

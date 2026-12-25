@@ -51,6 +51,8 @@ pub(crate) const FIXED: Group = Group::GROUP_1;
 const HINGED: Group = Group::GROUP_2;
 /// And of what is solid to people and loose things but not to the camera.
 pub(crate) const UNSEEN: Group = Group::GROUP_3;
+/// Props and loose things: a thicket lets them in.
+const LOOSE: Group = Group::GROUP_4;
 /// The camera is a ball of this size, so that it does not see past the corner of a wall.
 const CAMERA_RADIUS: f32 = 0.22;
 /// How fast a hinged thing loses its swing.
@@ -512,6 +514,10 @@ impl Print {
     }
 }
 
+pub(crate) fn loose_groups() -> InteractionGroups {
+    InteractionGroups::new(LOOSE, Group::ALL, InteractionTestMode::And)
+}
+
 fn fixed_groups() -> InteractionGroups {
     InteractionGroups::new(FIXED, Group::ALL, InteractionTestMode::And)
 }
@@ -732,11 +738,11 @@ impl World {
         Solid(self.physics.insert_collider(collider, None))
     }
 
-    /// The same, but the camera sees through it: the woody middle of a bush, which people and loose
-    /// things meet and which would jerk the camera about if it stopped there.
+    /// What people meet and nothing else does, as a bush: the camera sees through it, or would
+    /// jerk about, and props and loose things go into it, or a falling tree would rest on leaves.
     pub fn add_thicket(&mut self, name: &str, shape: SharedShape, at: Pose) -> Solid {
         let id = self.name_id(name);
-        let groups = InteractionGroups::new(FIXED | UNSEEN, Group::ALL, InteractionTestMode::And);
+        let groups = InteractionGroups::new(FIXED | UNSEEN, Group::ALL ^ LOOSE, InteractionTestMode::And);
         let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(groups);
         self.scenery.solids += i64::from(self.frame > 0);
         Solid(self.physics.insert_collider(collider, None))
@@ -847,7 +853,7 @@ impl World {
     pub fn add_prop(&mut self, name: &str, mesh: usize, at: Vec3, shape: ColliderBuilder) {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
-        self.physics.insert_collider(shape.user_data(id as u128), Some(body));
+        self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
     }
 

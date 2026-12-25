@@ -14,6 +14,7 @@ use rodio::source::{ChannelVolume, from_iter};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 
 use crate::World;
+use crate::world::Print;
 
 /// Nearer the camera than this a sound is at its full volume; farther, it falls as one over distance.
 const NEAR: f32 = 5.0;
@@ -25,6 +26,20 @@ pub(crate) struct Sounds {
     pub(crate) new: Vec<Heard>,
     /// Where each loop comes from (none is all around) and how loud it is there.
     pub(crate) loops: BTreeMap<String, (Option<Vec3>, f32)>,
+    /// All that has been played, in order, for the fingerprint.
+    all: Print,
+}
+
+impl Sounds {
+    /// What has been played, and the loops that are on.
+    pub(crate) fn print(&self, print: &mut Print) {
+        print.add(self.all.value());
+        for (name, &(at, volume)) in self.loops.iter().filter(|(_, l)| l.1 > 0.0) {
+            print.text(name);
+            print.floats(&at.map_or([0.0; 3], |a| a.to_array()));
+            print.floats(&[at.is_some() as u8 as f32, volume]);
+        }
+    }
 }
 
 pub(crate) struct Sound {
@@ -53,13 +68,20 @@ impl World {
     /// Play a sound once at a place, or `None` for one that is not anywhere, as a menu's click;
     /// `volume` is 0 to 1.
     pub fn play(&mut self, name: &str, at: impl Into<Option<Vec3>>, volume: f32) {
-        let (distance, volume, pan) = self.hearing(at.into(), volume);
+        let (at, asked) = (at.into(), volume);
+        let (distance, volume, pan) = self.hearing(at, volume);
         let frame = self.frame;
         let Some(sound) = self.sounds.known.get_mut(name) else {
             return eprintln!("no sound named {name}");
         };
         let file = sound.played % sound.files.len().max(1);
         sound.played += 1;
+        // as asked for, not as heard: a script's camera changes what is heard
+        let all = &mut self.sounds.all;
+        all.text(name);
+        all.add(frame);
+        all.floats(&at.map_or([0.0; 3], |a| a.to_array()));
+        all.floats(&[at.is_some() as u8 as f32, asked]);
         self.sounds.new.push(Heard { frame, name: name.into(), file, distance, volume, pan });
     }
 

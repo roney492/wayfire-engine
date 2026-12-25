@@ -50,7 +50,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `read` | a `text` line for each line of text on screen; needs no graphics card |
 | `close` | what the window's close button does: the game gets one step with `closing()` true, then no more are played |
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
-| `print` | one `state` line |
+| `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
@@ -101,7 +101,7 @@ see frame=30 name=back_wall share=0% why=covered
 text frame=40 at=605,297 size=32 "Quit"
 state frame=490 x=-200.602 y=15.406 z=149.482 grounded=1.000 clips=0.000
 fail frame=30 line=2 expect="z < 100" got=139.000
-done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
+done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 ```
 
 - `see`: `screen` is the left,top corner, `share` the part of the picture, `distance` from the camera to the
@@ -115,8 +115,12 @@ done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
 - `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
 - `text`: `at` is the line's left top corner on the 1280x720 screen, `size` its em.
-- `state=`: a fingerprint of where every thing is. The same script on the same build gives the same one, so
-  a change that should not alter behaviour must leave it alone.
+- `state=`: a fingerprint of what a player would see and hear at the end, of every sound played, and of what
+  the game reports: where things are and how they are drawn, the game's camera, the hour, facing, text and
+  rectangles, lamps, loops. The same script on the same build gives the same one, so a change that should not
+  alter behaviour must leave it alone. It does not hold colours, pictures or meshes the game never changes
+  (use `shot` for those), and a `camera` line of a script does not change it. A state written down before the
+  engine itself was updated may differ with nothing wrong in the game: compare runs of one engine.
 
 ## Looking at it
 

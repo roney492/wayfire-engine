@@ -39,7 +39,7 @@
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
-| 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint |
+| 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native
 
@@ -105,10 +105,15 @@ see frame=30 name=wall screen=383,163 size=194x81 share=1.6% distance=15.1
 see frame=30 name=leaves share=15.0%
 see frame=30 name=grass share=8.6%
 state frame=490 x=-200.602 y=15.406 z=149.482 grounded=1.000 clips=0.000
-done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
+done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 ```
 
 This is made for coding agents and CI: no screenshots to read, and a failed `expect` gives a failing exit code.
+
+`state=` is the fingerprint: where everything is and how it is drawn, the game's camera, the hour, which way
+walkers face, text and rectangles on screen, lamps, loops, every sound played so far and what the game reports.
+Not in it: what the game was made with (colours, pictures, meshes it has not changed) and a camera a script has
+placed. It is for comparing runs made by one version of the engine.
 
 ## The valley
 
@@ -297,7 +302,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `read` | each line of text on screen: where, how big and what it says |
 | `close` | what the window's close button does: one last step, then no more |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
-| `print` | position, grounded, clip count |
+| `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |

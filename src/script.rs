@@ -227,6 +227,17 @@ mod tests {
     }
 
     #[test]
+    fn print_shows_what_the_game_reports() {
+        let mut world = World::new();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.report("score", 3.0);
+        world.report("clips", 9.0);
+        let line = super::state(&world);
+        assert!(line.ends_with("clips=0.000 score=3.000"), "{line}");
+        assert_eq!((world.value("score"), world.value("clips")), (Some(3.0), Some(0.0)));
+    }
+
+    #[test]
     fn scripts_are_read_or_refused_whole() {
         let steps = super::parse("expect grounded true\nexpect z > 1 # note\nforward+run 3\nturn 90").unwrap();
         assert_eq!(steps.len(), 4);
@@ -382,13 +393,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     }
                 }
             }
-            Step::Print => {
-                let values: String = ["x", "y", "z", "grounded", "clips"]
-                    .iter()
-                    .filter_map(|name| world.value(name).map(|v| format!(" {name}={v:.3}")))
-                    .collect();
-                say!("state frame={}{values}", world.frame);
-            }
+            Step::Print => say!("{}", state(&world)),
             Step::Look => {
                 let r = renderer.get_or_insert_with(Renderer::offscreen);
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
@@ -509,6 +514,13 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
         world.fingerprint()
     );
     i32::from(failed > 0)
+}
+
+/// The line `print` gives: the player, the clips and what the game reports.
+fn state(world: &World) -> String {
+    let player = ["x", "y", "z", "grounded", "clips"].into_iter().filter_map(|n| Some((n, world.value(n)?)));
+    let values: String = player.chain(world.reported()).map(|(n, v)| format!(" {n}={v:.3}")).collect();
+    format!("state frame={}{values}", world.frame)
 }
 
 /// Say what was played since the last `listen`, and which loops can be heard now.

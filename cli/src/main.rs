@@ -116,7 +116,7 @@ fn tools() -> Value {
             "play",
             "Run script lines in the live world, one per line: `forward 60`, `forward+run+jump 30`, `wait 30`, \
              `KeyE 1` (60 frames are a second), `turn 90`, `put player X Y Z YAW`, `mouse X Y`, `wheel 1`, \
-             `print`, `look`, `read` (text on screen), `listen`, `stats`, `hour 21`, `shot FILE.png [WxH]` (the \
+             `print` (the player and what the game reports), `look`, `read` (text on screen), `listen`, `stats`, `hour 21`, `shot FILE.png [WxH]` (the \
              picture comes back with the result; 640x360 is enough to look at), `expect z > 1`, \
              `expect clips 0`, `expect text \"Paused\"`, \
              `close`. Returns what the lines said, warnings, what the game printed, and \

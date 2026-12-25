@@ -10,6 +10,7 @@ use image::RgbaImage;
 use rapier3d::glamx::Vec2;
 
 use crate::World;
+use crate::world::Print;
 
 /// Fira Sans Medium, under the SIL Open Font License in `font/OFL.txt`.
 const FONT: &[u8] = include_bytes!("font/FiraSans-Medium.ttf");
@@ -24,6 +25,17 @@ pub(crate) struct Hud {
 }
 
 impl Hud {
+    pub(crate) fn print(&self, print: &mut Print) {
+        for d in &self.draws {
+            print.floats(&[d.at.x, d.at.y, d.size.x, d.size.y, d.radius, d.edge]);
+            print.floats(&d.color);
+            if let Some((text, size)) = &d.text {
+                print.text(text);
+                print.floats(&[*size]);
+            }
+        }
+    }
+
     /// Make all that is drawn so much less solid: 1 leaves it as it is, 0 is unseen.
     pub(crate) fn fade(&mut self, solid: f32) {
         for draw in &mut self.draws {

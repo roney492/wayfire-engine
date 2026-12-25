@@ -454,6 +454,34 @@ impl Default for Controls {
 
 type Animator = Box<dyn FnMut(&mut World)>;
 
+/// FNV-1a over what goes into a fingerprint.
+pub(crate) struct Print(u64);
+
+impl Default for Print {
+    fn default() -> Print {
+        Print(0xcbf29ce484222325)
+    }
+}
+
+impl Print {
+    pub(crate) fn add(&mut self, v: u64) {
+        self.0 = (self.0 ^ v).wrapping_mul(0x100000001b3);
+    }
+
+    pub(crate) fn floats(&mut self, floats: &[f32]) {
+        floats.iter().for_each(|f| self.add(f.to_bits() as u64));
+    }
+
+    pub(crate) fn text(&mut self, text: &str) {
+        self.add(text.len() as u64);
+        text.bytes().for_each(|b| self.add(b as u64));
+    }
+
+    pub(crate) fn value(&self) -> u64 {
+        self.0
+    }
+}
+
 fn fixed_groups() -> InteractionGroups {
     InteractionGroups::new(FIXED, Group::ALL, InteractionTestMode::And)
 }
@@ -1096,14 +1124,23 @@ impl World {
         Ways::new(low, high, cell, |p| floor(p).is_some_and(|y| self.room_at(Vec3::new(p.x, y, p.y), radius)))
     }
 
-    /// A value of the game's own, for a script to `print` or `expect` by this name.
+    /// A value of the game's own, for a script to `print` or `expect` by this name. A name the
+    /// engine has a value of, such as `frame` or `clips`, reads as the engine's.
     pub fn report(&mut self, name: &str, value: f32) {
         match self.reports.get_mut(name) {
             Some(held) => *held = value,
             None => {
+                if self.engine_value(name).is_some() {
+                    eprintln!("report {name}: the engine has a value of this name, and scripts read that one");
+                }
                 self.reports.insert(name.into(), value);
             }
         }
+    }
+
+    /// The game's reports that a script can read by their names.
+    pub(crate) fn reported(&self) -> impl Iterator<Item = (&str, f32)> {
+        self.reports.iter().filter(|(name, _)| self.engine_value(name).is_none()).map(|(n, &v)| (n.as_str(), v))
     }
 
     fn is_walker(&self, c: ColliderHandle) -> bool {
@@ -1511,7 +1548,6 @@ impl World {
 
     /// Where the camera is and what it looks at.
     pub(crate) fn camera(&self) -> (Vec3, Vec3) {
-        let camera = self.camera;
         match &self.eye {
             Some(Eye::Fixed(eye, target)) => return (*eye, *target),
             Some(Eye::At(name, yaw, pitch, far)) => {
@@ -1522,6 +1558,12 @@ impl World {
             }
             None => {}
         }
+        self.games_camera()
+    }
+
+    /// The same as the game has it, whatever a script has placed.
+    fn games_camera(&self) -> (Vec3, Vec3) {
+        let camera = self.camera;
         if let Some(fixed) = camera.fixed {
             return fixed;
         }
@@ -1551,9 +1593,10 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen` ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
-        if let Some(&reported) = self.reports.get(name) {
-            return Some(reported);
-        }
+        self.engine_value(name).or_else(|| self.reports.get(name).copied())
+    }
+
+    fn engine_value(&self, name: &str) -> Option<f32> {
         if let Some(sound) = name.strip_prefix("heard.") {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
         }
@@ -1594,17 +1637,49 @@ impl World {
         }
     }
 
-    /// A fingerprint of where everything is: two runs that agree here did the same thing.
+    /// A fingerprint of what a player would see and hear now, of all that has been played, and of
+    /// what the game reports: two runs that agree here are taken to have done the same. What the
+    /// game was made with is not in it (colours, pictures, meshes that have not been changed), nor
+    /// is a camera a script has placed.
     pub(crate) fn fingerprint(&self) -> u64 {
-        let mut hash = 0xcbf29ce484222325u64;
+        let mut print = Print::default();
         for thing in &self.things {
+            print.text(&thing.name);
             let pose = self.physics.bodies[thing.body].position();
-            let (t, r) = (pose.translation, pose.rotation);
-            for v in [t.x, t.y, t.z, r.x, r.y, r.z, r.w] {
-                hash = (hash ^ v.to_bits() as u64).wrapping_mul(0x100000001b3);
-            }
+            print.floats(&pose.translation.to_array());
+            print.floats(&pose.rotation.to_array());
+            // where it is drawn from there, as what, and in which pose
+            print.floats(&thing.local.to_cols_array());
+            print.add(thing.mesh as u64);
+            print.add(thing.look as u64);
+            thing.bones.iter().for_each(|bone| print.floats(&bone.to_cols_array()));
         }
-        hash
+        for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
+            bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
+        }
+        self.batches.iter().for_each(|b| print.add(b.instances.len() as u64));
+        self.walkers.iter().for_each(|w| print.floats(&[w.facing]));
+        let (eye, target) = self.games_camera();
+        print.floats(&eye.to_array());
+        print.floats(&target.to_array());
+        print.floats(&[self.camera.yaw, self.camera.pitch]);
+        print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
+        for lamp in &self.lamps {
+            for v in [lamp.at, Vec3::from_array(lamp.color), lamp.room[0], lamp.room[1]] {
+                print.floats(&v.to_array());
+            }
+            print.floats(&[lamp.reach, lamp.sky]);
+        }
+        for (name, &value) in &self.reports {
+            print.text(name);
+            print.floats(&[value]);
+        }
+        self.hud.print(&mut print);
+        self.sounds.print(&mut print);
+        for flag in [self.paused, self.fullscreen, self.free_mouse, self.quitting] {
+            print.add(flag as u64);
+        }
+        print.value()
     }
 }
 
@@ -2094,6 +2169,52 @@ mod tests {
         let script = "wait 90\nexpect hour > 0.45\nexpect hour < 0.55\nKeyP 1\nwait 120\nexpect hour < 0.56\n\
                       hour 12\nwait 1\nexpect hour 12\nKeyP 1\nwait 60\nexpect hour > 12.9\nexpect hour < 13.1";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn the_fingerprint_covers_what_is_seen_and_heard() {
+        let print = |change: fn(&mut World)| {
+            let mut world = flat();
+            world.add_player(Vec3::ZERO, 0.0);
+            world.add_box("post", Vec3::new(5.0, 1.0, 4.0), Vec3::ONE, [1.0; 3], false);
+            world.add_sound("knock", ["a.wav"]);
+            world.step(&Input::default());
+            change(&mut world);
+            world.fingerprint()
+        };
+        let still = print(|_| {});
+        assert_eq!(still, print(|_| {}), "the same twice");
+        assert_eq!(still, print(|w| w.eye = Some(Eye::Fixed(Vec3::ONE, Vec3::ZERO))), "a script's camera is not the game's");
+        let changes: &[(&str, fn(&mut World))] = &[
+            ("camera yaw", |w| w.camera.yaw = 1.0),
+            ("camera distance", |w| w.camera.distance = 8.0),
+            ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
+            ("hour", |w| w.hour = Some(2.0)),
+            ("facing", |w| w.walkers[0].facing = 1.0),
+            ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
+            ("a model changed", |w| w.set_walker_model("player", 0)),
+            ("vertices", |w| {
+                let mut vertices = w.mesh(0).vertices.clone();
+                vertices[0].color = [0.0; 3];
+                w.set_vertices(0, vertices);
+            }),
+            ("a report", |w| w.report("score", 1.0)),
+            ("text", |w| w.draw_text("Score 1", Vec2::ZERO, 20.0, [1.0; 4])),
+            ("a bar", |w| w.draw_rect(Vec2::ZERO, Vec2::splat(9.0), [1.0; 4])),
+            ("a sound", |w| w.play("knock", None, 1.0)),
+            ("a sound elsewhere", |w| w.play("knock", Vec3::ONE, 1.0)),
+            ("a loop", |w| w.set_loop("knock", None, 0.5)),
+            ("a lamp", |w| {
+                w.lamps.push(Lamp { at: Vec3::ZERO, color: [1.0; 3], reach: 3.0, room: [Vec3::ZERO; 2], sky: 1.0 })
+            }),
+            ("paused", |w| w.paused = true),
+        ];
+        let mut seen = vec![still];
+        for (what, change) in changes {
+            let now = print(*change);
+            assert!(!seen.contains(&now), "{what} is not told apart");
+            seen.push(now);
+        }
     }
 
     #[test]

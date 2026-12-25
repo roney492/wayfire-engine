@@ -179,9 +179,19 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - `add_batch(Batch { name, levels, instances, look: Look::Plain, shadows })`: many fixed copies drawn
   together. `levels` is `Vec<(mesh, metres)>`, nearest first; beyond the last distance nothing is drawn.
   A batch is not solid: give it `add_solid` where the player must be stopped.
+- Scenery that changes: `add_batch` gives the batch's number and `add_solid` a `Solid`.
+  `set_instance(batch, index, transform)` moves one copy at every level of detail and `Mat4::ZERO` takes it
+  out (`sway_instance` for each step of one on the move); `enable_solid(solid, false)` lets people through
+  where it was. `add_instance` adds a copy. `set_mesh(id, mesh)` and `set_level(batch, level, mesh)` make a
+  mesh anew, with any number of vertices.
+- To stand a loose thing in its place: `add_loose(name, pose, shape, damping)` is solid and moves but is not
+  drawn; keep a copy of a batch where `thing_pose(name)` says it is. `tether(name, at, axis)` lets it only tip
+  about a line, as a tree on its stump, until `untether`. When it has stopped and is not
+  `on_loose(name)`, `settle(name)` makes it scenery.
 - `world.grass = Some(Grass::new(mesh, cell, radius, |world, x, z| tufts))`: transforms for patch `x, z`,
   the same answer every time. Kept round the player, from the first frame stepped. The mesh's `uv.y` is 0
-  at the root and 1 at the tip.
+  at the root and 1 at the tip. To cut some: keep what was done, have the closure apply it, and call
+  `regrow(patch)`; `tufts(patch)` says where they stand.
 - `on_step(|world| ...)` runs after every frame. `player_motion()` gives `facing`, `speed`, `grounded`, `feet`.
   Move a mesh with `set_vertices` (same number of vertices). Replace the player's capsule with
   `set_player_model(mesh)` and `place_player_model(transform)`.

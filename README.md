@@ -40,6 +40,7 @@
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
+| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native

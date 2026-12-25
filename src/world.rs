@@ -809,7 +809,9 @@ impl World {
     /// Say that what has this name is meant to be where it is, so a script does not warn of it.
     /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
     /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
-    /// meant to stand on steep ground. What may be walked through may be in a hand.
+    /// meant to stand on steep ground; `pop`: it comes, goes or leaps in view; `float`: it stays in
+    /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
+    /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.insert((kind.into(), name.into()));
     }
@@ -1043,6 +1045,13 @@ impl World {
         let not_a_walker = |c: ColliderHandle, _: &Collider| !self.is_walker(c);
         let filter = QueryFilter::default().predicate(&not_a_walker);
         self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
+    }
+
+    /// Whether anything solid is met within `reach` of a point going `way`, walkers and `but` aside.
+    pub(crate) fn solid_near(&self, from: Vec3, way: Vec3, reach: f32, but: Option<RigidBodyHandle>) -> bool {
+        let other = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && but.is_none_or(|b| co.parent() != Some(b));
+        let filter = QueryFilter::default().predicate(&other);
+        self.physics.cast_ray(&Ray::new(from, way), reach, true, filter).is_some()
     }
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.

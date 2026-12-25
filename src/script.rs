@@ -499,6 +499,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     complain!("line {line}: nothing to move named {name}");
                     return 2;
                 }
+                watch.jumped();
                 // the camera goes round with the player, so that `forward` is the way they face
                 if name == "player" {
                     world.camera.yaw = *yaw;
@@ -587,13 +588,14 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Expect { line, name, op, value } => {
                 // what the last `stats` found can be expected too
                 let found = match (name.as_str(), &cost) {
-                    ("warnings.body", _) => Some(warned.get("body").copied().unwrap_or(0) as f32),
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright", _) => {
-                        Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
-                    }
+                    (
+                        "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
+                        | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded",
+                        _,
+                    ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
                     _ => world.value(name),
                 };
                 let Some(got) = found else {

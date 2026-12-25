@@ -23,6 +23,15 @@ pub(crate) struct Hud {
     pub(crate) draws: Vec<Draw>,
 }
 
+impl Hud {
+    /// Make all that is drawn so much less solid: 1 leaves it as it is, 0 is unseen.
+    pub(crate) fn fade(&mut self, solid: f32) {
+        for draw in &mut self.draws {
+            draw.color[3] *= solid;
+        }
+    }
+}
+
 impl Default for Hud {
     fn default() -> Hud {
         Hud { screen: screen_of(16, 9), draws: Vec::new() }

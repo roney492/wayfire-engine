@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use wayfire_engine::math::{Mat4, Quat, Vec2, Vec3};
-use wayfire_engine::{ColliderBuilder, Mesh, Pose, SharedShape, Terrain, Vertex, World, load_model};
+use wayfire_engine::{ColliderBuilder, Front, Mesh, Pose, SharedShape, Terrain, Vertex, World, load_model};
 
 const CELLS: usize = 512;
 const CELL: f32 = 2.0;
@@ -186,6 +186,11 @@ fn props(world: &mut World, assets: &Path, home: Vec3) {
 }
 
 fn main() {
+    // made behind the splash, which moves while it is
+    wayfire_engine::run_with(Front::default(), build);
+}
+
+fn build() -> World {
     let valley = Valley::new();
     let mut world = World::new();
     world.set_terrain(Terrain::from_fn(CELLS, CELL, |x, z| valley.height(x, z)));
@@ -209,7 +214,7 @@ fn main() {
     world.add_player(Vec3::new(start.x, feet, start.z), 0.0);
     hiker::add(&mut world);
     sounds::add(&mut world, &assets);
-    wayfire_engine::run(world);
+    world
 }
 
 #[cfg(test)]

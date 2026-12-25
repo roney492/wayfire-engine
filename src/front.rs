@@ -64,38 +64,129 @@ pub fn logo(n: u32) -> Vec<u8> {
         .collect()
 }
 
-/// Write the splash on the screen of an empty world, for a picture `height` pixels high.
-pub(crate) fn splash(world: &mut World, front: &Front, height: u32) {
-    let screen = world.screen();
-    let mark = |world: &mut World, icon: fn(u32) -> Vec<u8>, at: Vec2, side: f32| {
+/// The splash's colour behind everything.
+const GROUND: [f32; 4] = [0.039, 0.055, 0.09, 1.0];
+/// Sides of the icon and of the engine's mark at the foot, in units of a screen 720 high.
+const ICON: f32 = 200.0;
+const MARK: f32 = 26.0;
+
+/// What the splash says is being done, and how far along the bar that work can bring it.
+pub(crate) const STAGES: [(&str, f32); 2] = [("building the world", 0.7), ("getting the picture ready", 0.97)];
+
+/// The bar `seconds` into a stage that it reached at `from`: quick at first, then slower and never
+/// at the stage's end, so that it is always moving and never claims to be done.
+// ponytail: how long a world takes is not known; keep the last run's times if the bar should be true
+pub(crate) fn progress(stage: usize, from: f32, seconds: f32) -> f32 {
+    from + (STAGES[stage].1 - from) * (1.0 - (-seconds / 1.5).exp())
+}
+
+/// A moment of the splash.
+#[derive(Clone, Copy)]
+pub(crate) struct Moment {
+    /// Seconds since it went up.
+    pub(crate) t: f32,
+    /// How far loading has got, 0 to 1, and what is being done.
+    pub(crate) done: f32,
+    pub(crate) doing: &'static str,
+    /// Less than 1 as it fades into the game.
+    pub(crate) solid: f32,
+}
+
+/// The splash's pictures, made once for a window `height` pixels high and then only moved.
+pub(crate) struct Art {
+    icon: Arc<RgbaImage>,
+    mark: Option<Arc<RgbaImage>>,
+    /// The icon's own colour, for the glow, the ring and the bar.
+    accent: [f32; 3],
+}
+
+impl Art {
+    pub(crate) fn new(front: &Front, height: u32) -> Art {
         // drawn at the number of pixels it is shown at
-        let n = (side * height as f32 / screen.y).round().clamp(8.0, 1024.0) as u32;
-        let picture = RgbaImage::from_raw(n, n, icon(n)).expect("an icon of n by n pixels");
-        world.draw_picture(Arc::new(picture), at, Vec2::splat(side));
-    };
-    let middle = screen.x * 0.5;
-    world.draw_rect(Vec2::ZERO, screen, [0.039, 0.055, 0.09, 1.0]);
-    mark(world, front.icon, Vec2::new(middle - 100.0, 160.0), 200.0);
-    let taken = world.text_size(&front.name, 72.0);
-    world.draw_text(&front.name, Vec2::new(middle - taken.x * 0.5, 400.0), 72.0, [1.0; 4]);
-    if !front.note.is_empty() {
-        let taken = world.text_size(&front.note, 22.0);
-        let left = middle - (taken.x + 36.0) * 0.5;
-        mark(world, logo, Vec2::new(left, 646.0), 26.0);
-        let at = Vec2::new(left + 36.0, 646.0 + (26.0 - taken.y) * 0.5);
-        world.draw_text(&front.note, at, 22.0, [0.66, 0.71, 0.8, 1.0]);
+        let drawn = |icon: fn(u32) -> Vec<u8>, side: f32| {
+            let n = (side * height as f32 / 720.0).round().clamp(8.0, 1024.0) as u32;
+            Arc::new(RgbaImage::from_raw(n, n, icon(n)).expect("an icon of n by n pixels"))
+        };
+        let icon = drawn(front.icon, ICON);
+        Art { accent: accent(&icon), mark: (!front.note.is_empty()).then(|| drawn(logo, MARK)), icon }
     }
 }
 
+/// The colour of a picture: its pixels', the more coloured the more they count; grey-blue if none is.
+fn accent(picture: &RgbaImage) -> [f32; 3] {
+    let (mut sum, mut all) = ([0.0f32; 3], 0.0);
+    for p in picture.pixels() {
+        let [r, g, b, a] = p.0;
+        let weight = f32::from(r.max(g).max(b) - r.min(g).min(b)) * f32::from(a);
+        sum = [0, 1, 2].map(|k| sum[k] + f32::from(p.0[k]) * weight);
+        all += weight;
+    }
+    if all > 0.0 { sum.map(|c| c / all / 255.0) } else { [0.66, 0.71, 0.8] }
+}
+
+/// Write a moment of the splash on the screen of an empty world, in place of what was there.
+pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
+    world.hud.draws.clear();
+    let screen = world.screen();
+    let middle = screen.x * 0.5;
+    let [r, g, b] = art.accent;
+    let centre = Vec2::new(middle, 260.0);
+    let around = |side: f32| (centre - Vec2::splat(side * 0.5), Vec2::splat(side), side * 0.5);
+    world.draw_rect(Vec2::ZERO, screen, GROUND);
+    // a glow behind the icon that wavers as firelight does
+    let waver = 1.0 + 0.2 * (at.t * 7.0).sin() + 0.12 * (at.t * 17.3).sin();
+    for i in 1..=14 {
+        let (from, side, radius) = around(ICON + 11.0 * i as f32);
+        world.draw_round_rect(from, side, radius, [r, g, b, 0.012 * waver]);
+    }
+    // and a ring that goes out from it
+    let out = (at.t / 1.6).fract();
+    let (from, side, radius) = around(ICON + 150.0 * out);
+    world.draw_border(from, side, radius, 2.0, [r, g, b, 0.55 * (1.0 - out) * (1.0 - out)]);
+    world.draw_picture(art.icon.clone(), centre - Vec2::splat(ICON * 0.5), Vec2::splat(ICON));
+
+    let centred = |world: &mut World, text: &str, y: f32, size: f32, color| {
+        let taken = world.text_size(text, size);
+        world.draw_text(text, Vec2::new(middle - taken.x * 0.5, y), size, color);
+    };
+    centred(world, &front.name, 400.0, 72.0, [1.0; 4]);
+    // the bar, with a glint that runs along what is filled
+    let (left, long, high) = (middle - 180.0, 360.0, 6.0);
+    let filled = (long * at.done.clamp(0.0, 1.0)).max(high);
+    world.draw_round_rect(Vec2::new(left, 530.0), Vec2::new(long, high), 3.0, [1.0, 1.0, 1.0, 0.1]);
+    world.draw_round_rect(Vec2::new(left, 530.0), Vec2::new(filled, high), 3.0, [r, g, b, 1.0]);
+    let glint = (at.t * 260.0) % (filled + 60.0) - 60.0;
+    let (start, end) = (glint.max(0.0), (glint + 60.0).min(filled));
+    if end > start {
+        world.draw_round_rect(Vec2::new(left + start, 530.0), Vec2::new(end - start, high), 3.0, [1.0, 1.0, 1.0, 0.45]);
+    }
+    centred(world, at.doing, 548.0, 18.0, [0.45, 0.5, 0.6, 1.0]);
+
+    if let Some(mark) = &art.mark {
+        let taken = world.text_size(&front.note, 22.0);
+        let left = middle - (taken.x + MARK + 10.0) * 0.5;
+        world.draw_picture(mark.clone(), Vec2::new(left, 646.0), Vec2::splat(MARK));
+        let from = Vec2::new(left + MARK + 10.0, 646.0 + (MARK - taken.y) * 0.5);
+        world.draw_text(&front.note, from, 22.0, [0.66, 0.71, 0.8, 1.0]);
+    }
+    world.hud.fade(at.solid);
+}
+
 impl Front {
-    /// The splash as a picture of this size, to look at with no window.
+    /// The splash as a picture of this size, to look at with no window: a moment in mid-load.
     pub fn splash_picture(&self, width: u32, height: u32) -> RgbaImage {
+        let mut picture = RgbaImage::new(width, height);
+        let at = Moment { t: 0.5, done: 0.5, doing: STAGES[0].0, solid: 1.0 };
+        self.splash_over(&mut Renderer::offscreen(), &mut picture, at);
+        picture
+    }
+
+    fn splash_over(&self, renderer: &mut Renderer, picture: &mut RgbaImage, at: Moment) {
+        let (width, height) = picture.dimensions();
         let mut world = World::new();
         world.hud.screen = screen_of(width, height);
-        splash(&mut world, self, height);
-        let mut picture = RgbaImage::new(width, height);
-        Renderer::offscreen().overlay_picture(&world, &mut picture);
-        picture
+        splash(&mut world, self, &Art::new(self, height), at);
+        renderer.overlay_picture(&world, picture);
     }
 }
 
@@ -126,26 +217,64 @@ pub fn use_terminal() {
 mod tests {
     use super::*;
 
-    /// Painted by the same pass as in the window.
+    /// Painted by the same pass as in the window. `SPLASH=folder` keeps the pictures.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
-    fn the_splash_shows_the_mark_the_name_and_the_note() {
+    fn the_splash_shows_the_mark_the_name_and_the_note_and_moves() {
         let front = Front { note: "made with Wayfire Engine".into(), ..Front::default() };
-        let picture = &front.splash_picture(640, 360);
+        let mut renderer = Renderer::offscreen();
+        let moments = [(0.0, 0.05, 0), (0.5, 0.3, 0), (1.1, 0.55, 0), (2.0, 0.8, 1)];
+        let pictures = moments.map(|(t, done, stage)| {
+            let mut picture = RgbaImage::new(640, 360);
+            front.splash_over(&mut renderer, &mut picture, Moment { t, done, doing: STAGES[stage].0, solid: 1.0 });
+            picture
+        });
+        let picture = &pictures[1];
         let ground = picture.get_pixel(3, 3).0;
         assert_eq!(ground, [10, 14, 23, 255]);
         // the screen is 720 units high, so two to a pixel here
         let drawn = |rows: std::ops::Range<u32>| {
             rows.flat_map(|y| (170..470).map(move |x| picture.get_pixel(x, y).0)).filter(|&p| p != ground).count()
         };
-        let (mark, name, note) = (drawn(80..180), drawn(200..245), drawn(322..336));
-        assert!(mark > 5000 && name > 800 && note > 200, "{mark} {name} {note}");
-        assert_eq!(drawn(250..315), 0, "and nothing between");
-        let orange = picture.get_pixel(320, 95).0;
-        assert!(orange[0] > 220 && orange[1] > 130 && orange[2] < 90, "{orange:?}");
-        if let Some(file) = std::env::var_os("SPLASH") {
-            picture.save(file).expect("the splash");
+        let (mark, name, bar, note) = (drawn(80..180), drawn(200..245), drawn(265..268), drawn(322..336));
+        assert!(mark > 5000 && name > 800 && bar == 540 && note > 200, "{mark} {name} {bar} {note}");
+        assert_eq!(drawn(290..315), 0, "and nothing between");
+        for (a, b) in pictures.iter().zip(&pictures[1..]) {
+            assert!(a != b, "each moment is its own");
         }
+        // faded right out it leaves a picture as it was, and half way it shows both
+        let green = RgbaImage::from_pixel(640, 360, image::Rgba([40, 200, 60, 255]));
+        let [gone, half] = [0.0, 0.5].map(|solid| {
+            let mut picture = green.clone();
+            front.splash_over(&mut renderer, &mut picture, Moment { t: 2.0, done: 1.0, doing: "", solid });
+            picture
+        });
+        assert!(gone == green);
+        let seen = half.get_pixel(3, 3).0;
+        assert!((23..28).contains(&seen[0]) && (100..115).contains(&seen[1]), "{seen:?}");
+        if let Some(folder) = std::env::var_os("SPLASH") {
+            let folder = std::path::PathBuf::from(folder);
+            for (picture, (t, ..)) in pictures.iter().zip(moments) {
+                picture.save(folder.join(format!("splash-{t}.png"))).expect("the splash");
+            }
+            half.save(folder.join("splash-fade.png")).expect("the splash");
+        }
+    }
+
+    #[test]
+    fn the_bar_always_moves_and_never_claims_to_be_done() {
+        for (stage, (_, end)) in STAGES.iter().enumerate() {
+            let mut last = 0.05;
+            for tenth in 1..100 {
+                let now = progress(stage, 0.05, tenth as f32 * 0.1);
+                assert!(now > last && now < *end, "stage {stage} at {tenth}: {now}");
+                last = now;
+            }
+        }
+        // the glow takes the icon's colour, and a grey one gives a cool grey
+        let orange = accent(&Art::new(&Front::default(), 720).icon);
+        assert!(orange[0] > 0.8 && orange[1] > 0.35 && orange[2] < 0.35, "{orange:?}");
+        assert_eq!(accent(&RgbaImage::from_pixel(4, 4, image::Rgba([90, 90, 90, 255]))), [0.66, 0.71, 0.8]);
     }
 
     #[test]

@@ -1171,6 +1171,12 @@ impl Renderer {
         (self.stats, started.elapsed().as_secs_f32() * 1000.0 / frames as f32)
     }
 
+    /// A draw that is not seen, so that what the first picture needs is on the card before it is.
+    pub(crate) fn warm_up(&mut self, world: &World, size: (u32, u32), color: &wgpu::TextureView, depth: &wgpu::TextureView) {
+        let unseen = target(&self.device, size, self.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        self.draw(world, size, color, Some(&unseen.create_view(&Default::default())), None, depth);
+    }
+
     pub(crate) fn id_target(&self, w: u32, h: u32) -> wgpu::Texture {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         target(&self.device, (w, h), IDS, usage)

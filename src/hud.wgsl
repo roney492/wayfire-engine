@@ -27,8 +27,9 @@ fn vs(
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
-    if in.shape.w < 0.0 {  // a picture, in its own colours
-        return textureSampleLevel(cover, smp, in.uv, 0.0);
+    if in.shape.w < 0.0 {  // a picture, in its own colours, as solid as the box's colour is
+        let seen = textureSampleLevel(cover, smp, in.uv, 0.0);
+        return vec4f(seen.rgb, seen.a * in.color.a);
     }
     // letters are cut at the box's size in pixels, so this is one texel to a pixel
     let texel = vec2u(in.uv * vec2f(textureDimensions(cover)));

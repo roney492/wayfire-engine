@@ -29,7 +29,7 @@
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
-| 🪟 **Title, icon, splash** | The window opens with a splash while the game loads; a game gives its own title, icon and words |
+| 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -152,7 +152,8 @@ wayfire_engine::run(world);
 ```
 
 A game that takes a while to make its world calls `run_with` instead: the window opens with its
-title, icon and splash, and the world is made behind the splash.
+title, icon and splash, and the world is made behind the splash, which keeps moving meanwhile on a
+thread of its own and then fades into the game.
 
 ```rust
 use wayfire_engine::{Front, run_with};

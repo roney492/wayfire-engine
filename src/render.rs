@@ -35,6 +35,8 @@ const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
 /// The wide square holds only what never moves, so it is drawn again only when the player has
 /// gone this far.
 const FAR_STEP: f32 = 10.0;
+/// How far past a square's side its shadows are looked for, toward the light and away.
+const SHADOW_DEEP: f32 = 150.0;
 /// As many lamps as are lit at once, the nearest to the camera: fully to the first of these
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
@@ -185,6 +187,8 @@ struct Run {
     part: Option<std::ops::Range<u32>>,
     /// Bent by its bones as it is drawn.
     skinned: bool,
+    /// Some of it is bent out of somebody's way.
+    bends: bool,
 }
 
 /// What the sky photograph says about the light.
@@ -303,7 +307,10 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     bound: Option<Bound>,
     meshes: Vec<Uploaded>,
-    pictures: Vec<wgpu::BindGroup>,
+    /// By material, and whether it has no holes in it.
+    pictures: Vec<(wgpu::BindGroup, bool)>,
+    /// For what has no holes in its picture and bends for nobody: in the view, and its shadow.
+    solid_pipelines: [wgpu::RenderPipeline; 2],
     /// Samples per pixel: 4 for the window, 1 where `look` needs to know what each pixel is.
     pub(crate) samples: u32,
     stats: Stats,
@@ -353,7 +360,7 @@ fn sun_view(sun: Vec3, at: Vec3, reach: f32) -> Mat4 {
     let texel = 2.0 * reach / SHADOW_MAP as f32;
     let c = (view.transform_point3(at) / texel).floor() * texel;
     // deep enough for a hill to shade the square from outside it
-    let (r, deep) = (reach, reach + 150.0);
+    let (r, deep) = (reach, reach + SHADOW_DEEP);
     camera::rh::proj::directx::orthographic(c.x - r, c.x + r, c.y - r, c.y + r, -c.z - deep, -c.z + deep) * view
 }
 
@@ -366,6 +373,20 @@ fn sides(view_proj: Mat4) -> [Vec4; 6] {
 
 fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
     sides.iter().all(|p| p.truncate().dot(at) + p.w > -radius)
+}
+
+/// Whether the shadow of something at `at` can fall on anything the camera sees: whether what it
+/// sweeps, away from the light and as far as the close square is deep, comes into view.
+fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3) -> bool {
+    let end = at - sun * 2.0 * (SHADOW_REACH[0] + SHADOW_DEEP);
+    // the edge is soft, and looked for a little off the surface
+    let radius = radius + 0.5;
+    sides.iter().all(|p| p.truncate().dot(at).max(p.truncate().dot(end)) + p.w > -radius)
+}
+
+/// Whether something at `at` is near enough to somebody to be bent out of their way.
+fn beside_people((people, balls, ..): &Bodies, at: Vec3, radius: f32) -> bool {
+    balls[..people[0] as usize].iter().any(|&[x, y, z, r]| at.distance(Vec3::new(x, y, z)) < r + radius + 0.1)
 }
 
 fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -689,7 +710,8 @@ impl Renderer {
                     mask: !0,
                     alpha_to_coverage_enabled: cover && count > 1,
                 },
-                fragment: Some(wgpu::FragmentState {
+                // a shadow with no holes is only depth
+                fragment: (!fs.is_empty()).then(|| wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
@@ -722,6 +744,10 @@ impl Renderer {
         let slope = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
         let shadow_pipeline =
             pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
+        let solid_pipelines = [
+            pipeline(&frame_layout, "vs", "fs_solid", &buffers, colour, true, less, flat, samples, false),
+            pipeline(&shadow_layout, "vs_shadow", "", &buffers, &[], true, less, slope, 1, false),
+        ];
         let skinned_pipelines = [
             pipeline(&frame_layout, "vs_skinned", "fs_skinned", &pulled, colour, true, less, flat, samples, true),
             pipeline(&shadow_layout, "vs_shadow_skinned", "fs_shadow", &pulled, &[], true, less, slope, 1, false),
@@ -874,6 +900,7 @@ impl Renderer {
             rain_pipelines,
             shadow_pipeline,
             skinned_pipelines,
+            solid_pipelines,
             bones,
             frame_layout,
             picture_layout,
@@ -904,25 +931,30 @@ impl Renderer {
 
     /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
     /// none is plain white and matte.
-    fn picture(&self, material: Option<&Material>) -> wgpu::BindGroup {
-        let one = |picture: Option<&Picture>, plain: [u8; 4], format| {
+    fn picture(&self, material: Option<&Material>) -> (wgpu::BindGroup, bool) {
+        let mut whole = true;
+        let one = |picture: Option<&Picture>, plain: [u8; 4], format, whole: Option<&mut bool>| {
             let plain = || RgbaImage::from_pixel(1, 1, image::Rgba(plain));
-            let image = picture.and_then(|p| p()).map_or_else(plain, crate::assets::shrunk);
+            let made = picture.and_then(|p| p());
+            if let (Some(whole), Some(made)) = (whole, &made) {
+                *whole = made.pixels().all(|p| p[3] == 255);
+            }
+            let image = made.map_or_else(plain, crate::assets::shrunk);
             let dimension = wgpu::TextureViewDimension::D2;
             texture(&self.device, &self.queue, std::slice::from_ref(&image), format, dimension)
         };
         let (srgb, numbers) = (wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm);
-        let color = one(material.map(|m| &m.color), [255; 4], srgb);
-        let normal = one(material.and_then(|m| m.normal.as_ref()), [128, 128, 255, 255], numbers);
-        let shine = one(material.and_then(|m| m.shine_map.as_ref()), [255; 4], numbers);
-        let glow = one(material.and_then(|m| m.glow_map.as_ref()), [255; 4], srgb);
+        let color = one(material.map(|m| &m.color), [255; 4], srgb, Some(&mut whole));
+        let normal = one(material.and_then(|m| m.normal.as_ref()), [128, 128, 255, 255], numbers, None);
+        let shine = one(material.and_then(|m| m.shine_map.as_ref()), [255; 4], numbers, None);
+        let glow = one(material.and_then(|m| m.glow_map.as_ref()), [255; 4], srgb, None);
         let surface = material.and_then(|m| m.surface);
         let said = surface.unwrap_or_default();
         let [r, g, b] = said.glow;
         let told = [r, g, b, surface.is_some() as u8 as f32, said.rough, said.metal, 0.0, 0.0];
         let told = filled(&self.device, &self.queue, bytemuck::cast_slice(&told), wgpu::BufferUsages::UNIFORM);
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.picture_layout,
             entries: &[
@@ -932,7 +964,8 @@ impl Renderer {
                 view(3, &glow),
                 wgpu::BindGroupEntry { binding: 4, resource: told.as_entire_binding() },
             ],
-        })
+        });
+        (bind, whole)
     }
 
     /// The ground pictures and the sky, loaded once.
@@ -975,7 +1008,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
         });
-        Bound { frame, daylight, plain: self.picture(None) }
+        Bound { frame, daylight, plain: self.picture(None).0 }
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -1035,6 +1068,10 @@ impl Renderer {
         lit: [Mat4; 2],
         view_proj: Mat4,
         dark: f32,
+        sun: Vec3,
+        // whether the far square is to be drawn, or the last one kept
+        far: bool,
+        bodies: &Bodies,
         open: Option<Vec3>,
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>) {
         let mut all = Vec::new();
@@ -1043,8 +1080,9 @@ impl Renderer {
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
+                let bends = found.iter().any(|i| i.look & BENDS != 0);
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, part: None, skinned: false });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, part: None, skinned: false, bends });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1070,8 +1108,12 @@ impl Renderer {
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
-            let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
+            let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
+            let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
+            let bends = world.gives_way(&thing.name, thing.look)
+                && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
+            let mut one = vec![instance(model, i + 1, thing.look, bends)];
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
@@ -1086,8 +1128,6 @@ impl Renderer {
             let ground = thing.look == Look::Ground;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
-                let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
-                let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
                 if skinned {
                     // its bones may size it, and a pose may reach past where it stood at rest
                     let size = thing.bones.first().map_or(1.0, |b| b.x_axis.truncate().length());
@@ -1098,7 +1138,8 @@ impl Renderer {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                        if (k == 0 || stays) && casts(side, center, radius, k) {
+                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { far && stays };
+                        if falls && casts(side, center, radius, k) {
                             push(square, thing.mesh, false, one.clone());
                             square.last_mut().expect("just pushed").skinned = skinned;
                         }
@@ -1120,7 +1161,8 @@ impl Renderer {
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                    if thing.look != Look::Water && casts(side, center, chunk.radius, k) {
+                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
+                    if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -1147,11 +1189,16 @@ impl Renderer {
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
+                let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
-                    if batch.shadows && batch.look != Look::Glass && casts(side, place, radius, k) {
+                    if batch.shadows
+                        && batch.look != Look::Glass
+                        && casts(side, place, radius, k)
+                        && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
+                    {
                         square.push(instance(*model, id, batch.look, bends));
                     }
                 }
@@ -1220,6 +1267,7 @@ impl Renderer {
         let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
+        let bodies = people_near(world.bodies(), eye);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
         if kept.is_none() {
@@ -1228,7 +1276,7 @@ impl Renderer {
         let near_view = sun_view(sun, at, SHADOW_REACH[0]);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         let (instances, visible, casters, bones) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, open_again.then_some(eye));
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye));
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1264,7 +1312,7 @@ impl Renderer {
             self.open_drawn = Some((eye, open_view, held, falling));
         }
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
-        let (people, balls, spans, limbs) = people_near(world.bodies(), eye);
+        let (people, balls, spans, limbs) = bodies;
         let (water, rings, contacts) = world.water_told(eye);
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {
@@ -1306,7 +1354,7 @@ impl Renderer {
 
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
-            let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m]);
+            let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m].0);
             let Some((vertices, indices, pulled)) = &mesh.buffers else { return };
             if let Some(pulled) = pulled.as_ref().filter(|_| run.skinned) {
                 pass.set_vertex_buffer(2, pulled.slice(..));
@@ -1315,6 +1363,10 @@ impl Renderer {
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(run.part.clone().unwrap_or(0..mesh.count), 0, run.from..run.to);
+        };
+        // what bends is looked for in the leaves' way
+        let solid_run = |run: &Run| {
+            !run.skinned && !run.bends && world.meshes[run.mesh].material.is_none_or(|m| self.pictures[m].1)
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clock = self.clock.as_ref();
@@ -1343,7 +1395,11 @@ impl Renderer {
             pass.set_bind_group(0, binding, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for run in casting {
-                pass.set_pipeline(if run.skinned { &self.skinned_pipelines[1] } else { &self.shadow_pipeline });
+                pass.set_pipeline(match run.skinned {
+                    true => &self.skinned_pipelines[1],
+                    false if solid_run(run) => &self.solid_pipelines[1],
+                    false => &self.shadow_pipeline,
+                });
                 draw(&mut pass, run);
             }
         }
@@ -1381,6 +1437,7 @@ impl Renderer {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
                     (false, true) => &self.skinned_pipelines[0],
+                    (false, false) if solid_run(run) => &self.solid_pipelines[0],
                     (false, false) => &self.mesh_pipeline,
                 });
                 draw(&mut pass, run);

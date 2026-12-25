@@ -327,8 +327,15 @@ fn hazed(color: vec3f, pos: vec3f) -> vec3f {
     }
     let away = pos - frame.eye.xyz;
     let fog = 1.0 - exp(-pow(length(away) * 0.0021 * (1.0 + frame.haze.x), 1.6));
-    let flat_way = normalize(vec3f(away.x, 0.0, away.z));
-    return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
+    let way = normalize(away.xz);
+    if frame.zenith.w > 0.5 {
+        // worked_sky() that little over the horizon, where all that changes is the way to the sun
+        const UP = 0.0598923;
+        let toward = max(dot(way, normalize(frame.real_sun.xz + vec2f(1e-5))), 0.0);
+        let base = mix(frame.horizon.rgb, frame.zenith.rgb, pow(UP, 0.45));
+        return mix(color, base + frame.glow.rgb * toward * toward * toward * pow(1.0 - UP, 3.0), fog);
+    }
+    return mix(color, sky_at(normalize(vec3f(way.x, 0.06, way.y))), fog);
 }
 
 // The part of a light from `to` that a surface throws at the eye as a glint (GGX, Smith's
@@ -719,6 +726,26 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
     if cover <= 0.0 || ((in.thing.y & BENDS) != 0u && inside(in.pos)) {
         discard;
     }
+    return shaded(in, front, worn, height, cover, texel.rgb, tilt, shine, glow, dp1, dp2, duv1, duv2, true);
+}
+
+// The same for what has no holes and bends for nobody. A shader that can drop a pixel makes the
+// card shade what is hidden too, so this one never does.
+@fragment
+fn fs_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv).rgb;
+    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let shine = textureSample(shine_map, smp, in.uv);
+    let glow = textureSample(glow_map, smp, in.uv).rgb;
+    let dp1 = dpdx(in.pos);
+    let dp2 = dpdy(in.pos);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    return shaded(in, front, vec4f(0.0), 0.0, 1.0, texel, tilt, shine, glow, dp1, dp2, duv1, duv2, false);
+}
+
+fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec3f, tilt: vec3f, shine: vec4f, glow: vec3f,
+    dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, holes: bool) -> Targets {
     let look = in.thing.y & 15u;
     var color: vec3f;
     if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
@@ -736,7 +763,7 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
         }
         normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
-        let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
+        let through = select(0.0, 0.5, holes && textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
         var film = 0.0;
         var white = 0.0;  // the share of it that snow hides
         if (in.thing.y & WORN) != 0u {
@@ -754,7 +781,7 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
             white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
         }
         film *= 1.0 - white;
-        let own = mix(texel.rgb * in.color * (1.0 - 0.45 * film), SNOW, white);
+        let own = mix(texel * in.color * (1.0 - 0.45 * film), SNOW, white);
         var rough = MATTE;
         var metal = 0.0;
         if surface.glow.w > 0.5 && white <= 0.5 {  // snow hides what shines

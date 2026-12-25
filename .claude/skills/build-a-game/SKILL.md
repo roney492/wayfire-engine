@@ -54,6 +54,12 @@ Walkers in water are slowed and ring and splash it by themselves, and a loose th
 `water_level()` and `water_depth(point)` say where it is, and `splash(at, strength)` and `ripple(at, strength)`
 stir it. It does not float anything, and there is no swimming.
 
+## Clothes over a character
+
+`world.mesh(skin.mesh).garment(&[&|vertex, bone| ...])` cuts a mesh from a character's own: say where each vertex
+is in the garment (moved out along its normal, coloured), or `None`. Add it with `add_static`, and each step `skin.bend(world,
+"anna_coat", &moves)` and `place_thing` it as the body is. A scale of zero takes it off.
+
 ## Weather
 
 `world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again

@@ -6,6 +6,7 @@ use std::path::PathBuf;
 mod assets;
 mod day;
 mod front;
+mod garment;
 mod hud;
 mod live;
 mod render;

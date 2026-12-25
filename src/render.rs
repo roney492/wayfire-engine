@@ -222,8 +222,30 @@ pub struct Renderer {
     meshes: Vec<Uploaded>,
     pictures: Vec<wgpu::BindGroup>,
     /// Samples per pixel: 4 for the window, 1 where `look` needs to know what each pixel is.
-    samples: u32,
+    pub(crate) samples: u32,
     stats: Stats,
+    /// The name of the software adapter drawn with, when it is not a graphics card.
+    pub(crate) software: Option<String>,
+}
+
+/// The graphics card, or, with none or when `software` asks, the system's software adapter.
+fn adapter(
+    instance: &wgpu::Instance,
+    surface: Option<&wgpu::Surface>,
+    software: bool,
+) -> Result<wgpu::Adapter, String> {
+    let ask = |force_fallback_adapter| {
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: surface,
+            force_fallback_adapter,
+            ..Default::default()
+        }))
+    };
+    match (!software).then(|| ask(false)) {
+        Some(Ok(card)) => Ok(card),
+        _ => ask(true).map_err(|e| format!("no graphics adapter, not even a software one: {e}")),
+    }
 }
 
 pub(crate) fn projection(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
@@ -429,10 +451,11 @@ fn sky_picture(path: Option<&Path>) -> (RgbaImage, Daylight) {
 }
 
 impl Renderer {
-    /// One that draws with no window, one sample to a pixel.
+    /// One that draws with no window, one sample to a pixel. With no graphics card it draws in
+    /// software.
     ///
     /// # Panics
-    /// With no graphics card.
+    /// With no adapter at all, not even a software one.
     pub fn offscreen() -> Renderer {
         Renderer::try_offscreen(1).unwrap_or_else(|e| panic!("{e}"))
     }
@@ -449,12 +472,10 @@ impl Renderer {
         surface: Option<&wgpu::Surface>,
         samples: u32,
     ) -> Result<Renderer, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: surface,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("no graphics adapter: {e}"))?;
+        // the variable tries, on a machine with a card, what one without does
+        let adapter = adapter(instance, surface, std::env::var_os("WAYFIRE_SOFTWARE").is_some())?;
+        let found = adapter.get_info();
+        let software = (found.device_type == wgpu::DeviceType::Cpu).then_some(found.name);
         // The default takes graphics memory in very large blocks, so one more small picture can
         // cost hundreds of megabytes.
         let wanted = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
@@ -738,6 +759,7 @@ impl Renderer {
             pictures: Vec::new(),
             samples,
             stats: Stats::default(),
+            software,
         })
     }
 
@@ -1214,22 +1236,30 @@ impl Renderer {
             .create_view(&Default::default())
     }
 
-    /// Draw `frames` times with no window. Returns the last frame's counts and the milliseconds
-    /// a frame took, once the pictures are on the card.
+    /// Draw `frames` times with no window, the game's text and rectangles included. Returns the
+    /// last frame's counts and the milliseconds a frame took, once the pictures are on the card.
     pub fn measure(&mut self, world: &World, width: u32, height: u32, frames: u32) -> (Stats, f32) {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
-        let color = target(&self.device, (width, height), self.format, usage).create_view(&Default::default());
-        let ids = self.id_target(width, height).create_view(&Default::default());
+        let out = target(&self.device, (width, height), self.format, usage);
+        let out_view = out.create_view(&Default::default());
         let depth = self.depth_view(width, height);
-        let wait = |device: &wgpu::Device| {
-            device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        // one sample draws straight into the picture, with what each pixel is beside it; many are
+        // averaged into it, as in the window
+        let many = (self.samples > 1).then(|| self.color_view(width, height));
+        let ids = (self.samples == 1).then(|| self.id_target(width, height).create_view(&Default::default()));
+        let (color, resolve) = match &many {
+            Some(many) => (many, Some(&out_view)),
+            None => (&out_view, None),
         };
-        self.draw(world, (width, height), &color, None, Some(&ids), &depth);
-        wait(&self.device);
+        let frame = |r: &mut Renderer| {
+            r.draw(world, (width, height), color, resolve, ids.as_ref(), &depth);
+            r.overlay(world, &out);
+            r.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        };
+        frame(self);
         let started = std::time::Instant::now();
         for _ in 0..frames {
-            self.draw(world, (width, height), &color, None, Some(&ids), &depth);
-            wait(&self.device);
+            frame(self);
         }
         (self.stats, started.elapsed().as_secs_f32() * 1000.0 / frames as f32)
     }
@@ -1463,6 +1493,15 @@ mod tests {
         none.backends = wgpu::Backends::empty();
         let made = Renderer::new(&wgpu::Instance::new(none), None, 1);
         assert!(made.err().is_some_and(|e| e.starts_with("no graphics adapter")));
+    }
+
+    /// The way taken with no graphics card, forced.
+    #[test]
+    #[ignore = "needs a software graphics adapter, as Windows has: cargo test --release -- --ignored"]
+    fn with_no_graphics_card_the_software_adapter_is_taken() {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let found = adapter(&instance, None, true).expect("a software adapter");
+        assert_eq!(found.get_info().device_type, wgpu::DeviceType::Cpu);
     }
 
     /// Just after sunset the light still comes from the sun's side, and the moon is not up there.

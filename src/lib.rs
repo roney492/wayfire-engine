@@ -53,7 +53,8 @@ fn sandbox() -> PathBuf {
 }
 
 /// `--run FILE` plays a script with no window, `--live` plays script lines as they are sent (see
-/// `cli/`); with no arguments the game opens a window.
+/// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
+/// window; with no arguments the game opens a window.
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -83,8 +84,14 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
+        [flag, frames] if flag == "--smoke" && frames.parse::<u32>().is_ok_and(|n| n > 0) => {
+            let home = sandbox();
+            let code = window::smoke(front, Box::new(build), frames.parse().expect("just parsed"));
+            let _ = std::fs::remove_dir_all(home);
+            std::process::exit(code);
+        }
         _ => {
-            eprintln!("usage: [--run SCRIPT | --live]");
+            eprintln!("usage: [--run SCRIPT | --live | --smoke FRAMES]");
             std::process::exit(2);
         }
     }

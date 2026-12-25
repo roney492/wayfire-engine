@@ -78,6 +78,32 @@ fn button(world: &mut World, name: &str, down: bool) {
     if down { world.hold(name) } else { world.release(name) }
 }
 
+/// Where pictures go: the window's surface, or, with no window, one that nobody sees.
+enum Target {
+    Surface(wgpu::Surface<'static>),
+    Unseen(wgpu::Texture),
+}
+
+impl Target {
+    /// Draw one picture with `draw`, and show it. An error when none could be taken, true when the
+    /// surface has to be set up anew.
+    fn show(&self, queue: &wgpu::Queue, draw: impl FnOnce(&wgpu::Texture)) -> Result<(), bool> {
+        use wgpu::CurrentSurfaceTexture as Next;
+        match self {
+            Target::Unseen(texture) => draw(texture),
+            Target::Surface(surface) => match surface.get_current_texture() {
+                Next::Success(texture) | Next::Suboptimal(texture) => {
+                    draw(&texture.texture);
+                    queue.present(texture);
+                }
+                Next::Outdated | Next::Lost => return Err(true),
+                _ => return Err(false),
+            },
+        }
+        Ok(())
+    }
+}
+
 /// The splash and all it takes to draw it, so that a thread can.
 struct Splash {
     front: Front,
@@ -103,16 +129,14 @@ impl Splash {
         self.painter.paint(&self.device, &self.queue, &page.hud, on);
     }
 
-    /// Show a moment of it, `stage` of loading, on the window. False if the window could not take one.
-    fn show(&mut self, page: &mut World, surface: &wgpu::Surface, stage: usize) -> bool {
-        use wgpu::CurrentSurfaceTexture as Next;
-        let (Next::Success(texture) | Next::Suboptimal(texture)) = surface.get_current_texture() else {
-            return false;
-        };
-        self.paint(page, front::STAGES[stage].0, 1.0, &texture.texture);
-        self.queue.present(texture);
-        self.waited();
-        true
+    /// Show a moment of it, `stage` of loading. False if the window could not take one.
+    fn show(&mut self, page: &mut World, target: &Target, stage: usize) -> bool {
+        let queue = self.queue.clone();
+        let shown = target.show(&queue, |on| self.paint(page, front::STAGES[stage].0, 1.0, on)).is_ok();
+        if shown {
+            self.waited();
+        }
+        shown
     }
 
     fn waited(&mut self) {
@@ -122,7 +146,7 @@ impl Splash {
 
     /// Keep it moving until told to stop: the work of a thread of its own, while the thread that
     /// will hold the world, which cannot be handed over, makes it.
-    fn keep_moving(mut self, surface: &wgpu::Surface, stage: &AtomicUsize, stop: &AtomicBool) -> Splash {
+    fn keep_moving(mut self, target: &Target, stage: &AtomicUsize, stop: &AtomicBool) -> Splash {
         let mut page = World::new();
         let (mut at, mut since, mut from) = (0, Instant::now(), self.done);
         while !stop.load(Relaxed) {
@@ -130,8 +154,14 @@ impl Splash {
                 (at, since, from) = (stage.load(Relaxed), Instant::now(), self.done);
             }
             self.done = front::progress(at, from, since.elapsed().as_secs_f32());
-            if self.show(&mut page, surface, at) {
+            if self.show(&mut page, target, at) {
                 self.frames += 1;
+                // with no screen to wait for: wait for the card, or pictures pile up on a slow one,
+                // then as long as a screen would
+                if matches!(target, Target::Unseen(_)) {
+                    self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+                    std::thread::sleep(Duration::from_millis(16));
+                }
             } else {
                 // hidden, or a size it has not been told of yet
                 std::thread::sleep(Duration::from_millis(15));
@@ -150,11 +180,11 @@ struct Moving {
 }
 
 impl Moving {
-    fn start(splash: Splash, surface: Arc<wgpu::Surface<'static>>) -> Moving {
+    fn start(splash: Splash, target: Arc<Target>) -> Moving {
         let stage = Arc::new(AtomicUsize::new(0));
         let stop = Arc::new(AtomicBool::new(false));
         let (told, ended) = (stage.clone(), stop.clone());
-        let thread = std::thread::spawn(move || splash.keep_moving(&surface, &told, &ended));
+        let thread = std::thread::spawn(move || splash.keep_moving(&target, &told, &ended));
         Moving { stage, stop, thread }
     }
 
@@ -187,8 +217,9 @@ impl Fade {
 }
 
 struct Screen {
-    window: Arc<Window>,
-    surface: Arc<wgpu::Surface<'static>>,
+    /// None for `--smoke`, which opens none.
+    window: Option<Arc<Window>>,
+    target: Arc<Target>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     color: wgpu::TextureView,
@@ -201,7 +232,9 @@ impl Screen {
             return;
         }
         (self.config.width, self.config.height) = (width, height);
-        self.surface.configure(&self.renderer.device, &self.config);
+        if let Target::Surface(surface) = &*self.target {
+            surface.configure(&self.renderer.device, &self.config);
+        }
         self.depth = self.renderer.depth_view(width, height);
         self.color = self.renderer.color_view(width, height);
     }
@@ -240,6 +273,169 @@ struct App {
 }
 
 impl App {
+    fn new(front: Front, build: Option<Box<dyn FnOnce() -> World>>, stop_after: Option<u32>) -> App {
+        App {
+            world: World::new(),
+            build,
+            front,
+            moving: None,
+            fade: None,
+            waited: 0,
+            splashed: 0.0,
+            splash_frames: 0,
+            splash_gap: 0.0,
+            screen: None,
+            mouse: (0.0, 0.0),
+            freed: false,
+            filled: false,
+            pads: None,
+            audio: None,
+            last: Instant::now(),
+            owed: 0.0,
+            stop_after,
+            drawn: 0,
+            started: Instant::now(),
+            loading: 0.0,
+        }
+    }
+
+    /// Put the splash up, on the window if there is one, and set it moving.
+    fn splash_up(
+        &mut self,
+        window: Option<Arc<Window>>,
+        target: Target,
+        renderer: Renderer,
+        config: wgpu::SurfaceConfiguration,
+    ) {
+        let depth = renderer.depth_view(config.width, config.height);
+        let color = renderer.color_view(config.width, config.height);
+        let mut splash = Splash {
+            front: self.front.clone(),
+            art: Art::new(&self.front, config.height),
+            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
+            device: renderer.device.clone(),
+            queue: renderer.queue.clone(),
+            up: Instant::now(),
+            done: 0.04,
+            frames: 0,
+            last: Instant::now(),
+            longest: 0.0,
+        };
+        let target = Arc::new(target);
+        splash.show(&mut World::new(), &target, 0);
+        if let Some(window) = &window {
+            window.set_visible(true);
+        }
+        splash.show(&mut World::new(), &target, 0);
+        self.splashed = self.started.elapsed().as_secs_f32();
+        // the waits are counted from when it can be seen
+        (splash.last, splash.longest) = (Instant::now(), 0.0);
+        self.screen = Some(Screen { window, target: target.clone(), config, renderer, color, depth });
+        // it moves from here on, also while the window system settles the new window
+        self.moving = Some(Moving::start(splash, target));
+    }
+
+    /// One turn of the loop: the pads, the world's steps, the sound and a picture. False to leave.
+    fn frame(&mut self) -> bool {
+        let Some(screen) = &mut self.screen else { return true };
+        // the keys reach the world as they happen; the step adds what they ask of the player
+        let mut mouse = looked(&self.world, self.mouse);
+        // a pad's state is only brought up to date by taking its events
+        if let Some(pads) = &mut self.pads {
+            while let Some(event) = pads.next_event() {
+                match event.event {
+                    EventType::ButtonPressed(b, _) => button(&mut self.world, &format!("Pad{b:?}"), true),
+                    EventType::ButtonReleased(b, _) => button(&mut self.world, &format!("Pad{b:?}"), false),
+                    EventType::Disconnected => self.world.keys_down.retain(|k| !k.starts_with("Pad")),
+                    _ => {}
+                }
+            }
+        }
+        let pad = self.pads.as_ref().and_then(|p| p.gamepads().next()).map(|(_, pad)| pad);
+        let stick = |x, y| pad.map_or(Vec2::ZERO, |pad| dead_zone(pad.value(x), pad.value(y)));
+        self.world.sticks = [stick(Axis::LeftStickX, Axis::LeftStickY), stick(Axis::RightStickX, Axis::RightStickY)];
+        // the world always moves in whole frames of 1/60 s, whatever the screen does; with no screen
+        // it moves one to a picture
+        self.owed = match screen.window {
+            Some(_) => (self.owed + self.last.elapsed().as_secs_f32()).min(0.25),
+            None => DT,
+        };
+        self.last = Instant::now();
+        while self.owed >= DT && !self.world.quitting {
+            self.world.step(&mouse);
+            (mouse.turn, mouse.look) = (0.0, 0.0);
+            self.mouse = (0.0, 0.0);
+            self.owed -= DT;
+        }
+        if self.world.quitting {
+            return false;
+        }
+        // a check run leaves the mouse and the screen alone
+        let window = screen.window.as_ref().filter(|_| self.stop_after.is_none());
+        if self.world.free_mouse != self.freed {
+            self.freed = self.world.free_mouse;
+            // what it moved while free is not a turn of the camera
+            self.mouse = (0.0, 0.0);
+            if let Some(window) = window {
+                point(window, self.freed);
+            }
+        }
+        if self.world.fullscreen != self.filled {
+            self.filled = self.world.fullscreen;
+            if let Some(window) = window {
+                fill(window, self.filled);
+            }
+        }
+        let heard = std::mem::take(&mut self.world.sounds.new);
+        if let Some(audio) = &mut self.audio {
+            audio.update(&self.world, &heard);
+        }
+        let size = (screen.config.width, screen.config.height);
+        let queue = screen.renderer.queue.clone();
+        let shown = screen.target.show(&queue, |on| {
+            let view = on.create_view(&Default::default());
+            screen.renderer.draw(&self.world, size, &screen.color, Some(&view), None, &screen.depth);
+            screen.renderer.overlay(&self.world, on);
+            if let Some(fade) = &mut self.fade
+                && !fade.over(on)
+            {
+                self.fade = None;
+            }
+        });
+        match shown {
+            Ok(()) => {
+                self.drawn += 1;
+                if self.drawn == 1 {
+                    if let Some(Fade { splash, .. }) = &mut self.fade {
+                        // the wait for the game's first picture counts too
+                        splash.waited();
+                        (self.splash_frames, self.splash_gap) = (splash.frames, splash.longest);
+                    }
+                    // the frame rate is counted from here, not from the loading
+                    self.loading = self.started.elapsed().as_secs_f32();
+                    self.started = Instant::now();
+                }
+            }
+            Err(true) => screen.resize(size.0, size.1),
+            Err(false) => {}
+        }
+        // with no screen, wait for the card, or pictures pile up and the rate is that of asking
+        if screen.window.is_none() {
+            screen.renderer.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        }
+        if self.stop_after.is_some_and(|n| self.drawn >= n) {
+            let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
+            println!(
+                "{} frames={} splash_s={:.1} first_frame_s={:.1} splash_frames={} splash_gap_ms={:.0} fps={fps:.0} world_frames={} audio={} pad={} size={}x{}",
+                if screen.window.is_some() { "window" } else { "smoke" },
+                self.drawn, self.splashed, self.loading, self.splash_frames, 1000.0 * self.splash_gap, self.world.frame,
+                self.audio.is_some(), pad.is_some(), size.0, size.1,
+            );
+            return false;
+        }
+        true
+    }
+
     /// Make the world, with the splash moving meanwhile, and take the window for it.
     fn begin(&mut self, build: Box<dyn FnOnce() -> World>) {
         self.world = build();
@@ -258,17 +454,19 @@ impl App {
         self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
         screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
-        // what the window became while the splash had it
-        let now = screen.window.inner_size();
-        if (now.width, now.height) != size && now.width > 0 && now.height > 0 {
-            screen.resize(now.width, now.height);
-            self.world.hud.screen = screen_of(now.width, now.height);
-        }
-        // only now, as a window that changes size cannot be drawn to until it is told of it
-        if self.stop_after.is_none() {
-            // a check run leaves the mouse and the screen alone
-            point(&screen.window, self.freed);
-            fill(&screen.window, self.filled);
+        if let Some(window) = screen.window.clone() {
+            // what the window became while the splash had it
+            let now = window.inner_size();
+            if (now.width, now.height) != size && now.width > 0 && now.height > 0 {
+                screen.resize(now.width, now.height);
+                self.world.hud.screen = screen_of(now.width, now.height);
+            }
+            // only now, as a window that changes size cannot be drawn to until it is told of it
+            if self.stop_after.is_none() {
+                // a check run leaves the mouse and the screen alone
+                point(&window, self.freed);
+                fill(&window, self.filled);
+            }
         }
         self.mouse = (0.0, 0.0);
         self.last = Instant::now();
@@ -311,30 +509,10 @@ impl ApplicationHandler for App {
             color_space: Default::default(),
         };
         surface.configure(&renderer.device, &config);
-        let depth = renderer.depth_view(config.width, config.height);
-        let color = renderer.color_view(config.width, config.height);
-        let mut splash = Splash {
-            front: self.front.clone(),
-            art: Art::new(&self.front, config.height),
-            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
-            device: renderer.device.clone(),
-            queue: renderer.queue.clone(),
-            up: Instant::now(),
-            done: 0.04,
-            frames: 0,
-            last: Instant::now(),
-            longest: 0.0,
-        };
-        let surface = Arc::new(surface);
-        splash.show(&mut World::new(), &surface, 0);
-        window.set_visible(true);
-        splash.show(&mut World::new(), &surface, 0);
-        self.splashed = self.started.elapsed().as_secs_f32();
-        // the waits are counted from when it can be seen
-        (splash.last, splash.longest) = (Instant::now(), 0.0);
-        self.screen = Some(Screen { window: window.clone(), surface: surface.clone(), config, renderer, color, depth });
-        // it moves from here on, also while the window system settles the new window
-        self.moving = Some(Moving::start(splash, surface));
+        if let Some(name) = &renderer.software {
+            println!("note: drawing in software, with {name}, not a graphics card");
+        }
+        self.splash_up(Some(window), Target::Surface(surface), renderer, config);
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -390,91 +568,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                // the keys reach the world as they happen; the step adds what they ask of the player
-                let mut mouse = looked(&self.world, self.mouse);
-                // a pad's state is only brought up to date by taking its events
-                if let Some(pads) = &mut self.pads {
-                    while let Some(event) = pads.next_event() {
-                        match event.event {
-                            EventType::ButtonPressed(b, _) => button(&mut self.world, &format!("Pad{b:?}"), true),
-                            EventType::ButtonReleased(b, _) => button(&mut self.world, &format!("Pad{b:?}"), false),
-                            EventType::Disconnected => self.world.keys_down.retain(|k| !k.starts_with("Pad")),
-                            _ => {}
-                        }
-                    }
-                }
-                let pad = self.pads.as_ref().and_then(|p| p.gamepads().next()).map(|(_, pad)| pad);
-                let stick = |x, y| pad.map_or(Vec2::ZERO, |pad| dead_zone(pad.value(x), pad.value(y)));
-                self.world.sticks = [
-                    stick(Axis::LeftStickX, Axis::LeftStickY),
-                    stick(Axis::RightStickX, Axis::RightStickY),
-                ];
-                // the world always moves in whole frames of 1/60 s, whatever the screen does
-                self.owed = (self.owed + self.last.elapsed().as_secs_f32()).min(0.25);
-                self.last = Instant::now();
-                while self.owed >= DT && !self.world.quitting {
-                    self.world.step(&mouse);
-                    (mouse.turn, mouse.look) = (0.0, 0.0);
-                    self.mouse = (0.0, 0.0);
-                    self.owed -= DT;
-                }
-                if self.world.quitting {
-                    events.exit();
-                    return;
-                }
-                if self.world.free_mouse != self.freed {
-                    self.freed = self.world.free_mouse;
-                    // what it moved while free is not a turn of the camera
-                    self.mouse = (0.0, 0.0);
-                    if self.stop_after.is_none() {
-                        point(&screen.window, self.freed);
-                    }
-                }
-                if self.world.fullscreen != self.filled {
-                    self.filled = self.world.fullscreen;
-                    if self.stop_after.is_none() {
-                        fill(&screen.window, self.filled);
-                    }
-                }
-                let heard = std::mem::take(&mut self.world.sounds.new);
-                if let Some(audio) = &mut self.audio {
-                    audio.update(&self.world, &heard);
-                }
-                use wgpu::CurrentSurfaceTexture as Next;
-                match screen.surface.get_current_texture() {
-                    Next::Success(texture) | Next::Suboptimal(texture) => {
-                        let shown = texture.texture.create_view(&Default::default());
-                        let size = (screen.config.width, screen.config.height);
-                        screen.renderer.draw(&self.world, size, &screen.color, Some(&shown), None, &screen.depth);
-                        screen.renderer.overlay(&self.world, &texture.texture);
-                        if let Some(fade) = &mut self.fade
-                            && !fade.over(&texture.texture)
-                        {
-                            self.fade = None;
-                        }
-                        screen.renderer.queue.present(texture);
-                        self.drawn += 1;
-                        if self.drawn == 1 {
-                            if let Some(Fade { splash, .. }) = &mut self.fade {
-                                // the wait for the game's first picture counts too
-                                splash.waited();
-                                (self.splash_frames, self.splash_gap) = (splash.frames, splash.longest);
-                            }
-                            // the frame rate is counted from here, not from the loading
-                            self.loading = self.started.elapsed().as_secs_f32();
-                            self.started = Instant::now();
-                        }
-                    }
-                    Next::Outdated | Next::Lost => screen.resize(screen.config.width, screen.config.height),
-                    _ => {}
-                }
-                if self.stop_after.is_some_and(|n| self.drawn >= n) {
-                    let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
-                    println!(
-                        "window frames={} splash_s={:.1} first_frame_s={:.1} splash_frames={} splash_gap_ms={:.0} fps={fps:.0} world_frames={} audio={} pad={}",
-                        self.drawn, self.splashed, self.loading, self.splash_frames, 1000.0 * self.splash_gap, self.world.frame,
-                        self.audio.is_some(), pad.is_some(),
-                    );
+                if !self.frame() {
                     events.exit();
                 }
             }
@@ -483,8 +577,8 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(screen) = &self.screen {
-            screen.window.request_redraw();
+        if let Some(window) = self.screen.as_ref().and_then(|s| s.window.as_ref()) {
+            window.request_redraw();
         }
     }
 }
@@ -492,30 +586,59 @@ impl ApplicationHandler for App {
 pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
     let events = EventLoop::new().expect("cannot start the window system");
     events.set_control_flow(ControlFlow::Poll);
-    let mut app = App {
-        world: World::new(),
-        build: Some(build),
-        front,
-        moving: None,
-        fade: None,
-        waited: 0,
-        splashed: 0.0,
-        splash_frames: 0,
-        splash_gap: 0.0,
-        screen: None,
-        mouse: (0.0, 0.0),
-        freed: false,
-        filled: false,
-        pads: None,
-        audio: None,
-        last: Instant::now(),
-        owed: 0.0,
-        stop_after: std::env::var("WAYFIRE_FRAMES").ok().and_then(|v| v.parse().ok()),
-        drawn: 0,
-        started: Instant::now(),
-        loading: 0.0,
-    };
+    let frames = std::env::var("WAYFIRE_FRAMES").ok().and_then(|v| v.parse().ok());
+    let mut app = App::new(front, Some(build), frames);
     events.run_app(&mut app).expect("the window failed");
+}
+
+/// What otherwise only a window runs, with no window and no screen awake: the splash while the
+/// world is made, `frames` turns of the loop drawn as the window draws them, and the step that the
+/// close button asks for. Returns the exit code: 0, 1 if the game made a mistake, 2 with nothing to
+/// draw with.
+pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> i32 {
+    let renderer = match Renderer::try_offscreen(4) {
+        Ok(renderer) => renderer,
+        Err(e) => {
+            eprintln!("cannot draw: {e}");
+            return 2;
+        }
+    };
+    if let Some(name) = &renderer.software {
+        println!("note: drawing in software, with {name}, not a graphics card");
+    }
+    // as a window of the size one asks for is, on a screen that is not scaled
+    let config = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: renderer.format,
+        width: 1280,
+        height: 720,
+        present_mode: wgpu::PresentMode::AutoVsync,
+        desired_maximum_frame_latency: 2,
+        alpha_mode: wgpu::CompositeAlphaMode::Auto,
+        view_formats: vec![renderer.painter.format],
+        color_space: Default::default(),
+    };
+    let unseen = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: config.format,
+        usage: config.usage,
+        view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
+    });
+    let mut app = App::new(front, None, Some(frames));
+    app.splash_up(None, Target::Unseen(unseen), renderer, config);
+    app.begin(build);
+    while app.frame() {}
+    if app.world.quitting {
+        println!("quit frame={}", app.world.frame);
+    } else {
+        app.world.close();
+    }
+    i32::from(!app.world.mistakes.is_empty())
 }
 
 #[cfg(test)]
@@ -555,6 +678,26 @@ mod tests {
         for b in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
             assert!(is_key(&format!("Mouse{b:?}")), "{b:?}");
         }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_smoke_run_goes_the_way_of_the_window_with_none() {
+        use std::{cell::Cell, rc::Rc};
+        let (stepped, closed) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(false)));
+        let (steps, close) = (stepped.clone(), closed.clone());
+        let build = move || {
+            let mut world = World::new();
+            world.add_player(rapier3d::glamx::Vec3::ZERO, 0.0);
+            world.on_step(move |world| {
+                steps.set(steps.get() + 1);
+                close.set(world.closing());
+                world.draw_text("Smoke", Vec2::ZERO, 30.0, [1.0; 4]);
+            });
+            world
+        };
+        assert_eq!(smoke(Front::default(), Box::new(build), 5), 0);
+        assert_eq!((stepped.get(), closed.get()), (6, true), "five frames and the closing one");
     }
 
     #[test]

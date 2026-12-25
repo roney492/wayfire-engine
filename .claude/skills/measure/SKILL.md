@@ -33,13 +33,18 @@ Remove-Item Env:WAYFIRE_FRAMES
 
 ## Frame cost
 
-- **Drawing:** put `stats` in a script where the view matters. It draws 30 frames with no window and prints
-  `ms`, `triangles` and `shadow_triangles`. `expect triangles < 3000000` keeps a scene within budget.
+- **Drawing:** put `stats` in a script where the view matters. It draws 30 frames with no window, as the window
+  draws them (4 samples a pixel), and prints `ms`, `triangles` and `shadow_triangles`. `stats 1600x900` times
+  another size: the window is 1280x720 times the screen's scaling, so 1600x900 at 125%.
+  `expect triangles < 3000000` keeps a scene within budget.
+- **The window's loop with no window:** `--smoke 600` prints `fps` with no screen to wait for, so it is not held
+  at the screen's rate.
 - **Physics:** time a script of `wait 1` and one of `wait 60001`; the difference in `ran`, divided by 60,000,
   is the time per frame. Run each three times. Resting things sleep, so standing still is the cheapest case:
   to cost movement, script movement.
 - **Window:** the `fps` in `window frames=... fps=...` is capped by vsync. It shows whether the game keeps up
-  with the screen, not what a frame costs.
+  with the screen, not what a frame costs. With the screen asleep it reports a few frames a second whatever the
+  game costs: use `stats` or `--smoke` then.
 
 ## Comparing
 

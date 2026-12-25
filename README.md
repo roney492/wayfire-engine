@@ -135,13 +135,14 @@ capsule, and everything else is the same.
 ## Try it
 
 You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. Only Windows
-has been tested.
+has been tested. Scripts also run with no card: pictures are then drawn in software, far more slowly.
 
 ```sh
 git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
+cargo run --release --example valley -- --smoke 600                      # the window's loop, no window
 cargo test --release --workspace --all-targets -- --include-ignored  # needs a graphics card and a sound device
 ```
 
@@ -304,7 +305,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
-| `stats` | draw calls, instances, triangles and milliseconds per frame |
+| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |
@@ -321,7 +322,7 @@ The valley above, on a GTX 1650:
 | | |
 |---|---|
 | Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
-| Drawn at the start | about 1.2 million triangles, 7 ms a frame |
+| Drawn at the start | about 1.2 million triangles, 13 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
 | Physics test, nothing drawn | 94 MB committed |
 
 Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:

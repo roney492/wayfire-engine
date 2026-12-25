@@ -13,8 +13,16 @@ cargo run --release --example valley -- --run examples/valley/walk.txt
 
 Without `--run` a window opens. A scripted or live run gets an empty save folder, never the player's.
 
+What only the window runs (the splash while the world is made, then the loop with its sound and drawing) is
+checked with no window by `--smoke 600` in place of `--run FILE`: 600 frames at 1280x720, then the close button's
+step, and a `smoke frames=... splash_frames=... fps=...` line. Exit code as below. Nothing is pressed.
+
+No window needs no screen awake. `look`, `shot`, `stats` and `--smoke` use the graphics card, or with none the
+system's software adapter, and say so in a `note:` line; `WAYFIRE_SOFTWARE=1` forces that. Software is very slow:
+the valley takes 2 s a frame at 640x360.
+
 Exit code: 0 every `expect` held, 1 one did not or the game made a mistake, 2 the script or a `shot` could not
-be used, as with `look`, `shot` or `stats` and no graphics card.
+be used, as with `look`, `shot` or `stats` and no graphics adapter at all.
 A mistake is something the engine names and goes round: an `error:` line on stderr and `errors=N` on the
 `done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
 **A `warn` line alone still exits 0**, so put `expect clips 0` or `expect warnings 0` in every script.
@@ -55,7 +63,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
-| `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
+| `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel) |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
@@ -128,7 +136,7 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 ## Looking at it
 
 Add `shot a.png`, run, and open the picture with the Read tool. Pictures are for how it looks; `expect` is
-for what it does. `look`, `shot` and `stats` need a graphics card. PNG files in the repo root are ignored by git.
+for what it does. `look`, `shot` and `stats` load the graphics card. PNG files in the repo root are ignored by git.
 
 ## Fixing a bug
 

@@ -6,7 +6,7 @@ use std::io::Write;
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
 use rapier3d::prelude::Pose;
 
-use crate::render::{Frame, Renderer, model_of, projection};
+use crate::render::{Frame, Renderer, Stats, model_of, projection};
 use crate::watch::Watch;
 use crate::window::dead_zone;
 use crate::world::Eye;
@@ -30,7 +30,8 @@ pub(crate) enum Step {
     Play(Input, Vec<String>, u32),
     Print,
     Look,
-    Stats,
+    /// What a frame of this size costs, drawn as the window draws it.
+    Stats((u32, u32)),
     Listen,
     /// What the window's close button does.
     Close,
@@ -126,7 +127,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             [] => continue,
             ["print"] => Step::Print,
             ["look"] => Step::Look,
-            ["stats"] => Step::Stats,
+            ["stats"] => Step::Stats((1280, 720)),
+            ["stats", size] => Step::Stats(picture_size(size).ok_or_else(bad)?),
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
             ["close"] => Step::Close,
@@ -238,6 +240,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn stats_draws_as_the_window_does() {
+        let mut world = World::new();
+        world.add_box("box", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
+        let mut renderer = None;
+        let (counts, line) = super::stats(&mut renderer, &world, (64, 64)).expect("a renderer");
+        assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=4"), "{line}");
+    }
+
+    #[test]
     fn scripts_are_read_or_refused_whole() {
         let steps = super::parse("expect grounded true\nexpect z > 1 # note\nforward+run 3\nturn 90").unwrap();
         assert_eq!(steps.len(), 4);
@@ -246,6 +258,7 @@ mod tests {
         assert!(super::parse("expect z ~ 1").is_err());
         assert!(super::parse("listen\nexpect heard.knock > 0\nexpect loop.wind >= 0.1").is_ok());
         assert!(super::parse("shot a.png 1280x720\nshot a.png raw\nshot a.png 64x64 raw").is_ok());
+        assert!(super::parse("stats\nstats 1920x1080").is_ok() && super::parse("stats big").is_err());
         assert!(super::parse("camera follow\ncamera at anna 90 -20 3\ncamera 0 1 2 3 4 5").is_ok());
         assert!(super::parse("camera at anna 90").is_err() && super::parse("shot a.png raw 64x64").is_err());
         assert!(super::parse("forward+KeyE+Digit1+F12+Space+MouseLeft+PadDPadUp 3").is_ok());
@@ -398,14 +411,10 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                 let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
             }
-            Step::Stats => {
-                let Some(r) = drawing(&mut renderer, 1) else { return 2 };
-                let (stats, ms) = r.measure(&world, 1280, 720, 30);
-                say!(
-                    "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size=1280x720",
-                    world.frame, stats.draws, stats.instances, stats.triangles, stats.shadow_triangles,
-                );
-                cost = Some(stats);
+            Step::Stats(size) => {
+                let Some((counts, line)) = stats(&mut as_window, &world, *size) else { return 2 };
+                say!("{line}");
+                cost = Some(counts);
             }
             Step::Listen => listen(&mut world),
             Step::Close => {
@@ -520,15 +529,34 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
     i32::from(failed > 0 || mistakes > 0)
 }
 
-/// The renderer for pictures, made when first asked for; none, said why, without a graphics card.
+/// The renderer for pictures, made when first asked for; none, said why, with nothing to draw
+/// with.
 fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
     if slot.is_none() {
         match Renderer::try_offscreen(samples) {
-            Ok(made) => *slot = Some(made),
-            Err(e) => complain!("{e}: `look`, `shot` and `stats` need a graphics card"),
+            Ok(made) => {
+                if let Some(name) = &made.software {
+                    say!("note: drawing in software, with {name}, not a graphics card");
+                }
+                *slot = Some(made);
+            }
+            Err(e) => complain!("{e}: `look`, `shot` and `stats` need one"),
         }
     }
     slot.as_mut()
+}
+
+/// What `stats` says: the counts and the time of a frame as the window draws it, 4 samples to a
+/// pixel, one frame after another with no screen to wait for.
+fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
+    let r = drawing(slot, 4)?;
+    let (counts, ms) = r.measure(world, width, height, 30);
+    let software = if r.software.is_some() { " software=true" } else { "" };
+    let line = format!(
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{software}",
+        world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
+    );
+    Some((counts, line))
 }
 
 /// The line `print` gives: the player, the clips and what the game reports.

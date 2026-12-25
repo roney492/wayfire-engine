@@ -153,6 +153,7 @@ struct Uploaded {
     /// Distance of the farthest vertex from the mesh's origin.
     radius: f32,
     revision: u32,
+    made: u32,
 }
 
 /// A run of instances of one mesh.
@@ -887,9 +888,14 @@ impl Renderer {
                     count: mesh.indices.len() as u32,
                     radius: radius(&mesh.vertices),
                     revision: mesh.revision,
+                    made: mesh.made,
                 });
             } else if self.meshes[i].revision != mesh.revision {
-                // ponytail: only the vertices may change, and not their number
+                // made anew, it goes to the card as if first seen; else only its vertices have changed
+                if self.meshes[i].made != mesh.made {
+                    let held = &mut self.meshes[i];
+                    (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
+                }
                 if let Some((on_card, ..)) = &self.meshes[i].buffers {
                     self.queue.write_buffer(on_card, 0, vertices);
                 }
@@ -988,7 +994,8 @@ impl Renderer {
             let bends = world.gives_way(&batch.name, batch.look);
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new()];
-            for model in &batch.instances {
+            // one that has been taken out is all zeros
+            for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };

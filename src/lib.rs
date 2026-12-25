@@ -29,7 +29,7 @@ pub use script::run_script;
 pub use skin::{Bone, Skin};
 pub use water::Splash;
 pub use ways::Ways;
-pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Terrain, Vertex, World};
+pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Swim, Terrain, Vertex, World};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

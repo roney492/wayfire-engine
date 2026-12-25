@@ -423,7 +423,9 @@ impl Hiker {
     }
 
     fn animate(&mut self, world: &mut World) {
-        let Some(m) = world.player_motion() else { return };
+        let Some(mut m) = world.player_motion() else { return };
+        // there is no swimming pose here, but who swims is not falling
+        m.grounded |= world.swimming("player").is_some();
         self.speed += (m.speed - self.speed) * (10.0 * DT);
         // walking up to 2 m/s, running from 4
         let run = ((self.speed - 2.0) / 2.0).clamp(0.0, 1.0);

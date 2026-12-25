@@ -86,7 +86,7 @@ once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound ha
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`, `warnings.trapped`, `warnings.fell`), `climbing` (and `anna.climbing`: 1 while on hands and feet), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.trapped`, `warnings.fell`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

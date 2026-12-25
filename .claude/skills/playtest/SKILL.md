@@ -71,7 +71,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
-| `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel) |
+| `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel), then `cpu_ms` and, if the card can time them, `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms` and `smooth_ms` |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |

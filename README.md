@@ -25,11 +25,11 @@
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models with recorded walking and running |
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
-| 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, and things moved or removed while running |
+| 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
-| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
+| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, lamps that light their own room, glass, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
@@ -162,6 +162,10 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
+| `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
+| `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
+| `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
+| `lamps.push(Lamp { at, color, reach, room, sky })` | a light that stays inside the box `room`, where only `sky` of the sky's light gets in; the 8 nearest are lit; no shadows of its own |
 | `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
 | `thing_pose("crate0")` | where a thing or a walker is, as `move_thing` takes it back: for saving a game |
 | `paused = true` | walkers, physics and clip checks stop; keys are read, `on_step` runs and the picture still moves |
@@ -242,7 +246,8 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 
@@ -277,7 +282,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Sound and gamepad
 - [x] Games can read any key, drive more walking characters, and move and remove things
 - [x] Text and rectangles on screen for menus and a health bar
-- [ ] Doors and other moving parts, and day and night
+- [x] Doors on hinges, lamps indoors and glass
+- [ ] Other moving parts, and day and night
 
 ## License
 

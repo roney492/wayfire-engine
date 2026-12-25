@@ -1,3 +1,10 @@
+struct Lamp {
+    at: vec4f,     // w is how far it reaches
+    color: vec4f,  // w is the share of the sky's light that gets into its room
+    low: vec4f,    // the room's corners: nothing outside them is lit by it
+    high: vec4f,
+}
+
 struct Frame {
     view_proj: mat4x4f,
     inverse: mat4x4f,
@@ -7,6 +14,8 @@ struct Frame {
     eye: vec4f,
     sky_light: vec4f,     // light falling from above
     ground_light: vec4f,  // and coming back off the ground
+    lamps: array<Lamp, 8>,
+    lamp_count: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -143,8 +152,22 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
     let sun = direct * sunlit(pos, normal) * vec3f(2.5, 2.25, 1.9);
-    let around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
-    return albedo * (sun + around);
+    var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
+    var lamps = vec3f(0.0);
+    var sky_share = 1.0;
+    for (var i = 0u; i < frame.lamp_count.x; i++) {
+        let lamp = frame.lamps[i];
+        if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
+            sky_share = lamp.color.w;
+            let away = lamp.at.xyz - pos;
+            let far = length(away);
+            let fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            // a little round the side, as light off the walls would
+            let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
+            lamps += lamp.color.rgb * face * fade * fade / max(far, 1.0);
+        }
+    }
+    return albedo * (sun + around * sky_share + lamps);
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how
@@ -267,6 +290,24 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     }
     var out: Targets;
     out.color = vec4f(hazed(color, in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+// A pane: its colour seen through, and more of the sky in it at a low angle.
+@fragment
+fn fs_glass(in: Out) -> Targets {
+    let view = normalize(frame.eye.xyz - in.pos);
+    var normal = normalize(in.normal);
+    if dot(normal, view) < 0.0 {
+        normal = -normal;
+    }
+    let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
+    var bounce = reflect(-view, normal);
+    bounce.y = abs(bounce.y);
+    let color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
+    var out: Targets;
+    out.color = vec4f(hazed(color, in.pos), mix(0.25, 1.0, mirror));
     out.id = in.thing.x;
     return out;
 }

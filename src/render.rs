@@ -6,7 +6,7 @@ use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
 use crate::hud::Painter;
-use crate::{Look, Vertex, World};
+use crate::{Lamp, Look, Vertex, World};
 
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
@@ -18,6 +18,10 @@ const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
 /// The wide square holds only what never moves, so it is drawn again only when the player has
 /// gone this far.
 const FAR_STEP: f32 = 10.0;
+/// As many lamps as are lit at once, the nearest to the camera: fully to the first of these
+/// distances from it, and not at all past the second.
+const LAMPS: usize = 8;
+const LAMP_FADE: [f32; 2] = [28.0, 36.0];
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -30,6 +34,29 @@ struct Uniforms {
     eye: [f32; 4],
     sky_light: [f32; 4],
     ground_light: [f32; 4],
+    /// Each lamp: where and how far it reaches, its colour and the sky's share, its room.
+    lamps: [[[f32; 4]; 4]; LAMPS],
+    /// How many of those there are.
+    lamp_count: [u32; 4],
+}
+
+/// The lamps nearest the eye, as the shader takes them.
+fn lamps_near(lamps: &[Lamp], eye: Vec3) -> ([[[f32; 4]; 4]; LAMPS], u32) {
+    let mut near: Vec<(f32, &Lamp)> =
+        lamps.iter().map(|l| (l.at.distance(eye), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = [[[0.0; 4]; 4]; LAMPS];
+    for (to, &(d, lamp)) in out.iter_mut().zip(&near) {
+        let share = ((LAMP_FADE[1] - d) / (LAMP_FADE[1] - LAMP_FADE[0])).min(1.0);
+        let [r, g, b] = lamp.color.map(|c| c * share);
+        *to = [
+            lamp.at.extend(lamp.reach).to_array(),
+            [r, g, b, 1.0 + (lamp.sky - 1.0) * share],
+            lamp.room[0].extend(0.0).to_array(),
+            lamp.room[1].extend(0.0).to_array(),
+        ];
+    }
+    (out, near.len().min(LAMPS) as u32)
 }
 
 #[repr(C)]
@@ -55,6 +82,8 @@ struct Run {
     from: u32,
     to: u32,
     ground: bool,
+    /// Drawn after the rest, over it.
+    glass: bool,
     /// Which of the mesh's indices, when not all of them.
     part: Option<std::ops::Range<u32>>,
 }
@@ -94,6 +123,7 @@ pub struct Renderer {
     pub(crate) format: wgpu::TextureFormat,
     ground_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
+    glass_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     frame_layout: wgpu::BindGroupLayout,
@@ -462,6 +492,18 @@ impl Renderer {
         let slope = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
         let shadow_pipeline =
             pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
+        // panes are mixed over what is behind them, and leave its depth and its id alone
+        let see_through = [
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+            Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+        ];
+        let see_through = &see_through[..colour.len()];
+        let glass_pipeline =
+            pipeline(&frame_layout, "vs", "fs_glass", &buffers, see_through, false, less, flat, samples, false);
 
         let uniform_buffer = || {
             buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
@@ -558,6 +600,7 @@ impl Renderer {
             format,
             ground_pipeline,
             mesh_pipeline,
+            glass_pipeline,
             sky_pipeline,
             shadow_pipeline,
             frame_layout,
@@ -646,6 +689,9 @@ impl Renderer {
         for material in &world.materials[self.pictures.len()..] {
             let bind = self.picture((material.color)(), material.normal.as_ref().and_then(|n| n()));
             self.pictures.push(bind);
+            // flush each as it goes, or all of them wait in upload buffers at once, doubling the peak
+            self.queue.submit([]);
+            let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
         for (i, mesh) in world.meshes.iter().enumerate() {
             let vertices: &[u8] = bytemuck::cast_slice(&mesh.vertices);
@@ -676,7 +722,7 @@ impl Renderer {
             if !found.is_empty() {
                 let from = all.len() as u32;
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, part: None });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, part: None });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look| Instance {
@@ -691,14 +737,25 @@ impl Renderer {
             let ground = thing.look == Look::Ground;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
-                if thing.look != Look::Water {
-                    push(&mut casters[0], thing.mesh, false, one.clone());
+                let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
+                let radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
+                let center = model.w_axis.truncate();
+                if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
-                    if world.physics.bodies[thing.body].is_fixed() && !thing.moved {
-                        push(&mut casters[1], thing.mesh, false, one.clone());
+                    let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
+                    for (k, (square, reach)) in casters.iter_mut().zip(SHADOW_REACH).enumerate() {
+                        // half as far again as the square's side reaches, for its corners
+                        if (k == 0 || stays) && center.distance(at) < reach * 1.5 + radius {
+                            push(square, thing.mesh, false, one.clone());
+                        }
                     }
                 }
-                push(&mut visible, thing.mesh, ground, one);
+                if seen(&frustum, center, radius) {
+                    push(&mut visible, thing.mesh, ground, one);
+                    if thing.look == Look::Glass {
+                        visible.last_mut().expect("just pushed").glass = true;
+                    }
+                }
                 continue;
             }
             for chunk in chunks {
@@ -728,13 +785,17 @@ impl Renderer {
                     near[level].push(instance(*model, id, batch.look));
                 }
                 for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
-                    if batch.shadows && place.distance(at) < reach + radius {
+                    if batch.shadows && batch.look != Look::Glass && place.distance(at) < reach + radius {
                         square.push(instance(*model, id, batch.look));
                     }
                 }
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
+                if found.is_empty() {
+                    continue;
+                }
                 push(&mut visible, mesh, false, found);
+                visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
             }
             // shadows are soft, so a middle level of detail will do close by, and the coarsest far off
             let casting = [batch.levels.len().min(2) - 1, batch.levels.len() - 1];
@@ -801,6 +862,7 @@ impl Renderer {
         }
         let near_light = sun_view(day.sun, at, SHADOW_REACH[0]).to_cols_array_2d();
         let far_light = far_view.to_cols_array_2d();
+        let (lamps, lamp_count) = lamps_near(&world.lamps, eye);
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
@@ -810,6 +872,8 @@ impl Renderer {
             eye: eye.extend(1.0).to_array(),
             sky_light: day.sky.extend(1.0).to_array(),
             ground_light: day.ground.extend(1.0).to_array(),
+            lamps,
+            lamp_count: [lamp_count, 0, 0, 0],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         uniforms.light = far_light;
@@ -877,8 +941,12 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            for run in &visible {
+            for run in visible.iter().filter(|r| !r.glass) {
                 pass.set_pipeline(if run.ground { &self.ground_pipeline } else { &self.mesh_pipeline });
+                draw(&mut pass, run);
+            }
+            pass.set_pipeline(&self.glass_pipeline);
+            for run in visible.iter().filter(|r| r.glass) {
                 draw(&mut pass, run);
             }
         }
@@ -1041,6 +1109,52 @@ mod tests {
 
     use super::*;
     use crate::{Pose, Terrain};
+
+    #[test]
+    fn the_nearest_lamps_are_lit_and_fade_with_distance() {
+        let lamp = |x| Lamp { at: Vec3::X * x, color: [2.0; 3], reach: 5.0, room: [Vec3::ZERO; 2], sky: 0.5 };
+        let many: Vec<Lamp> = (0..12).rev().map(|i| lamp(i as f32)).chain([lamp(32.0), lamp(100.0)]).collect();
+        let (out, count) = lamps_near(&many, Vec3::ZERO);
+        assert_eq!(count, LAMPS as u32);
+        assert_eq!(out.map(|l| l[0][0]), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        let (out, count) = lamps_near(&many[12..], Vec3::ZERO);
+        // half way through the fade: half the light, and half way back to the whole sky
+        assert_eq!((count, out[0][1]), (1, [1.0, 1.0, 1.0, 0.75]));
+    }
+
+    /// A lamp lights the inside of its room and nothing outside it, and a pane is seen through.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_lamp_stays_in_its_room_and_glass_is_seen_through() {
+        let mut world = World::new();
+        world.add_box("near", Vec3::new(-1.5, 0.0, 4.0), Vec3::new(1.0, 1.0, 0.1), [0.2; 3], false);
+        world.add_box("far", Vec3::new(1.5, 0.0, 4.0), Vec3::new(1.0, 1.0, 0.1), [0.2; 3], false);
+        world.camera.fixed = Some((Vec3::ZERO, Vec3::Z));
+        let mut renderer = Renderer::offscreen();
+        let dark = renderer.capture(&world, 320, 180);
+        // the box on the screen's left is at +x
+        let room = [Vec3::new(0.0, -2.0, 0.0), Vec3::new(3.0, 2.0, 5.0)];
+        world.lamps.push(Lamp { at: Vec3::new(0.0, 0.0, 2.0), color: [4.0; 3], reach: 8.0, room, sky: 1.0 });
+        let lit = renderer.capture(&world, 320, 180);
+        let light = |f: &Frame, x: usize| f.rgba[4 * (90 * 320 + x)..][..3].iter().map(|&v| v as i32).sum::<i32>();
+        assert!(light(&lit, 80) > light(&dark, 80) + 30, "lit: {} {}", light(&lit, 80), light(&dark, 80));
+        assert_eq!(light(&lit, 240), light(&dark, 240), "the lamp shone through its room's side");
+        let mut pane = crate::Mesh::cuboid(Vec3::new(4.0, 3.0, 0.01), [1.0, 0.0, 0.0]);
+        pane.material = None;
+        let pane = world.add_mesh(pane);
+        let glass = crate::Batch {
+            name: "pane".into(),
+            levels: vec![(pane, 100.0)],
+            instances: vec![Mat4::from_translation(Vec3::Z * 3.0)],
+            look: Look::Glass,
+            shadows: true,
+        };
+        world.add_batch(glass);
+        let seen = renderer.capture(&world, 320, 180);
+        assert!(seen.ids[90 * 320 + 80] == lit.ids[90 * 320 + 80], "what is behind is what is seen");
+        let red = |f: &Frame| i32::from(f.rgba[4 * (90 * 320 + 80)]) - i32::from(f.rgba[4 * (90 * 320 + 80) + 2]);
+        assert!(red(&seen) > red(&lit) + 5, "tinted: {} {}", red(&seen), red(&lit));
+    }
 
     #[test]
     fn what_is_cut_away_does_not_colour_the_smaller_copies() {

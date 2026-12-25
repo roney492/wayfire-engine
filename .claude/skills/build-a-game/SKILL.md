@@ -34,6 +34,7 @@ fn main() {
 | `add_prop(name, mesh, centre, collider)` | a loose thing; `collider` is a `ColliderBuilder` |
 | `add_static(name, mesh, transform, shape)` | a fixed thing; `shape` is `Option<(SharedShape, Pose)>`, `None` is not solid |
 | `add_solid(name, shape, pose)` | something solid and unseen, such as a tree trunk |
+| `add_hinged(name, mesh, hung, shape, kg, range)` | a door or lid on an upright hinge (below) |
 | `add_player(feet, yaw)` | a 1.8 m person with a camera behind; yaw 0 looks along +Z |
 | `add_walker(name, feet, yaw)` | another such person, steered by the game |
 
@@ -68,6 +69,22 @@ world.on_step(|world| {
 - `set_speeds(name, walk, run, jump)`: metres a second.
 - `camera.yaw`, `.pitch` (kept within -1.2 to 0.6), `.distance`, `.height`; `camera.fixed = Some((eye,
   target))` takes it over. `forward` still means `camera.yaw`, so set that to match.
+
+## Doors, lamps and glass
+
+- `add_hinged`: the hinge is at `hung`, turned as it is when shut; mesh and `shape` (a `ColliderBuilder`) are
+  given from the hinge. `range` is radians from shut, `[-1.75, 0.0]` opening one way only. Walking into it
+  pushes it, and it pushes loose things and stops against a walker or a wall behind them. It passes through
+  fixed things and other doors, so keep its swing clear. `swing(name, speed)` sets it going; it slows by
+  itself and, arriving slowly at an end, stays. `swung(name)` is `(radians from shut, radians a second)`,
+  `"name.swung"` in a script is degrees. `move_thing` puts it back where a save had it.
+- `first_hit(from, toward, reach)` says what is in front of someone, for an action list.
+- `world.lamps.push(Lamp { at, color, reach, room, sky })`: `color` is linear light a metre off, `room` the box
+  (low, high) outside which the lamp lights nothing, and `sky` the share of the sky's light left in that box.
+  Lamps cast no shadow; give each room its own.
+- `add_batch(.. look: Look::Glass ..)`: see-through, both sides drawn, casts no shadow. Not solid: add that.
+- The camera comes in front of walls and doors behind the player, and looks down from above when there is no
+  room behind.
 
 ## Text, menus and controls
 

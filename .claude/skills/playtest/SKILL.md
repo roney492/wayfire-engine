@@ -26,6 +26,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `forward+run+jump 30` | keys: `forward` `back` `left` `right` `run` `jump`, joined with `+`; `wait` holds none |
 | `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window, as the game has mapped them |
 | `turn 90` | turns right 90 degrees, and takes one frame |
+| `put player 1 0 4 90` | puts a walker's feet, or a thing, at x y z, turned so many degrees; takes no frame. To get somewhere without walking there; follow it with `wait` |
 | `mouse 640 360` | puts the pointer there, on a screen 1280x720; takes no frame |
 | `wheel -1` | turns the wheel a notch towards you (`wheel 1` away), and takes one frame |
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
@@ -41,7 +42,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
-once removed), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
+once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
 `paused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.

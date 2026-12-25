@@ -1,6 +1,7 @@
 //! Play a game from a text file and answer in text.
 
-use rapier3d::glamx::{Vec2, Vec3, Vec4};
+use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
+use rapier3d::prelude::Pose;
 
 use crate::render::{Frame, Renderer, model_of, projection};
 use crate::window::dead_zone;
@@ -20,6 +21,8 @@ enum Step {
     Close,
     Shot(String, (u32, u32)),
     Expect { line: usize, name: String, op: String, value: f32 },
+    /// A thing put somewhere, turned so many degrees about the upright.
+    Put { line: usize, name: String, at: Vec3, degrees: f32 },
     /// The lines of text on screen.
     Read,
     /// Whether some line of text on screen holds these words.
@@ -114,6 +117,11 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
                 steps.push(Step::Wheel(number(notches)?));
                 Step::Play(Input::default(), Vec::new(), 1)
             }
+            ["put", name, x, y, z, turn @ ..] if turn.len() <= 1 => {
+                let at = Vec3::new(number(x)?, number(y)?, number(z)?);
+                let degrees = turn.first().map_or(Ok(0.0), |d| number(d))?;
+                Step::Put { line: line_number, name: name.to_string(), at, degrees }
+            }
             ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
             ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
@@ -198,6 +206,18 @@ mod tests {
         ] {
             assert!(super::parse(wrong).is_err(), "{wrong}");
         }
+    }
+
+    #[test]
+    fn a_script_puts_a_thing_somewhere() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+        world.add_player(Vec3::ZERO, 0.0);
+        let script = "wait 10\nput player 4 0 -4 90\nexpect x 4\nexpect z -4\nwait 1\nforward 60\n\
+                      expect x > 5\nexpect z -4\nexpect camera.yaw 90\nexpect facing 90";
+        assert_eq!(super::run_script(world, script), 0);
+        assert!(super::parse("put a 1 2").is_err() && super::parse("put a 1 2 3 4 5").is_err());
+        assert_eq!(super::run_script(World::new(), "put nobody 0 0 0"), 2);
     }
 
     /// A menu as a game would write one, worked by keys, pad, stick, wheel and mouse.
@@ -330,6 +350,17 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                 if !world.quitting {
                     world.close();
                     println!("quit frame={}", world.frame);
+                }
+            }
+            Step::Put { line, name, at, degrees } => {
+                let turned = Quat::from_rotation_y(degrees.to_radians());
+                if !world.move_thing(name, Pose::from_parts(*at, turned)) {
+                    eprintln!("line {line}: nothing to move named {name}");
+                    return 2;
+                }
+                // the camera goes round with the player, so that `forward` is the way they face
+                if name == "player" {
+                    world.camera.yaw = degrees.to_radians();
                 }
             }
             Step::Mouse(at) => world.mouse = Some(*at),

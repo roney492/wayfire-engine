@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use image::RgbaImage;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
+use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 
 use crate::hud::Hud;
@@ -29,6 +30,16 @@ const HIT_SPEED: f32 = 1.3;
 /// Radians a second with the right stick pushed all the way, sideways and up or down.
 const TURN: f32 = 2.8;
 const TILT: f32 = 1.8;
+/// The collision groups of what never moves and of what turns on a hinge: a hinged thing passes
+/// through both, so that it does not fight its own frame.
+const FIXED: Group = Group::GROUP_1;
+const HINGED: Group = Group::GROUP_2;
+/// The camera is a ball of this size, so that it does not see past the corner of a wall.
+const CAMERA_RADIUS: f32 = 0.22;
+/// How fast a hinged thing loses its swing.
+const SWING_DAMPING: f32 = 1.8;
+/// Radians a second under which a hinged thing stays at the end it reaches.
+const LATCH: f32 = 1.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -108,6 +119,35 @@ impl Mesh {
     }
 }
 
+/// A thing that turns about the upright line through its origin.
+struct Hinge {
+    body: RigidBodyHandle,
+    /// How it is turned when shut, and how far either way from there it turns, in radians.
+    shut: Quat,
+    range: [f32; 2],
+}
+
+/// The radians `now` is turned from `shut` about the upright.
+fn turned(shut: Quat, now: Quat) -> f32 {
+    let q = shut.inverse() * now;
+    (2.0 * q.y.atan2(q.w) + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
+/// A lamp in a room. It lights only what is inside the room's box, so that it does not shine
+/// through walls.
+#[derive(Clone, Copy)]
+pub struct Lamp {
+    pub at: Vec3,
+    /// The light it throws at a metre: red, green and blue, as much as wanted.
+    pub color: [f32; 3],
+    /// Metres it reaches.
+    pub reach: f32,
+    /// The low and the high corner of the room.
+    pub room: [Vec3; 2],
+    /// The share of the sky's light that gets into the room, 0 to 1.
+    pub sky: f32,
+}
+
 /// How the shader treats a surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
@@ -119,6 +159,9 @@ pub enum Look {
     Grass,
     /// Leaf cards whose normals round off the whole crown: lit the same from either side.
     Foliage,
+    /// A pane: the mesh's colour, seen through, with the sky in it at a low angle. It casts no
+    /// shadow, and `look` sees past it.
+    Glass,
 }
 
 /// Many copies of one thing that never moves: drawn together, left out when out of sight.
@@ -370,6 +413,10 @@ impl Default for Controls {
 
 type Animator = Box<dyn FnMut(&mut World)>;
 
+fn fixed_groups() -> InteractionGroups {
+    InteractionGroups::new(FIXED, Group::ALL, InteractionTestMode::And)
+}
+
 /// A yaw as degrees from -180 to 180.
 fn degrees(yaw: f32) -> f32 {
     (yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
@@ -447,6 +494,11 @@ pub struct World {
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.
     pub(crate) clips: BTreeMap<(usize, usize), f32>,
+    hinges: Vec<Hinge>,
+    /// Lamps in rooms; the ones near the camera are lit.
+    pub lamps: Vec<Lamp>,
+    /// How far the camera has risen for want of room behind the player, 0 to 1.
+    lift: f32,
     pub(crate) sounds: Sounds,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
@@ -511,7 +563,7 @@ impl World {
     /// Something solid that never moves and is not drawn by itself, such as the trunk of a tree.
     pub fn add_solid(&mut self, name: &str, shape: SharedShape, at: Pose) {
         let id = self.name_id(name);
-        let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128);
+        let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(fixed_groups());
         self.physics.insert_collider(collider, None);
     }
 
@@ -520,7 +572,7 @@ impl World {
         let body = self.physics.insert_body(RigidBodyBuilder::fixed());
         if let Some((shape, pose)) = shape {
             let id = self.name_id(name);
-            let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128);
+            let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false });
@@ -533,6 +585,75 @@ impl World {
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128), Some(body));
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
+    }
+
+    /// Something that turns about the upright line through its origin, as a door or a gate does.
+    /// `at` is where that line stands and how the thing is turned when shut; the mesh and `shape`
+    /// are placed from there. `range` is the radians it turns either way from shut, such as
+    /// `[-1.75, 0.0]`. Walkers and loose things push it and stand in its way; what never moves and
+    /// other hinged things do not, so give it a range that keeps it clear of them.
+    pub fn add_hinged(&mut self, name: &str, mesh: usize, at: Pose, shape: ColliderBuilder, mass: f32, range: [f32; 2]) {
+        let id = self.name_id(name);
+        let groups = InteractionGroups::new(HINGED, Group::ALL ^ (FIXED | HINGED), InteractionTestMode::And);
+        let collider = shape.density(0.0).user_data(id as u128).collision_groups(groups).build();
+        // as a flat plate held by one edge: a third of the mass times its reach squared
+        let around = collider.compute_aabb();
+        let reach = Vec2::new(around.mins.x.abs().max(around.maxs.x.abs()), around.mins.z.abs().max(around.maxs.z.abs()));
+        let inertia = Vec3::new(1.0, mass * reach.length_squared() / 3.0, 1.0);
+        let body = RigidBodyBuilder::dynamic()
+            .pose(at)
+            .locked_axes(LockedAxes::TRANSLATION_LOCKED | LockedAxes::ROTATION_LOCKED_X | LockedAxes::ROTATION_LOCKED_Z)
+            .gravity_scale(0.0)
+            .angular_damping(SWING_DAMPING)
+            .ccd_enabled(true)
+            // so that it meets what is in its way before it is in it
+            .soft_ccd_prediction(0.2)
+            .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
+        let body = self.physics.insert_body(body);
+        self.physics.insert_collider(collider, Some(body));
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
+        self.hinges.push(Hinge { body, shut: at.rotation, range });
+    }
+
+    fn hinge(&self, name: &str) -> Option<&Hinge> {
+        let body = self.things.iter().find(|t| t.name == name)?.body;
+        self.hinges.iter().find(|h| h.body == body)
+    }
+
+    /// Set a hinged thing turning at so many radians a second. It slows of its own accord, over
+    /// about `speed / 1.8` radians, and stops at the end of its range or against what is in its way.
+    pub fn swing(&mut self, name: &str, speed: f32) -> bool {
+        let Some(body) = self.hinge(name).map(|h| h.body) else { return false };
+        self.physics.bodies[body].set_angvel(Vec3::Y * speed, true);
+        true
+    }
+
+    /// How far a hinged thing is turned from shut, in radians, and how fast it is turning.
+    pub fn swung(&self, name: &str) -> Option<(f32, f32)> {
+        let hinge = self.hinge(name)?;
+        let body = &self.physics.bodies[hinge.body];
+        Some((turned(hinge.shut, *body.rotation()), body.angvel().y))
+    }
+
+    /// Hold the hinged things to their ranges. One that reaches an end slowly stays there, as a door
+    /// latches; a slammed one bounces a little.
+    fn keep_in_range(&mut self) {
+        for hinge in &self.hinges {
+            let body = &mut self.physics.bodies[hinge.body];
+            if body.is_sleeping() {
+                continue;
+            }
+            let (angle, spin) = (turned(hinge.shut, *body.rotation()), body.angvel().y);
+            let [low, high] = hinge.range;
+            let at_end = (angle >= high && spin > 0.0) || (angle <= low && spin < 0.0);
+            let slow = spin.abs() < LATCH;
+            if at_end {
+                body.set_angvel(Vec3::Y * if slow { 0.0 } else { -spin * 0.15 }, false);
+            }
+            if (at_end && slow) || angle > high + 0.002 || angle < low - 0.002 {
+                body.set_rotation(hinge.shut * Quat::from_rotation_y(angle.clamp(low, high)), false);
+            }
+        }
     }
 
     pub fn add_batch(&mut self, batch: Batch) {
@@ -575,11 +696,22 @@ impl World {
     }
 
     fn solid_below(&self, from: Vec3) -> Option<(ColliderHandle, f32)> {
-        // people are not floors
+        let (collider, down) = self.cast(from, -Vec3::Y, 100.0)?;
+        Some((collider, from.y - down))
+    }
+
+    /// The first solid thing along a way, people aside: its name and how many metres off it is.
+    /// What a hand or a crosshair is on.
+    pub fn first_hit(&self, from: Vec3, toward: Vec3, reach: f32) -> Option<(&str, f32)> {
+        let (collider, far) = self.cast(from, toward.normalize_or_zero(), reach)?;
+        Some((self.name(self.physics.colliders[collider].user_data as usize), far))
+    }
+
+    fn cast(&self, from: Vec3, way: Vec3, reach: f32) -> Option<(ColliderHandle, f32)> {
+        // people are not floors, and a hand is on what is past them
         let not_a_walker = |c: ColliderHandle, _: &Collider| !self.walkers.iter().any(|w| w.collider == c);
         let filter = QueryFilter::default().predicate(&not_a_walker);
-        let (collider, down) = self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 100.0, true, filter)?;
-        Some((collider, from.y - down))
+        self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
     }
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.
@@ -775,6 +907,7 @@ impl World {
             self.still += 1;
         }
         self.walkers.retain(|w| w.body != thing.body);
+        self.hinges.retain(|h| h.body != thing.body);
         self.physics.remove_body(thing.body);
         self.gone.insert(thing.name);
         true
@@ -881,6 +1014,8 @@ impl World {
             let input = self.controlled(*input);
             self.walk(&input);
             self.physics.step();
+            self.keep_in_range();
+            self.raise_camera();
             self.check_clips();
             self.find_hits();
         }
@@ -988,7 +1123,14 @@ impl World {
             &mut self.physics.colliders,
             filter,
         );
+        // It shoves every loose body within reach, moving or not. One who stands still does not shove
+        // a door away: it stops against them, so its swing is put back.
+        let hinges = if wish == Vec3::ZERO { self.hinges.as_slice() } else { &[] };
+        let swinging: Vec<_> = hinges.iter().map(|h| (h.body, queries.bodies[h.body].angvel())).collect();
         w.controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
+        for (body, spin) in swinging {
+            queries.bodies[body].set_angvel(spin, false);
+        }
 
         w.grounded = moved.grounded;
         if w.grounded && w.fall < 0.0 {
@@ -1044,26 +1186,49 @@ impl World {
         }
     }
 
+    /// What the camera looks at, as it follows the player.
+    fn camera_target(&self) -> Option<Vec3> {
+        let player = self.walker("player")?;
+        Some(self.physics.bodies[player.body].translation() + Vec3::Y * self.camera.height)
+    }
+
+    /// How far a camera can go that way from `from`, up to `far`: walls, hills and doors stop it;
+    /// loose things do not, or it would jump about.
+    fn clear_behind(&self, from: Vec3, way: Vec3, far: f32) -> f32 {
+        let stops = |_: ColliderHandle, c: &Collider| {
+            c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed() || self.hinges.iter().any(|h| h.body == b))
+        };
+        let filter = QueryFilter::default().predicate(&stops);
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        let options = ShapeCastOptions { max_time_of_impact: far, stop_at_penetration: false, ..Default::default() };
+        queries
+            .cast_shape(&Pose::from_translation(from), way, &Ball::new(CAMERA_RADIUS), options)
+            .map_or(far, |(_, hit)| hit.time_of_impact)
+    }
+
+    /// With no room behind, as with one's back to a wall, the camera rises and looks down.
+    fn raise_camera(&mut self) {
+        let Some(target) = self.camera_target() else { return };
+        let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
+        let back = -Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        let far = self.camera.distance.max(0.01);
+        let want = ((far.min(1.5) - self.clear_behind(target, back, far)) / 1.1).clamp(0.0, 1.0);
+        self.lift += (want - self.lift) * (1.0 - (-8.0 * DT).exp());
+    }
+
     /// Where the camera is and what it looks at.
     pub(crate) fn camera(&self) -> (Vec3, Vec3) {
         let camera = self.camera;
         if let Some(fixed) = camera.fixed {
             return fixed;
         }
-        let Some(player) = self.walker("player") else {
+        let Some(target) = self.camera_target() else {
             return (Vec3::new(0.0, 4.0, -8.0), Vec3::ZERO);
         };
-        let target = self.physics.bodies[player.body].translation() + Vec3::Y * camera.height;
-        let (yaw, pitch) = (camera.yaw, camera.pitch);
+        let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        // walls and hills stop the camera; loose things do not, or it would jump about
-        let ray = Ray::new(target, -look);
         let far = camera.distance.max(0.01);
-        let reach = self
-            .physics
-            .cast_ray(&ray, far, true, QueryFilter::only_fixed())
-            .map_or(far, |(_, hit)| (hit - 0.25).max(far.min(0.5)));
-        let mut eye = target - look * reach;
+        let mut eye = target - look * self.clear_behind(target, -look, far);
         if let Some(ground) = self.height_at(eye.x, eye.z) {
             eye.y = eye.y.max(ground + 0.3);
         }
@@ -1071,7 +1236,7 @@ impl World {
     }
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
-    /// (degrees), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
+    /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen` ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         if let Some(sound) = name.strip_prefix("heard.") {
@@ -1097,6 +1262,7 @@ impl World {
         match axis {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
         }
@@ -1429,6 +1595,92 @@ mod tests {
         assert!(world.pressed("KeyQ") && world.held("KeyQ"));
         world.step(&Input::default());
         assert!(!world.pressed("KeyQ") && !world.held("KeyQ"));
+    }
+
+    /// A door in a wall across the way at z = 2: its hinge at x = -0.6, the leaf running to 0.6.
+    fn with_door() -> World {
+        let mut world = flat();
+        for x in [-1.7, 1.7] {
+            world.add_box(if x < 0.0 { "left" } else { "right" }, Vec3::new(x, 1.1, 2.0), Vec3::new(1.05, 1.1, 0.08), [1.0; 3], false);
+        }
+        let mut leaf = Mesh::cuboid(Vec3::new(0.6, 1.05, 0.035), [1.0; 3]);
+        for v in &mut leaf.vertices {
+            v.pos[0] += 0.6;
+        }
+        let mesh = world.add_mesh(leaf);
+        // it opens towards +Z, away from whoever comes from z = 0
+        let shut = Pose::from_translation(Vec3::new(-0.6, 0.03, 2.0));
+        let shape = ColliderBuilder::cuboid(0.6, 1.05, 0.035).translation(Vec3::new(0.6, 1.05, 0.0));
+        world.add_hinged("door", mesh, shut, shape, 18.0, [-1.75, 0.0]);
+        world.add_player(Vec3::ZERO, 0.0);
+        world.on_step(|w| {
+            if w.pressed("KeyO") {
+                w.swing("door", -3.4);
+            }
+            if w.pressed("KeyC") {
+                w.swing("door", 3.6);
+            }
+        });
+        world
+    }
+
+    #[test]
+    fn a_door_swings_on_its_hinge_and_is_pushed() {
+        // shut and left alone it stays put; walked into, it gives way and is walked through
+        let script = "wait 60\nexpect door.swung 0\nexpect door.x -0.6\nexpect door.z 2\nforward 200\n\
+                      expect door.swung < -45\nexpect z > 2.8\nexpect door.x -0.6\nexpect door.z 2\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
+        // told to open and to shut, it goes to the ends of its range and no further
+        let script = "wait 30\nKeyO 1\nwait 150\nexpect door.swung < -97\nexpect door.swung >= -101\n\
+                      KeyC 1\nwait 150\nexpect door.swung > -0.2\nexpect door.swung <= 0.2\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
+    }
+
+    #[test]
+    fn a_door_stops_against_who_is_in_its_way() {
+        // open it, step through to where it swings, and shut it: it stops against the player, who is
+        // not moved, and nothing goes into anything
+        let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.6\nwait 30\nKeyC 1\nwait 150\n\
+                      expect door.swung < -15\nexpect door.swung > -95\nexpect z > 2.55\nexpect z < 2.65\n\
+                      expect x > -0.05\nexpect x < 0.05\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
+        // opened into someone standing there, it stops against them and stays: it is not thrown back.
+        // They stand on a floor, as in a house: the walker's controller has that to hit, and with a
+        // hit it shoves whatever else is in reach
+        let mut world = with_door();
+        world.add_box("floor", Vec3::new(0.0, 0.02, 2.6), Vec3::new(1.5, 0.02, 1.5), [1.0; 3], false);
+        let script = "wait 30\nput player 0.2 0.05 2.45\nwait 30\nKeyO 1\nwait 300\n\
+                      expect door.swung < -5\nexpect door.swung > -12\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_door_pushes_loose_things_and_keeps_to_its_range_when_put_back() {
+        let mut world = with_door();
+        world.add_box("crate", Vec3::new(0.2, 0.27, 2.6), Vec3::splat(0.25), [1.0; 3], true);
+        let script = "wait 30\nKeyO 1\nwait 150\nexpect door.swung < -15\nexpect door.swung > -101\nexpect crate.z > 2.7\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+        let mut world = with_door();
+        let open = world.thing_pose("door").map(|p| Pose::from_parts(p.translation, p.rotation * Quat::from_rotation_y(-1.0)));
+        assert!(world.move_thing("door", open.expect("a door")));
+        assert!((world.swung("door").unwrap().0 + 1.0).abs() < 1e-4);
+        assert!(world.first_hit(Vec3::new(0.0, 1.0, 0.5), Vec3::Z, 0.1).is_none());
+        assert!(world.remove_thing("door") && world.swung("door").is_none() && !world.swing("door", 1.0));
+    }
+
+    #[test]
+    fn a_ray_says_what_is_ahead_and_a_camera_with_a_wall_behind_looks_down() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.0, 2.0, -0.6), Vec3::new(3.0, 2.0, 0.1), [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        for _ in 0..90 {
+            world.step(&Input::default());
+        }
+        let (name, far) = world.first_hit(Vec3::new(0.0, 1.0, 1.0), -Vec3::Z, 3.0).expect("the wall");
+        assert!(name == "wall" && (far - 1.5).abs() < 0.001, "{name} {far}");
+        assert!(world.first_hit(Vec3::new(0.0, 1.0, 1.0), Vec3::Z, 3.0).is_none());
+        let (eye, target) = world.camera();
+        assert!(eye.y - target.y > 1.0 && eye.z > -0.5, "above, not in or past the wall: {eye} {target}");
     }
 
     #[test]

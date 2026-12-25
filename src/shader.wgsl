@@ -509,6 +509,21 @@ fn fs_ground(in: Out) -> Targets {
 
 // ---- models and grass ----
 
+// Grass: darker at the root, lit as the ground it stands on.
+fn blade(in: Out) -> vec3f {
+    let albedo = in.color * mix(0.45, 1.35, in.uv.y);
+    return toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
+}
+
+fn surface(in: Out, front: bool, texel: vec3f, tilt: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, through: f32) -> vec3f {
+    var normal = normalize(in.normal);
+    if !front && (in.thing.y & 7u) != 4u {
+        normal = -normal;
+    }
+    normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
+    return toned(lit(texel * in.color, normal, in.pos, through));
+}
+
 @fragment
 fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
@@ -524,21 +539,37 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     }
     let look = in.thing.y & 7u;
     var color: vec3f;
-    if look == 3u {  // grass: darker at the root, lit as the ground it stands on
-        let albedo = in.color * mix(0.45, 1.35, in.uv.y);
-        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
+    if look == 3u {
+        color = blade(in);
     } else {
-        var normal = normalize(in.normal);
-        if !front && look != 4u {
-            normal = -normal;
-        }
-        normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
-        color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
+        color = surface(in, front, texel.rgb, tilt, dp1, dp2, duv1, duv2, through);
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+// The same for what has no holes, which spares the card asking.
+@fragment
+fn fs_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv).rgb;
+    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let dp1 = dpdx(in.pos);
+    let dp2 = dpdy(in.pos);
+    let duv1 = dpdx(in.uv);
+    let duv2 = dpdy(in.uv);
+    let look = in.thing.y & 7u;
+    var color: vec3f;
+    if look == 3u {
+        color = blade(in);
+    } else {
+        color = surface(in, front, texel, tilt, dp1, dp2, duv1, duv2, 0.0);
+    }
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(color, in.pos), in.pos), 1.0);
     out.id = in.thing.x;
     return out;
 }

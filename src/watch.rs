@@ -55,9 +55,9 @@ struct Going {
 #[derive(Default)]
 pub(crate) struct Watch {
     shapes: HashMap<usize, Shape>,
-    /// Which (batch, instance) reach into each square, and how many batches there were.
+    /// Which (batch, instance) reach into each square, and how many batches and changes there were.
     scenery: HashMap<(i32, i32), Vec<(usize, usize)>>,
-    batches: usize,
+    filed: (usize, u64),
     going: HashMap<String, Going>,
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
@@ -216,8 +216,9 @@ impl Watch {
     }
 
     fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
-        if self.batches != world.batches.len() {
-            self.batches = world.batches.len();
+        let now = (world.batches.len(), world.scenery.version);
+        if self.filed != now {
+            self.filed = now;
             self.scenery.clear();
             for (b, batch) in world.batches.iter().enumerate() {
                 if world.gives_way(&batch.name, batch.look) || batch.look == Look::Glass {
@@ -285,7 +286,7 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Batch, Mesh, SharedShape, Steer, Terrain, run_script};
+    use crate::{Batch, ColliderBuilder, Mesh, SharedShape, Steer, Terrain, run_script};
 
     fn flat() -> World {
         let mut world = World::new();
@@ -379,9 +380,12 @@ mod tests {
         let mut world = flat();
         world.add_thicket("bush", SharedShape::cylinder(1.0, 0.4), Pose::from_translation(Vec3::new(0.0, 1.0, -2.0)));
         world.add_player(Vec3::ZERO, 0.0);
-        for _ in 0..60 {
+        // a loose thing dropped on it goes in, down to the ground
+        world.add_loose("log", Pose::from_translation(Vec3::new(0.0, 3.0, -2.0)), ColliderBuilder::ball(0.2), [0.0, 0.0]);
+        for _ in 0..90 {
             world.step(&crate::Input::default());
         }
+        assert!(world.thing_pose("log").unwrap().translation.y < 0.3);
         let (eye, target) = world.camera();
         assert!(eye.distance(target) > 4.0, "the camera sees through it: {eye} {target}");
         // walking backwards into it stops against it

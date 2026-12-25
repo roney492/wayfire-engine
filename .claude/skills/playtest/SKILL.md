@@ -37,6 +37,7 @@ things a few lines at a time instead of running a whole script again.
   result differs: expected where you changed behaviour, a bug anywhere else. The old world stays while the
   code does not compile. `resume: false` starts afresh.
 - `rewind`: to a frame, by playing the lines again up to it.
+- `open_report`: a bug a player saved with F8, played again: see the skill `fix-a-report`.
 - `status`, `stop`.
 
 The lines played are a script: `status` says where `played.txt` is. Copy it next to the game and add `expect`s
@@ -54,9 +55,15 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `forward+run+jump 30` | keys: `forward` `back` `left` `right` `run` `jump`, joined with `+`; `wait` holds none |
 | `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window, as the game has mapped them |
 | `turn 90` | turns right 90 degrees, and takes one frame |
-| `put player 1 0 4 90` | puts a walker's feet, or a thing, at x y z, turned so many degrees; takes no frame. To get somewhere without walking there; follow it with `wait` |
+| `put player 1 0 4 90` | puts a walker's feet, or a thing, at x y z, turned so many degrees, or by a quaternion x y z w; a name with spaces goes in quotes; takes no frame. To get somewhere without walking there; follow it with `wait` |
 | `mouse 640 360` | puts the pointer there, on a screen 1280x720; takes no frame |
 | `wheel -1` | turns the wheel a notch towards you (`wheel 1` away), and takes one frame |
+| `drag 40 -12` | moves the mouse so far, in its own counts, which turns the camera as in the window; takes no frame |
+| `tap KeyE` | the key goes down anew though it was down already; name it on the next line to hold it; takes no frame |
+| `roll 0.5`, `mouse off` | the wheel, for the next line's first frame; the pointer leaves the window |
+| `window 1920x1080` | the window's size, for `screen()` and what is laid out by it |
+| `clock 1766000000` | the seconds since 1970 that the game's `clock()` tells, which start at 0 |
+| `expect state 18a8c73ef96e185d` | the `state=` fingerprint is this |
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
 | `read` | a `text` line for each line of text on screen; needs no graphics card |
 | `close` | what the window's close button does: the game gets one step with `closing()` true, then no more are played |

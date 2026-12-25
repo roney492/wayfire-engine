@@ -9,8 +9,9 @@ use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 
-use crate::hud::Hud;
+use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
+use crate::report::Recorder;
 use crate::sound::Sounds;
 use crate::ways::Ways;
 
@@ -562,10 +563,21 @@ pub struct World {
     /// The wheel's notches for this step, and those turned since.
     wheel: f32,
     pub(crate) wheel_new: f32,
+    /// How far the mouse has been moved since the last step, as it says itself: no pointer, no units.
+    pub(crate) drag_new: Vec2,
+    /// The pixels of the window.
+    pub(crate) window: (u32, u32),
+    /// The seconds since 1970, and the frame at which it was that late.
+    pub(crate) clock: (u64, u64),
+    /// Writes down what comes in, for the bug key.
+    pub(crate) recorder: Option<Recorder>,
+    /// The key with which a player saves a bug report, in the folder `reports` where the game was
+    /// started: `F8`, which the game then does not get to read. Empty, there is none.
+    pub bug_key: String,
     pub(crate) hud: Hud,
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
-    keys_new: BTreeSet<String>,
+    pub(crate) keys_new: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
@@ -615,6 +627,8 @@ impl World {
     pub fn new() -> World {
         let mut world = World::default();
         world.physics.integration_parameters.dt = DT;
+        world.window = (1280, 720);
+        world.bug_key = "F8".into();
         world
     }
 
@@ -1367,6 +1381,25 @@ impl World {
         self.keys_down.remove(key);
     }
 
+    /// The window has this many pixels.
+    pub(crate) fn resized(&mut self, width: u32, height: u32) {
+        self.window = (width, height);
+        self.hud.screen = screen_of(width, height);
+    }
+
+    /// The seconds since 1970, for the time of a saved game: a replay is told the same as the player
+    /// was, where the system's own clock would not. A script starts at 0.
+    pub fn clock(&self) -> u64 {
+        self.clock.0 + (self.frame - self.clock.1) / 60
+    }
+
+    /// Put the clock right, if it is out by more than a second.
+    pub(crate) fn set_clock(&mut self, now: u64) {
+        if self.clock().abs_diff(now) > 1 {
+            self.clock = (now, self.frame);
+        }
+    }
+
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
         self.keys_down.retain(|k| keys.contains(k));
@@ -1436,6 +1469,11 @@ impl World {
 
     /// One frame of 1/60 s. The same inputs always give the same result.
     pub fn step(&mut self, input: &Input) {
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.before_step(self);
+            self.recorder = Some(recorder);
+        }
+        let input = self.looked(*input);
         self.frame += 1;
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
@@ -1450,7 +1488,7 @@ impl World {
                     *hour = (*hour + 24.0 * DT / self.day_seconds).rem_euclid(24.0);
                 }
             }
-            let input = self.controlled(*input);
+            let input = self.controlled(input);
             self.walk(&input);
             self.physics.step();
             self.keep_in_range();
@@ -1466,6 +1504,21 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.after_step(self);
+            self.recorder = Some(recorder);
+        }
+    }
+
+    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free.
+    pub(crate) fn looked(&mut self, mut input: Input) -> Input {
+        let drag = std::mem::take(&mut self.drag_new);
+        if !self.free_mouse {
+            let speed = 0.0025 * self.controls.look_speed;
+            input.turn += drag.x * speed;
+            input.look -= drag.y * speed;
+        }
+        input
     }
 
     /// The loose things struck in the last frame.

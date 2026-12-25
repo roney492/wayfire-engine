@@ -1,7 +1,7 @@
 //! Wayfire Engine: a small 3D engine whose runs can be scripted and checked without watching.
 //! A game builds a `World` and calls `run`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 mod assets;
 mod day;
@@ -9,6 +9,7 @@ mod front;
 mod hud;
 mod live;
 mod render;
+mod report;
 mod script;
 mod skin;
 mod sound;
@@ -34,18 +35,27 @@ pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh
 /// changes what a person has saved.
 pub fn data_dir(name: &str) -> PathBuf {
     let var = |v| std::env::var_os(v).map(PathBuf::from);
-    var("APPDATA")
+    let folder = var("APPDATA")
         .or_else(|| var("XDG_DATA_HOME"))
         .or_else(|| var("HOME").map(|home| home.join(".local/share")))
         .unwrap_or_else(|| ".".into())
-        .join(name)
+        .join(name);
+    report::remember(name, &folder);
+    folder
 }
 
 /// Before the world of a script is made, point all that leads to the player's folders at an empty
-/// one, also for a game that finds its own way there by these names.
-fn sandbox() -> PathBuf {
+/// one, also for a game that finds its own way there by these names. What is in `data` is put there
+/// first.
+fn sandbox(data: Option<&Path>) -> PathBuf {
     let home = std::env::temp_dir().join(format!("wayfire-run-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&home);
+    if let Some(data) = data
+        && let Err(e) = report::copy(data, &home)
+    {
+        eprintln!("cannot copy {}: {e}", data.display());
+        std::process::exit(2);
+    }
     // not LOCALAPPDATA, where the graphics driver keeps the shaders it has compiled
     for name in ["APPDATA", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
         // SAFETY: the game has only just called `run`, and no other thread reads the environment
@@ -56,7 +66,8 @@ fn sandbox() -> PathBuf {
 
 /// `--run FILE` plays a script with no window, `--live` plays script lines as they are sent (see
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
-/// window; with no arguments the game opens a window. What follows a `--` is the game's to read.
+/// window; with no arguments the game opens a window. `--data FOLDER` before the first two has the game
+/// find in its own folder what is there, as in the `data` of a bug report. What follows a `--` is the game's to read.
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -66,10 +77,14 @@ pub fn run(world: World) {
 pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     use_terminal();
     let args = ours(std::env::args().skip(1));
-    match args.as_slice() {
-        [] => window::open(front, Box::new(build)),
+    let (data, args) = match args.as_slice() {
+        [flag, folder, rest @ ..] if flag == "--data" => (Some(Path::new(folder)), rest),
+        all => (None, all),
+    };
+    match args {
+        [] if data.is_none() => window::open(front, Box::new(build)),
         [flag, path] if flag == "--run" => {
-            let home = sandbox();
+            let home = sandbox(data);
             let code = match std::fs::read_to_string(path) {
                 Ok(text) => run_script(build(), &text),
                 Err(e) => {
@@ -81,19 +96,19 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             std::process::exit(code);
         }
         [flag] if flag == "--live" => {
-            let home = sandbox();
+            let home = sandbox(data);
             let code = live::run(&front, build());
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
         [flag, frames] if flag == "--smoke" && frames.parse::<u32>().is_ok_and(|n| n > 0) => {
-            let home = sandbox();
+            let home = sandbox(data);
             let code = window::smoke(front, Box::new(build), frames.parse().expect("just parsed"));
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [--run SCRIPT | --live | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

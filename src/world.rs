@@ -604,8 +604,8 @@ pub struct World {
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
     /// it changes.
     pub weather: crate::Weather,
-    /// How far the rain has blown.
-    pub(crate) blown: Vec2,
+    /// How far the rain has blown, and the snow.
+    pub(crate) blown: [Vec2; 2],
     /// What a script's `tell` lines have said, until the game asks.
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
@@ -1868,6 +1868,9 @@ impl World {
             "rain" => return Some(self.weather.rain),
             "overcast" => return Some(self.weather.overcast),
             "wet" => return Some(self.weather.wet),
+            "snow" => return Some(self.weather.snow),
+            "snowed" => return Some(self.weather.snowed),
+            "flash" => return Some(self.weather.flash),
             "camera.yaw" => return Some(degrees(self.camera.yaw)),
             "camera.pitch" => return Some(self.camera.pitch.to_degrees()),
             _ => {}
@@ -1881,6 +1884,8 @@ impl World {
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
             "soak" => return found.map(|i| self.things[i].worn.soak),
             "line" => return found.map(|i| self.things[i].worn.line),
+            "top" => return found.map(|i| self.things[i].worn.top),
+            "legs" => return found.map(|i| self.things[i].worn.legs),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -1925,7 +1930,7 @@ impl World {
         print.floats(&[self.camera.yaw, self.camera.pitch]);
         print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
         // only what there is of it, so that dry weather leaves the fingerprint as it was
-        let wind = if self.weather.rain > 0.0 { self.weather.wind } else { Vec2::ZERO };
+        let wind = if self.weather.rain + self.weather.snow > 0.0 { self.weather.wind } else { Vec2::ZERO };
         let weather = crate::Weather { wind, ..self.weather };
         if weather != Default::default() {
             print.text(&format!("{weather:?}"));
@@ -2546,7 +2551,7 @@ mod tests {
             ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
             ("hour", |w| w.hour = Some(2.0)),
             ("the weather", |w| w.weather.rain = 0.5),
-            ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, line: 0.0 })),
+            ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, ..Default::default() })),
             ("facing", |w| w.walkers[0].facing = 1.0),
             ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
             ("a model changed", |w| w.set_walker_model("player", 0)),

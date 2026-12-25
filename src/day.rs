@@ -40,6 +40,14 @@ impl Day {
         let spread = 1.4 + (0.1 - 0.3 * gloom) * by_day;
         let level = self.sky_light.dot(Vec3::new(0.21, 0.72, 0.07));
         self.sky_light = self.sky_light.lerp(level * spread * Vec3::new(0.94, 1.0, 1.1), over);
+        let flash = weather.flash.clamp(0.0, 1.0);
+        if flash > 0.0 {
+            self.to_light = weather.flash_from.with_y(weather.flash_from.y.max(0.3)).normalize();
+            self.light = self.light.lerp(Vec3::new(1.3, 1.75, 3.4), flash);
+            self.sky_light += Vec3::new(0.12, 0.16, 0.28) * flash;
+            self.zenith += Vec3::new(0.05, 0.07, 0.14) * flash;
+            self.horizon += Vec3::new(0.09, 0.12, 0.21) * flash;
+        }
         self
     }
 }

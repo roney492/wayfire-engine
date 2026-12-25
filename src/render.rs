@@ -81,13 +81,13 @@ struct Uniforms {
     rings: [[f32; 4]; RINGS],
     contacts: [[f32; 4]; CONTACTS],
     /// The rain's view of what it reaches; the way it falls and how many metres deep that view is;
-    /// how far drops have blown and fallen (`World::fallen`).
+    /// how far drops and flakes have blown (`World::blown`).
     open: [[f32; 4]; 4],
     falling: [f32; 4],
-    fallen: [f32; 4],
+    blown: [f32; 4],
     /// The rain, how wet the ground is, the cloud, and how dark it is by night or by cloud.
     weather: [f32; 4],
-    /// How much thicker the haze is.
+    /// How much thicker the haze is, the seconds that drops have fallen, the falling snow and the lying.
     haze: [f32; 4],
 }
 
@@ -225,8 +225,8 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     spray_pipeline: wgpu::RenderPipeline,
-    /// Drops in the air, and where they strike.
-    rain_pipelines: [wgpu::RenderPipeline; 2],
+    /// Drops in the air, where they strike, and flakes.
+    rain_pipelines: [wgpu::RenderPipeline; 3],
     shadow_pipeline: wgpu::RenderPipeline,
     /// The same two for skinned things.
     skinned_pipelines: [wgpu::RenderPipeline; 2],
@@ -698,7 +698,7 @@ impl Renderer {
             pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
         let spray_pipeline =
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
-        let rain_pipelines = ["vs_drop", "vs_strike"]
+        let rain_pipelines = ["vs_drop", "vs_strike", "vs_flake"]
             .map(|vs| pipeline(&frame_layout, vs, "fs_drop", &[], spray, false, less, flat, samples, false));
 
         let uniform_buffer = || {
@@ -1187,9 +1187,9 @@ impl Renderer {
             contacts,
             open: open_view.to_cols_array_2d(),
             falling: falling.extend(deep).to_array(),
-            fallen: world.fallen(),
+            blown: world.blown(),
             weather: [weather.rain, weather.wet, weather.overcast, dark].map(|v| v.clamp(0.0, 1.0)),
-            haze: [weather.haze.max(0.0), 0.0, 0.0, 0.0],
+            haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         uniforms.light = far_light;
@@ -1285,9 +1285,9 @@ impl Renderer {
                 pass.set_bind_group(1, &bound.plain, &[]);
                 pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
-            if weather.rain > 0.0 {
+            if weather.rain > 0.0 || weather.snow > 0.0 {
                 pass.set_bind_group(1, &bound.plain, &[]);
-                for (pipeline, count) in self.rain_pipelines.iter().zip(weather.drops()) {
+                for (pipeline, count) in self.rain_pipelines.iter().zip(weather.drops()).filter(|(_, count)| *count > 0) {
                     pass.set_pipeline(pipeline);
                     pass.draw(0..count, 0..1);
                 }
@@ -1341,7 +1341,7 @@ impl Renderer {
             runs.iter().map(triangles).sum::<u64>()
         };
         self.stats = Stats {
-            draws: visible.len() as u32 + 1 + if weather.rain > 0.0 { 2 } else { 0 },
+            draws: visible.len() as u32 + 1 + weather.drops().iter().filter(|&&n| n > 0).count() as u32,
             instances: visible.iter().map(|r| r.to - r.from).sum(),
             triangles: count(&visible) + weather.drops().map(|n| n as u64 / 3).iter().sum::<u64>(),
             shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),

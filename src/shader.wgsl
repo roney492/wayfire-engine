@@ -30,9 +30,9 @@ struct Frame {
     contacts: array<vec4f, 24>,  // x, z, how thick: where someone stands through the surface
     open: mat4x4f,        // the rain's view of what it reaches
     falling: vec4f,       // the way it falls; w is how many metres deep that view is
-    fallen: vec4f,        // how far drops have blown along x and z, and the seconds they have fallen
+    blown: vec4f,         // how far drops have blown along x and z, and flakes
     weather: vec4f,       // the rain, how wet it is, the cloud, how dark by night or by cloud
-    haze: vec4f,          // x is how much thicker the haze is
+    haze: vec4f,          // how much thicker the haze is, seconds drops have fallen, snow in the air and lying
 }
 
 struct Limb {
@@ -446,7 +446,7 @@ fn dimpled(p: vec2f) -> vec2f {
     for (var k = 0; k < 2; k++) {
         let q = p * 3.1 + f32(k) * vec2f(0.5, 0.37);
         let cell = floor(q);
-        let turn = frame.fallen.z * 1.5 + hash(cell + f32(k) * 57.0);
+        let turn = frame.haze.y * 1.5 + hash(cell + f32(k) * 57.0);
         let seed = cell + floor(turn) * vec2f(13.0, 31.0);
         let off = q - cell - 0.5 - (vec2f(hash(seed), hash(seed + vec2f(3.0, 5.0))) - 0.5) * 0.3;
         let age = fract(turn);
@@ -455,6 +455,16 @@ fn dimpled(p: vec2f) -> vec2f {
         slope += off / max(length(off), 0.02) * cos(out_by * 60.0) * exp(-out_by * out_by * 400.0) * (1.0 - age) * there;
     }
     return slope;
+}
+
+const SNOW = vec3f(0.5, 0.53, 0.59);
+
+// The share of a place that this much snow hides: every spot has an amount that it goes white at, and what
+// leans needs more. `up` is how far it faces up.
+fn settled(much: f32, p: vec2f, up: f32) -> f32 {
+    let holds_out = (noise(p * 0.4) * 2.0 + noise(p * 2.9)) / 3.0;
+    let left = much * 1.2 - 0.1 - max(0.8 - up, 0.0) * 4.0;
+    return smoothstep(-0.1, 0.1, left - holds_out);
 }
 
 // Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
@@ -514,16 +524,23 @@ fn fs_ground(in: Out) -> Targets {
     let flat_way = tangent * tilt.x + bitangent * tilt.y;
     let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
     var normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
+    // the dips of the ground, askew to its squares
+    let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);
+    var fresh = 0.0;
+    if frame.haze.w > 0.0 && pos.y > water_level() {
+        let shore = 1.0 - smoothstep(0.0, 0.5, pos.y - water_level());
+        fresh = settled(frame.haze.w - shore, p, base.y) * open_above(pos, base);
+        color = mix(color, SNOW, fresh);
+        normal = normalize(mix(normal, base, fresh * 0.8));
+    }
 
     var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
     // rain darkens the ground and makes it shine; water stands in the level hollows
     var wet = 0.0;
     var puddle = 0.0;
     if frame.weather.y > 0.0 && under <= 0.0 {
-        wet = frame.weather.y * open_above(pos, base);
-        // the dips of the ground, askew to its squares; they fill from the deepest as it gets wetter,
-        // and what slopes holds less
-        let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);
+        wet = frame.weather.y * open_above(pos, base) * (1.0 - fresh);
+        // the dips fill from the deepest as it gets wetter, and what slopes holds less
         let dip = noise(askew * 0.45) * 0.62 + noise(askew * 1.9 + 7.0) * 0.38;
         let spills = (1.0 - smoothstep(0.97, 1.0, base.y)) * 0.5;
         puddle = smoothstep(0.0, 0.09, dip - spills - 0.6 - (1.0 - wet) * 0.4);
@@ -583,14 +600,21 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
         var film = 0.0;
+        var white = 0.0;  // the share of it that snow hides
         if (in.thing.y & WORN) != 0u {
             // wet through, or up to a ragged line
             let edge = worn.x + (noise(in.uv * 90.0) - 0.5) * 0.06;
             film = max(worn.y, select(0.0, smoothstep(0.02, -0.02, height - edge), worn.x > 0.0));
-        } else if look == 0u && frame.weather.y > 0.0 && normal.y > 0.2 && through == 0.0 {
-            film = frame.weather.y * smoothstep(0.2, 0.7, normal.y) * open_above(in.pos, normal) * 0.8;
+            let weave = in.uv * 100.0;
+            white = max(settled(worn.z, weave, normal.y + 0.3), settled(worn.w - height * 3.0, weave, 1.0));
+        } else if look == 0u && frame.weather.y + frame.haze.w > 0.0 && normal.y > 0.2 && through == 0.0 {
+            let open = open_above(in.pos, normal);
+            film = frame.weather.y * smoothstep(0.2, 0.7, normal.y) * open * 0.8;
+            white = settled(frame.haze.w, in.pos.xz * 2.0, normal.y) * open;
         }
-        color = toned(lit(texel.rgb * in.color * (1.0 - 0.45 * film), normal, in.pos, through));
+        film *= 1.0 - white;
+        let own = mix(texel.rgb * in.color * (1.0 - 0.45 * film), SNOW, white);
+        color = toned(lit(own, normal, in.pos, through));
         if film > 0.0 {
             color = glossed(color, in.pos, normal, film * 0.5);
         }
@@ -824,6 +848,7 @@ struct DropOut {
     @location(0) across: vec2f,  // from side to side, and along from the tail to the head
     @location(1) cover: f32,
     @location(2) pos: vec3f,
+    @location(3) @interpolate(flat) flake: u32,  // round and white, and not a streak
 }
 
 fn no_drop() -> DropOut {
@@ -878,7 +903,7 @@ fn vs_drop(@builtin(vertex_index) i: u32) -> DropOut {
     // quarters of a metre a second, so that all have fallen whole boxes when the time starts again
     let speed = 10.0 + floor(hash(vec2f(n, 1.0)) * 8.0) * 0.25;
     let start = vec3f(hash(vec2f(n, 2.0)), hash(vec2f(n, 3.0)), hash(vec2f(n, 4.0))) * size;
-    let gone = vec3f(frame.fallen.x, -speed * frame.fallen.z, frame.fallen.y);
+    let gone = vec3f(frame.blown.x, -speed * frame.haze.y, frame.blown.y);
     let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
     let head = low + wrapped(start + gone - low, size);
     if left_to_fall(head) < 0.0 || head.y < water_level() {
@@ -892,7 +917,7 @@ fn vs_drop(@builtin(vertex_index) i: u32) -> DropOut {
 fn vs_strike(@builtin(vertex_index) i: u32) -> DropOut {
     const LIFE = 0.14;
     let n = f32(i / 18u);
-    let turn = frame.fallen.z / LIFE + hash(vec2f(n, 5.0));
+    let turn = frame.haze.y / LIFE + hash(vec2f(n, 5.0));
     let seed = vec2f(n, 6.0 + 8.0 * floor(turn));
     let age = fract(turn) * LIFE;
     let size = vec3f(RAIN_BOX);
@@ -914,12 +939,46 @@ fn vs_strike(@builtin(vertex_index) i: u32) -> DropOut {
     return strip(pos - way * 0.0275, pos + way * 0.0275, corner_of(i), 0.55);
 }
 
+const SNOW_BOX = 32.0;
+
+// Flakes fall the same way, slowly, and wander.
+@vertex
+fn vs_flake(@builtin(vertex_index) i: u32) -> DropOut {
+    let n = f32(i / 6u);
+    let size = vec3f(SNOW_BOX, RAIN_TALL, SNOW_BOX);
+    let speed = 1.0 + floor(hash(vec2f(n, 31.0)) * 7.0) * 0.125;
+    let start = vec3f(hash(vec2f(n, 32.0)), hash(vec2f(n, 33.0)), hash(vec2f(n, 34.0))) * size;
+    let gone = vec3f(frame.blown.z, -speed * frame.haze.y, frame.blown.w);
+    let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
+    var at = low + wrapped(start + gone - low, size);
+    let own = hash(vec2f(n, 35.0)) * 2.0 * PI;
+    at += vec3f(sin(frame.sun.w * 1.2 + own), 0.0, cos(frame.sun.w * 0.9 + own * 2.0)) * 0.35;
+    if left_to_fall(at) < 0.0 || at.y < water_level() {
+        return no_drop();
+    }
+    let far = distance(at, frame.eye.xyz);
+    let half = max(0.022 + 0.012 * hash(vec2f(n, 36.0)), far * 0.0012);
+    let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)));
+    let up = normalize(cross(right, at - frame.eye.xyz));
+    let corner = corner_of(i) * vec2f(1.0, 2.0) - vec2f(0.0, 1.0);
+    var out: DropOut;
+    out.pos = at + (right * corner.x + up * corner.y) * half;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    out.cover = 0.9 * smoothstep(0.5, 2.5, far) * smoothstep(SNOW_BOX * 0.5, SNOW_BOX * 0.36, far);
+    out.flake = 1u;
+    return out;
+}
+
 @fragment
 fn fs_drop(in: DropOut) -> Targets {
     let along = min(in.across.y / 0.7, (1.0 - in.across.y) / 0.3);
-    let cover = in.cover * along * (1.0 - in.across.x * in.across.x * 0.6);
+    var cover = in.cover * along * (1.0 - in.across.x * in.across.x * 0.6);
+    if in.flake == 1u {
+        cover = in.cover * smoothstep(1.0, 0.35, length(in.across));
+    }
     let light = (frame.sky_light.rgb * 1.3 + frame.sun_color.rgb * 0.4) * (1.0 - 0.75 * frame.horizon.w);
-    let color = toned(vec3f(0.72, 0.76, 0.8) * light);
+    let color = toned(select(vec3f(0.72, 0.76, 0.8), vec3f(1.0, 1.02, 1.07), in.flake == 1u) * light);
     var out: Targets;
     out.color = vec4f(hazed(color, in.pos) * cover, cover);
     out.id = 0u;

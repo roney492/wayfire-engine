@@ -20,6 +20,9 @@ pub(crate) const DROPS: u32 = 40;
 const STRIDE: f32 = 0.55;
 /// Frames between the rings of one who stands still.
 const STIR: u32 = 70;
+/// Frames between the rings of one who swims along, and of one who treads water.
+const WAKE: u32 = 9;
+const TREAD: u32 = 33;
 /// Deeper than this the legs are under, and a step throws no spray.
 const ALL_UNDER: f32 = 0.85;
 /// Side of a square of the surface in metres, and how many make a tile.
@@ -148,6 +151,15 @@ impl World {
                 (wader.walked, wader.since) = (0.0, 0);
                 let sinking = (-moved.y / DT).max(0.0);
                 splash = Some((feet, (0.45 + sinking * 0.2 + speed * 0.08).min(2.0), true));
+            } else if person.swimming {
+                // a wake from the shoulders, and rings round one who treads water
+                wader.since += 1;
+                let going = speed > 0.25;
+                if wader.since >= if going { WAKE } else { TREAD } {
+                    wader.since = 0;
+                    let ahead = Vec3::new(moved.x, 0.0, moved.z).normalize_or_zero() * 0.55;
+                    ring = Some(if going { (feet + ahead, 0.22 + speed * 0.14) } else { (feet, 0.2) });
+                }
             } else if wet {
                 wader.walked += speed * DT;
                 wader.since += 1;
@@ -272,10 +284,10 @@ mod tests {
     use super::*;
     use crate::{Input, Steer, Terrain, run_script};
 
-    /// A pool a metre and a half deep at +Z, dry ground to the south of it.
+    /// A pool a metre and a quarter deep at +Z, which is waded, dry ground to the south of it.
     fn pool() -> World {
         let mut world = World::new();
-        world.set_terrain(Terrain::from_fn(32, 2.0, |_, z| (1.0 - z * 0.25).clamp(-1.5, 0.5)));
+        world.set_terrain(Terrain::from_fn(32, 2.0, |_, z| (1.0 - z * 0.25).clamp(-1.25, 0.5)));
         world.add_water(0.0, 32.0);
         world
     }
@@ -293,14 +305,14 @@ mod tests {
             }
         });
         // dry, then in to the deep end; standing there still stirs it, without noise
-        let script = "wait 60\nexpect splashes 0\nexpect player.depth 0\nforward 900\nexpect player.depth > 1.4\n\
+        let script = "wait 60\nexpect splashes 0\nexpect player.depth 0\nforward 900\nexpect player.depth > 1.2\n\
                       expect splashes >= 8\nexpect heard.wet >= 8\nexpect heard.wet <= 40\nwait 30\nexpect clips 0";
         assert_eq!(run_script(world, script), 0);
 
         // as far in the same time on land, and much less far up to the chest
         let mut world = pool();
         world.add_walker("dry", Vec3::new(-4.0, 0.5, -20.0), 0.0);
-        world.add_walker("wet", Vec3::new(4.0, -1.5, 14.0), 0.0);
+        world.add_walker("wet", Vec3::new(4.0, -1.25, 14.0), 0.0);
         for name in ["dry", "wet"] {
             world.step(&Input::default());
             world.steer(name, Steer { go: Vec3::Z, ..Default::default() });
@@ -360,7 +372,7 @@ mod tests {
     fn what_falls_in_splashes_once() {
         let mut world = pool();
         world.add_box("crate", Vec3::new(0.0, 3.0, 12.0), Vec3::splat(0.4), [1.0; 3], true);
-        assert_eq!(run_script(world, "wait 120\nexpect splashes 1\nexpect crate.y < -0.9"), 0);
+        assert_eq!(run_script(world, "wait 120\nexpect splashes 1\nexpect crate.y < -0.8"), 0);
     }
 
     #[test]
@@ -372,7 +384,7 @@ mod tests {
         assert_eq!(mesh.indices.len(), 32 * 15 * 6);
         assert_eq!(mesh.chunks.iter().map(|c| c.indices.len()).sum::<usize>(), mesh.indices.len());
         let deep = mesh.vertices.iter().map(|v| v.color[0]).fold(0.0, f32::max);
-        assert!((deep - 1.5).abs() < 0.001, "each point knows its depth: {deep}");
+        assert!((deep - 1.25).abs() < 0.001, "each point knows its depth: {deep}");
         // with no ground, a few big squares
         assert_eq!(surface(0.0, 500.0, |_, _| None).indices.len(), 64 * 64 * 6);
     }

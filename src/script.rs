@@ -52,6 +52,7 @@ pub(crate) enum Step {
     Mouse(Vec2),
     Stick(usize, Vec2),
     Wheel(f32),
+    Focus(bool),
     /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
     Mark(usize),
 }
@@ -140,6 +141,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["stick", side @ ("left" | "right"), x, y] => {
                 Step::Stick(usize::from(*side == "right"), dead_zone(number(x)?, number(y)?))
             }
+            ["focus", state @ ("on" | "off")] => Step::Focus(*state == "on"),
             // like `turn`, it takes a frame, which is the one that sees it
             ["wheel", notches] => {
                 steps.push(Step::Wheel(number(notches)?));
@@ -229,6 +231,16 @@ mod tests {
         let script = "wait 30\nKeyE 10\nKeyE+F5 10\nexpect heard.tap 1\nwait 1\nKeyE 1\nexpect heard.tap 2\n\
                       expect heard.down 0\nPadStart 5\nwait 5\nexpect heard.down 5\n\
                       KeyW 60\nexpect z > 1.7\nPadSouth 1\nwait 10\nexpect grounded false";
+        assert_eq!(super::run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_script_takes_the_focus_away_and_gives_it_back() {
+        let mut world = World::new();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.on_step(|w| w.paused |= !w.focused());
+        let script = "expect focused true\nKeyE 5\nfocus off\nwait 1\nexpect focused false\nexpect paused true\n\
+                      focus on\nexpect focused true";
         assert_eq!(super::run_script(world, script), 0);
     }
 
@@ -445,6 +457,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Hour(hour) => world.hour = Some(*hour),
             Step::Mouse(at) => world.mouse = Some(*at),
             Step::Stick(side, at) => world.sticks[*side] = *at,
+            Step::Focus(has) => world.focus(*has),
             Step::Wheel(notches) => world.wheel_new += notches,
             Step::Read => {
                 for (at, size, text) in world.texts() {

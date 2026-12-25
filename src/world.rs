@@ -532,6 +532,8 @@ pub struct World {
     /// True shows the mouse pointer and lets it leave the window, for a menu; it then does not turn
     /// the camera. False, as at the start, hides it and keeps it in the window.
     pub free_mouse: bool,
+    /// Whether the window has lost the focus; see `focused`.
+    pub(crate) unfocused: bool,
     /// True stops walkers, physics, clip checks and hits, as behind a menu. Keys and the pointer
     /// are still read, `on_step` still runs and may draw, and the picture still moves.
     pub paused: bool,
@@ -1277,6 +1279,20 @@ impl World {
         self.keys_pressed.contains(key)
     }
 
+    /// Whether the window has the focus: a game may pause when it does not. A script says with
+    /// `focus off` and `focus on`.
+    pub fn focused(&self) -> bool {
+        !self.unfocused
+    }
+
+    /// The window gained or lost the focus. What was down is let go, as its release goes elsewhere.
+    pub(crate) fn focus(&mut self, has: bool) {
+        self.unfocused = !has;
+        if !has {
+            self.keys_down.clear();
+        }
+    }
+
     pub(crate) fn hold(&mut self, key: &str) {
         if self.keys_down.insert(key.into()) {
             self.keys_new.insert(key.into());
@@ -1663,6 +1679,7 @@ impl World {
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
             "paused" => return Some(self.paused as u8 as f32),
+            "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
             "camera.yaw" => return Some(degrees(self.camera.yaw)),
             "camera.pitch" => return Some(self.camera.pitch.to_degrees()),

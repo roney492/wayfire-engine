@@ -113,6 +113,8 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - `free_mouse = true` shows the pointer, lets it leave and stops it turning the camera; `false` grabs it again.
 - `controls.look_speed` and `controls.invert_stick_y` are a settings screen's; `fullscreen = true` fills the screen.
 - `quit()` closes the window. When the player closes it, `closing()` is true for one last step: save then.
+- `focused()` is false while the window has not the focus: pause then. Minimised, the world stands still and is
+  silent, after one step that sees it. Scripts: `focus off`, `focus on`.
 - `paused = true` stops the world behind a menu: walkers, physics and clips stand still, `hits()` is empty, keys
   are read and `on_step` runs. **Your own `on_step` code must check `paused`** where it animates or makes sounds.
   Let the world run a second before pausing it, so that what was put just above the ground has landed.

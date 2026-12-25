@@ -60,6 +60,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
 | `read` | a `text` line for each line of text on screen; needs no graphics card |
 | `close` | what the window's close button does: the game gets one step with `closing()` true, then no more are played |
+| `focus off`, `focus on` | the window loses the focus (the game's `focused()`), letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
@@ -74,7 +75,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
 once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
-`paused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
+`paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 

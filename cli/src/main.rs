@@ -119,7 +119,7 @@ fn tools() -> Value {
              `print` (the player and what the game reports), `look`, `read` (text on screen), `listen`, `stats`, `hour 21`, `shot FILE.png [WxH]` (the \
              picture comes back with the result; 640x360 is enough to look at), `expect z > 1`, \
              `expect clips 0`, `expect text \"Paused\"`, \
-             `close`. Returns what the lines said, warnings, what the game printed, and \
+             `focus off`, `close`. Returns what the lines said, warnings, what the game printed, and \
              `at frame= failed= warnings= state=`. The first call builds and starts the game.",
             json!({"script": {"type": "string", "description": "script lines"}}),
             &["script"],

@@ -2,7 +2,8 @@
 //! it, then WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
 //! the left stick pressed in to run. Every key and button is handed to the world by name, with the
-//! sticks, the pointer and the wheel; `World::controls` says which move the player.
+//! sticks, the pointer and the wheel; `World::controls` says which move the player. Minimised,
+//! nothing is drawn or heard and the world stands still.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -55,9 +56,23 @@ fn notches(delta: MouseScrollDelta) -> f32 {
 }
 
 /// Hide the pointer and keep it in the window, or give it back.
+/// A check run is silent, as it leaves the mouse alone.
+fn loudness(stop_after: Option<u32>) -> f32 {
+    if stop_after.is_some() { 0.0 } else { 1.0 }
+}
+
 fn point(window: &Window, free: bool) {
-    let _ = window.set_cursor_grab(if free { CursorGrabMode::None } else { CursorGrabMode::Confined });
+    let _ = grab(free, |mode| window.set_cursor_grab(mode));
     window.set_cursor_visible(free);
+}
+
+/// Keep the pointer in the window: confined where the system can, as Windows does, else locked
+/// where it is, as macOS has it.
+fn grab<E>(free: bool, mut set: impl FnMut(CursorGrabMode) -> Result<(), E>) -> Result<(), E> {
+    if free {
+        return set(CursorGrabMode::None);
+    }
+    set(CursorGrabMode::Confined).or_else(|_| set(CursorGrabMode::Locked))
 }
 
 /// Fill the screen with the window, or put it back.
@@ -260,6 +275,8 @@ struct App {
     /// Whether the pointer was last left free, and the window filling the screen.
     freed: bool,
     filled: bool,
+    /// Minimised.
+    away: bool,
     pads: Option<Gilrs>,
     audio: Option<Output>,
     last: Instant,
@@ -288,6 +305,7 @@ impl App {
             mouse: (0.0, 0.0),
             freed: false,
             filled: false,
+            away: false,
             pads: None,
             audio: None,
             last: Instant::now(),
@@ -450,8 +468,7 @@ impl App {
         self.world.hud.screen = screen_of(size.0, size.1);
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
-        // a check run is silent, as it leaves the mouse alone
-        self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
+        self.audio = Output::open(loudness(self.stop_after));
         screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {
@@ -466,6 +483,10 @@ impl App {
                 // a check run leaves the mouse and the screen alone
                 point(&window, self.freed);
                 fill(&window, self.filled);
+                // lost while the world was being made
+                if !window.has_focus() {
+                    self.world.focus(false);
+                }
             }
         }
         self.mouse = (0.0, 0.0);
@@ -538,7 +559,8 @@ impl ApplicationHandler for App {
                 self.world.close();
                 events.exit();
             }
-            WindowEvent::Focused(false) => self.world.keys_down.clear(),
+            // a check run plays on whatever has the focus
+            WindowEvent::Focused(has) => self.world.focus(has || self.stop_after.is_some()),
             // `begin` looks at the size once the window is its own again
             WindowEvent::Resized(_) if self.moving.is_some() => {}
             WindowEvent::Resized(size) => {
@@ -576,8 +598,27 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _: &ActiveEventLoop) {
-        if let Some(window) = self.screen.as_ref().and_then(|s| s.window.as_ref()) {
+    fn about_to_wait(&mut self, events: &ActiveEventLoop) {
+        let Some(window) = self.screen.as_ref().and_then(|s| s.window.clone()) else { return };
+        // minimised, nothing is drawn or heard and the world stands still, after one step in which
+        // the game can see that the focus has gone
+        let away = self.build.is_none() && window.is_minimized() == Some(true);
+        if away != self.away {
+            self.away = away;
+            events.set_control_flow(if away { ControlFlow::Wait } else { ControlFlow::Poll });
+            if away {
+                self.world.step(&Input::default());
+                self.audio = None;
+                if self.world.quitting {
+                    events.exit();
+                }
+            } else {
+                // loops start again from their beginning
+                self.audio = Output::open(loudness(self.stop_after));
+                self.last = Instant::now();
+            }
+        }
+        if !away {
             window.request_redraw();
         }
     }
@@ -698,6 +739,16 @@ mod tests {
         };
         assert_eq!(smoke(Front::default(), Box::new(build), 5), 0);
         assert_eq!((stepped.get(), closed.get()), (6, true), "five frames and the closing one");
+    }
+
+    #[test]
+    fn a_pointer_that_cannot_be_confined_is_locked() {
+        let mut asked = Vec::new();
+        let got = grab(false, |mode| {
+            asked.push(mode);
+            if mode == CursorGrabMode::Confined { Err(()) } else { Ok(()) }
+        });
+        assert_eq!((got, asked), (Ok(()), vec![CursorGrabMode::Confined, CursorGrabMode::Locked]));
     }
 
     #[test]

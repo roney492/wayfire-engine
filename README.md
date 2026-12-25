@@ -244,6 +244,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `mouse()`, `wheel()` | where the pointer is on the screen, and the wheel's notches this step |
 | `free_mouse = true` | show the pointer and let it go; it no longer turns the camera |
 | `quit()` | close the window, or end the script's play |
+| `focused()` | whether the window has the focus. Minimised, the world stands still and is silent, after one step that sees the focus gone |
 
 Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft`, `ArrowUp`, `Escape`), mouse
 buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
@@ -302,6 +303,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
 | `read` | each line of text on screen: where, how big and what it says |
 | `close` | what the window's close button does: one last step, then no more |
+| `focus off`, `focus on` | the window loses the focus, letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
@@ -310,7 +312,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

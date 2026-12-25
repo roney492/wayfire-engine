@@ -1465,6 +1465,21 @@ mod tests {
         assert!(made.err().is_some_and(|e| e.starts_with("no graphics adapter")));
     }
 
+    /// Just after sunset the light still comes from the sun's side, and the moon is not up there.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn there_is_no_second_disc_in_the_sky_at_dusk() {
+        let mut world = World::new();
+        world.hour = Some(18.1);
+        world.camera.fixed = Some((Vec3::ZERO, crate::day::at_hour(18.1).to_light));
+        let frame = Renderer::offscreen().capture(&world, 320, 180);
+        let light = |x: usize, y: usize| frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| v as i32).sum::<i32>();
+        // a disc there would be some 6 pixels across
+        let around = [light(150, 90), light(170, 90), light(160, 80), light(160, 100)].iter().sum::<i32>() / 4;
+        let middle = light(160, 90);
+        assert!((middle - around).abs() < 15, "a disc: {middle} in {around}");
+    }
+
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]

@@ -463,7 +463,9 @@ fn fs_sky(in: SkyOut) -> Targets {
         let night = frame.horizon.w;
         // the sun, or at night the moon, where the light comes from
         color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2);
-        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * night);
+        // until the moon has taken over, the light comes from the sun's side and there is no moon there
+        let moon = night * f32(dot(frame.sun.xyz, frame.real_sun.xyz) < 0.0);
+        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * moon);
         let cell = floor(d * 220.0);
         // one in a few hundred cells of the sky holds a star, round about the cell's middle
         let off = d * 220.0 - cell - 0.5;

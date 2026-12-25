@@ -65,10 +65,11 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `clock 1766000000` | the seconds since 1970 that the game's `clock()` tells, which start at 0 |
 | `expect state 18a8c73ef96e185d` | the `state=` fingerprint is this |
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |
-| `read` | a `text` line for each line of text on screen; needs no graphics card |
+| `read` | a `text` line for each line of text on screen and an `image` line for each picture; needs no graphics card |
 | `close` | what the window's close button does: the game gets one step with `closing()` true, then no more are played |
 | `focus off`, `focus on` | the window loses the focus (the game's `focused()`), letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"` | some line of text on screen holds these words; `expect no text "Paused"` that none does |
+| `expect image "coin"` | the game's picture of this name is on screen; `expect no image "coin"` that it is not |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel) |

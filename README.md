@@ -32,7 +32,7 @@
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
 | 🌊 **Water** | Moving waves over a bed that shows through and fades with depth, mirrored sky, foam at the shores, rings and spray round whoever wades or whatever falls in, and wading slows them |
@@ -258,6 +258,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
+| `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
@@ -320,6 +321,10 @@ writing its own files, with `thing_pose` to say where things are and `closing` t
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
 
+A picture is named once, before or during play, and drawn in each step like the rest:
+`world.add_image("coin", "coin.png")`, then `world.draw_image("coin", at, Vec2::splat(48.0), [1.0; 4])`.
+A script's `read` lists the pictures on screen with their names, and `expect image "coin"` holds them there.
+
 ## Script words
 
 | Line | Meaning |
@@ -330,10 +335,11 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
-| `read` | each line of text on screen: where, how big and what it says |
+| `read` | each line of text and each picture on screen: where, how big and what it says or is named |
 | `close` | what the window's close button does: one last step, then no more |
 | `focus off`, `focus on` | the window loses the focus, letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
+| `expect image "coin"`, `expect no image "coin"` | the same for a picture of that name |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |

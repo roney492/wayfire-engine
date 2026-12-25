@@ -44,10 +44,12 @@ pub(crate) enum Step {
     Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
-    /// The lines of text on screen.
+    /// The lines of text and the pictures on screen.
     Read,
     /// Whether some line of text on screen holds these words.
     ExpectText { line: usize, text: String, there: bool },
+    /// Whether the game's picture of this name is on screen.
+    ExpectImage { line: usize, name: String, there: bool },
     /// The pointer, a stick (0 left, 1 right) and the wheel, as a hand would move them.
     Mouse(Option<Vec2>),
     Stick(usize, Vec2),
@@ -126,6 +128,11 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 (["expect", "text"] | ["expect", "no", "text"], "") => {
                     let there = words.len() == 2;
                     steps.push(Step::ExpectText { line: line_number, text: quoted.into(), there });
+                    continue;
+                }
+                (["expect", "image"] | ["expect", "no", "image"], "") => {
+                    let there = words.len() == 2;
+                    steps.push(Step::ExpectImage { line: line_number, name: quoted.into(), there });
                     continue;
                 }
                 // a name with spaces
@@ -520,6 +527,18 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Read => {
                 for (at, size, text) in world.texts() {
                     say!("text frame={} at={:.0},{:.0} size={size} {text:?}", world.frame, at.x, at.y);
+                }
+                for (at, size, name) in world.images() {
+                    say!("image frame={} at={:.0},{:.0} size={:.0}x{:.0} {name:?}", world.frame, at.x, at.y, size.x, size.y);
+                }
+            }
+            Step::ExpectImage { line, name, there } => {
+                let found: Vec<&str> = world.images().map(|(_, _, seen)| seen).collect();
+                expects += 1;
+                if found.contains(&name.as_str()) != *there {
+                    failed += 1;
+                    let not = if *there { "" } else { "no " };
+                    say!("fail frame={} line={line} expect=\"{not}image {name:?}\" got={found:?}", world.frame);
                 }
             }
             Step::ExpectText { line, text, there } => {

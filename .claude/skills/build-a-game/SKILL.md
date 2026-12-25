@@ -123,6 +123,9 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
 - The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
+- Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
+  `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
+  `expect image "coin"`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
   `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.

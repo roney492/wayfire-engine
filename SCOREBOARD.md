@@ -40,7 +40,7 @@ Godot has not been measured on this scene.
 | Characters and animation | skinned characters posed by the game on the graphics card (the example game retargets a recorded walk and run that are not in the repo, and fits the legs to slopes); no glTF animation playback | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
-| Menus, HUD and saving | text and rectangles; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
+| Menus, HUD and saving | text, rectangles and pictures; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
 | Editor | none | full | Godot |
 | Platforms | Windows only tested | desktop, mobile, web | Godot |
 

@@ -271,8 +271,24 @@ impl Games {
         }
     }
 
+    /// Whether what cargo would build here is a Wayfire game. A plugin has this server on in every
+    /// folder, and it must not build and run some other program that happens to be there.
+    // ponytail: looks for the name in one Cargo.toml; a virtual workspace that never names it is refused
+    fn ours(&self) -> Result<(), String> {
+        let named = self.build.iter().position(|a| a == "--manifest-path").and_then(|i| self.build.get(i + 1));
+        let here = std::env::current_dir().unwrap_or_default();
+        let nearest = || here.ancestors().map(|d| d.join("Cargo.toml")).find(|p| p.is_file());
+        match named.map(PathBuf::from).or_else(nearest).and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(toml) if toml.contains("wayfire-engine") => Ok(()),
+            _ => Err("no Wayfire game here: work in a folder made by `wayfire new`, one whose Cargo.toml \
+                      depends on wayfire-engine"
+                .into()),
+        }
+    }
+
     /// Build the game and copy its program, leaving what runs alone; else the compiler's words.
     fn compile(&mut self) -> Result<(), String> {
+        self.ours()?;
         let begun = SystemTime::now();
         let built = command("cargo")
             .args(["build", "--release", "--message-format=json-render-diagnostics"])
@@ -679,6 +695,15 @@ fn memory(process: u32) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn another_project_is_neither_built_nor_run() {
+        let toml = std::env::temp_dir().join(format!("wayfire-other-{}.toml", std::process::id()));
+        std::fs::write(&toml, "[package]\nname = \"somebody-elses\"\n").expect("write");
+        let mut games = Games::new(vec!["--manifest-path".into(), toml.display().to_string()]);
+        assert!(games.compile().unwrap_err().contains("no Wayfire game"));
+        let _ = std::fs::remove_file(toml);
+    }
 
     #[test]
     fn a_line_is_cut_at_a_frame_only_where_it_holds_keys() {

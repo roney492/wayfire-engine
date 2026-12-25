@@ -145,6 +145,10 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   then `world.add_mesh(mesh)`.
 - Pictures: `mesh.material = Some(world.add_material_file(path))`; `set_normal_map(material, path)` adds relief.
   Any over 1024 pixels on a side is shrunk to that.
+- How it shines: `set_surface(material, Surface { rough: 0.3, metal: 0.0, glow: [0.0; 3] })`, or for a mesh with
+  no picture `mesh.material = Some(world.add_surface(Surface { metal: 1.0, rough: 0.25, ..Default::default() }))`.
+  Without one a material is matte. A model's own roughness, metalness and glow come with it. Set it before the
+  first frame is drawn. A glow lights nothing: add a `Lamp` for that.
 - `load_model(&mut world, path)` reads glTF and returns one mesh id for each part. It puts nothing in the
   scene: add each with `add_static`, `add_prop` or `add_batch`. A part's base colour and vertex colours are
   in its vertices' `color` (overwrite that to tint it); buffers and pictures may be files or `data:` URIs.

@@ -45,6 +45,14 @@ struct Limb {
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
+@group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
+@group(1) @binding(3) var glow_map: texture_2d<f32>;
+@group(1) @binding(4) var<uniform> surface: Surface;
+
+struct Surface {
+    glow: vec4f,   // w is 1 when the material says how it shines
+    shine: vec4f,  // x is its roughness, y its metalness
+}
 
 const PI = 3.14159265;
 const BENDS = 8u;    // on thing.y, over the look
@@ -242,6 +250,8 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
 
 // ---- light, sky and haze ----
 
+const MATTE: f32 = 2.0;  // a roughness past 1: no glints at all
+
 // The sky at an hour: paler toward the horizon, with a glow where a low sun is.
 fn worked_sky(d: vec3f) -> vec3f {
     let up = clamp(d.y, 0.0, 1.0);
@@ -269,11 +279,35 @@ fn hazed(color: vec3f, pos: vec3f) -> vec3f {
     return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
 }
 
-fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
+// The part of a light from `to` that a surface throws at the eye as a glint (GGX, Smith's
+// shadowing and Schlick's Fresnel), counted as the lights here are: without pi.
+fn glint(normal: vec3f, view: vec3f, to: vec3f, f0: vec3f, rough: f32) -> vec3f {
+    let half_way = normalize(view + to);
+    let nl = max(dot(normal, to), 0.0);
+    let nv = max(dot(normal, view), 0.001);
+    let nh = max(dot(normal, half_way), 0.0);
+    // no sharper than this, as the sun is not a point, or what is polished sparkles
+    let a = max(rough * rough, 0.02);
+    let d = nh * nh * (a * a - 1.0) + 1.0;
+    let hidden = 0.5 / max(nl * (nv * (1.0 - a) + a) + nv * (nl * (1.0 - a) + a), 0.0001);
+    let fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(view, half_way), 0.0), 5.0);
+    return fresnel * (a * a / (d * d)) * hidden * nl;
+}
+
+// `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
+// is matte, which gives back `albedo` alone.
+fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
-    let sun = direct * sunlit(pos, normal) * frame.sun_color.rgb;
+    let in_sun = sunlit(pos, normal);
+    let sun = direct * in_sun * frame.sun_color.rgb;
+    let shines = rough <= 1.0;
+    let view = normalize(frame.eye.xyz - pos);
+    var back = vec3f(0.0);  // glints and what is mirrored
+    if shines {
+        back = glint(normal, view, frame.sun.xyz, f0, rough) * in_sun * frame.sun_color.rgb;
+    }
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
@@ -287,9 +321,22 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
             // a little round the side, as light off the walls would
             let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
             lamps += lamp.color.rgb * face * fade * fade / max(far, 1.0);
+            if shines {
+                let to = away / max(far, 0.001);
+                back += glint(normal, view, to, f0, rough) * lamp.color.rgb * fade * fade / max(far, 1.0);
+            }
         }
     }
-    return albedo * (sun + around * sky_share + lamps);
+    if shines {
+        // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
+        // surface is smooth
+        let soft = mix(0.03, 1.0, rough);
+        let up = smoothstep(-soft, soft, reflect(-view, normal).y);
+        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), around, rough * rough);
+        let low = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+        back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
+    }
+    return albedo * (sun + around * sky_share + lamps) + back;
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how
@@ -434,7 +481,7 @@ fn fs_ground(in: Out) -> Targets {
 
     let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
     var out: Targets;
-    out.color = vec4f(hazed(drowned(toned(lit(albedo, normal, pos, 0.0)), pos), pos), 1.0);
+    out.color = vec4f(hazed(drowned(toned(lit(albedo, normal, pos, 0.0, vec3f(0.0), MATTE)), pos), pos), 1.0);
     out.id = in.thing.x;
     return out;
 }
@@ -445,6 +492,8 @@ fn fs_ground(in: Out) -> Targets {
 fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
     let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let shine = textureSample(shine_map, smp, in.uv);
+    let glow = textureSample(glow_map, smp, in.uv).rgb;
     let dp1 = dpdx(in.pos);
     let dp2 = dpdy(in.pos);
     let duv1 = dpdx(in.uv);
@@ -458,7 +507,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     var color: vec3f;
     if look == 3u {  // grass: darker at the root, lit as the ground it stands on
         let albedo = in.color * mix(0.45, 1.35, in.uv.y);
-        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
+        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
     } else {
         var normal = normalize(in.normal);
         if !front && look != 4u {
@@ -467,7 +516,16 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
-        color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
+        let base = texel.rgb * in.color;
+        var rough = MATTE;
+        var metal = 0.0;
+        if surface.glow.w > 0.5 {
+            rough = clamp(surface.shine.x * shine.g, 0.0, 1.0);
+            metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
+        }
+        // a metal's colour is all in what it mirrors
+        let f0 = mix(vec3f(0.04), base, metal);
+        color = toned(lit(base * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb * glow);
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
@@ -486,7 +544,7 @@ fn fs_glass(in: Out) -> Targets {
     let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
     var bounce = reflect(-view, normal);
     bounce.y = abs(bounce.y);
-    var color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
+    var color = mix(toned(lit(in.color, normal, in.pos, 0.0, vec3f(0.0), MATTE)), sky_at(bounce), mirror);
     var cover = mix(0.25, 1.0, mirror);
     if in.thing.y == 6u {  // a lamp behind it
         let glow = smoothstep(0.25, 1.0, frame.horizon.w);

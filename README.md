@@ -28,7 +28,7 @@
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
-| 📦 **Models** | glTF with their base and vertex colours and their colour and normal maps, in files of their own or inside the model; pictures are loaded only when first drawn |
+| 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
@@ -258,6 +258,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
+| `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
@@ -273,6 +274,11 @@ Keys are named as winit's `KeyCode` (`KeyA`, `Digit1`, `F5`, `Space`, `ShiftLeft
 buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` and gilrs's `Button`
 (`PadSouth`, `PadStart`, `PadDPadUp`, `PadRightTrigger2`). The engine's own controls above act as well, unless the game remaps or turns them off.
 `Escape` closes the window unless the game sets `world.keeps_escape = true`.
+
+A material says how it shines as glTF's metallic-roughness materials do: `rough` from 0, a mirror, to 1,
+`metal` from 0, paint or wood, to 1, bare metal, and `glow`, light of its own. Those that say something get
+glints from the sun and the lamps and mirror the sky above and the ground below; the rest, the ground, grass
+and plain colours stay matte. A glow lights nothing round it: put a `Lamp` there for that.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
 moved or removed. Its edge is a wall to walkers; one put past it falls.

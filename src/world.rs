@@ -524,6 +524,31 @@ pub(crate) type Picture = Box<dyn Fn() -> Option<RgbaImage>>;
 pub(crate) struct Material {
     pub(crate) color: Picture,
     pub(crate) normal: Option<Picture>,
+    /// None is matte: nothing has said how it shines.
+    pub(crate) surface: Option<Surface>,
+    /// Roughness in its green and metalness in its blue, as glTF packs them; they scale `surface`'s.
+    pub(crate) shine_map: Option<Picture>,
+    /// Colours that scale `surface.glow`.
+    pub(crate) glow_map: Option<Picture>,
+}
+
+/// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
+/// material is matte.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Surface {
+    /// 0 is a mirror, 1 has no highlight to speak of.
+    pub rough: f32,
+    /// 0 is paint, wood or cloth; 1 is bare metal, whose colour is all in what it reflects.
+    pub metal: f32,
+    /// Light it gives off of its own, linear red, green and blue. It lights nothing round it: for
+    /// that add a `Lamp` there.
+    pub glow: [f32; 3],
+}
+
+impl Default for Surface {
+    fn default() -> Surface {
+        Surface { rough: 1.0, metal: 0.0, glow: [0.0; 3] }
+    }
 }
 
 fn from_file(file: PathBuf) -> Picture {
@@ -639,7 +664,7 @@ impl World {
     }
 
     /// Say what the game got wrong, the first time, and carry on without it.
-    fn mistake(&mut self, said: String) {
+    pub(crate) fn mistake(&mut self, said: String) {
         if self.mistakes.insert(said.clone()) {
             eprintln!("error: {said}");
         }
@@ -654,6 +679,24 @@ impl World {
         self.add_material_later(from_file(file.into()))
     }
 
+    /// Say how a material shines and glows. Set it before the material is first drawn.
+    pub fn set_surface(&mut self, material: usize, surface: Surface) {
+        // ponytail: read when first drawn; a glow that switches on and off needs two meshes
+        let count = self.materials.len();
+        match self.materials.get_mut(material) {
+            Some(found) => found.surface = Some(surface),
+            None => self.mistake(format!("set_surface: there is no material {material}, of {count}")),
+        }
+    }
+
+    /// A material with no picture, only a way of shining, for a mesh coloured by its vertices:
+    /// polished, metal, or glowing.
+    pub fn add_surface(&mut self, surface: Surface) -> usize {
+        let id = self.add_material_later(Box::new(|| None));
+        self.materials[id].surface = Some(surface);
+        id
+    }
+
     /// Give a material surface relief: a tangent-space normal map in the glTF (OpenGL) convention.
     pub fn set_normal_map(&mut self, material: usize, file: impl Into<PathBuf>) {
         let (file, count) = (file.into(), self.materials.len());
@@ -664,7 +707,7 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
-        self.materials.push(Material { color, normal: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None });
         self.materials.len() - 1
     }
 

@@ -294,7 +294,10 @@ impl ApplicationHandler for App {
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
-        let renderer = Renderer::new(&instance, Some(&surface), 4);
+        let renderer = Renderer::new(&instance, Some(&surface), 4).unwrap_or_else(|e| {
+            eprintln!("cannot draw: {e}");
+            std::process::exit(1)
+        });
         let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,

@@ -69,7 +69,7 @@ pub(crate) fn tinted<'a>(
 fn carried(path: &Path, bytes: Vec<u8>) -> Picture {
     let model = path.display().to_string();
     Box::new(move || match image::load_from_memory(&bytes) {
-        Ok(picture) => Some(shrunk(picture)),
+        Ok(picture) => Some(shrunk(picture.to_rgba8())),
         Err(e) => {
             eprintln!("using a plain colour: a picture in {model}: {e}");
             None
@@ -77,12 +77,13 @@ fn carried(path: &Path, bytes: Vec<u8>) -> Picture {
     })
 }
 
-fn shrunk(picture: image::DynamicImage) -> RgbaImage {
-    let picture = picture.to_rgba8();
-    if picture.width() <= TEXTURE_LIMIT && picture.height() <= TEXTURE_LIMIT {
+/// No side longer than `TEXTURE_LIMIT`: the card refuses a picture past a size.
+pub(crate) fn shrunk(picture: RgbaImage) -> RgbaImage {
+    let (width, height) = picture.dimensions();
+    if width <= TEXTURE_LIMIT && height <= TEXTURE_LIMIT {
         return picture;
     }
-    image::imageops::thumbnail(&picture, TEXTURE_LIMIT, TEXTURE_LIMIT)
+    image::imageops::thumbnail(&picture, width.min(TEXTURE_LIMIT), height.min(TEXTURE_LIMIT))
 }
 
 /// How to read one of a model's pictures later; none when its file is not there.
@@ -106,7 +107,7 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
             }
             let holes = (cut_out && uri.contains("_diff_")).then(|| folder.join(uri.replace("_diff_", "_alpha_")));
             Some(Box::new(move || {
-                let mut picture = shrunk(image::open(&file).ok()?);
+                let mut picture = shrunk(image::open(&file).ok()?.to_rgba8());
                 if let Some(holes) = holes.as_ref().and_then(|h| image::open(h).ok()) {
                     let size = picture.dimensions();
                     let holes = holes.resize_exact(size.0, size.1, image::imageops::FilterType::Triangle).to_luma8();

@@ -124,6 +124,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - `Mesh::cuboid(half, color)`, `Mesh::capsule(half, radius, color)` or `Mesh::new(vertices, indices, material)`,
   then `world.add_mesh(mesh)`.
 - Pictures: `mesh.material = Some(world.add_material_file(path))`; `set_normal_map(material, path)` adds relief.
+  Any over 1024 pixels on a side is shrunk to that.
 - `load_model(&mut world, path)` reads glTF and returns one mesh id for each part. It puts nothing in the
   scene: add each with `add_static`, `add_prop` or `add_batch`. A part's base colour and vertex colours are
   in its vertices' `color` (overwrite that to tint it); buffers and pictures may be files or `data:` URIs.

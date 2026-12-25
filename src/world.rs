@@ -588,6 +588,8 @@ pub struct World {
     /// Warnings the game has said it does not want: the kind and what is met.
     allowed: BTreeSet<(String, String)>,
     pub(crate) eye: Option<Eye>,
+    /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
+    pub(crate) mistakes: BTreeSet<String>,
 }
 
 impl World {
@@ -595,6 +597,13 @@ impl World {
         let mut world = World::default();
         world.physics.integration_parameters.dt = DT;
         world
+    }
+
+    /// Say what the game got wrong, the first time, and carry on without it.
+    fn mistake(&mut self, said: String) {
+        if self.mistakes.insert(said.clone()) {
+            eprintln!("error: {said}");
+        }
     }
 
     pub fn add_material(&mut self, picture: RgbaImage) -> usize {
@@ -608,7 +617,11 @@ impl World {
 
     /// Give a material surface relief: a tangent-space normal map in the glTF (OpenGL) convention.
     pub fn set_normal_map(&mut self, material: usize, file: impl Into<PathBuf>) {
-        self.materials[material].normal = Some(from_file(file.into()));
+        let (file, count) = (file.into(), self.materials.len());
+        match self.materials.get_mut(material) {
+            Some(found) => found.normal = Some(from_file(file)),
+            None => self.mistake(format!("set_normal_map {}: there is no material {material}, of {count}", file.display())),
+        }
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
@@ -616,7 +629,15 @@ impl World {
         self.materials.len() - 1
     }
 
-    pub fn add_mesh(&mut self, mesh: Mesh) -> usize {
+    pub fn add_mesh(&mut self, mut mesh: Mesh) -> usize {
+        if let Some(material) = mesh.material.filter(|&m| m >= self.materials.len()) {
+            let (id, count) = (self.meshes.len(), self.materials.len());
+            self.mistake(format!(
+                "add_mesh: mesh {id} has material {material}, and there are {count} materials (add_material and \
+                 add_material_file give their ids): it is drawn in plain colour"
+            ));
+            mesh.material = None;
+        }
         self.meshes.push(mesh);
         self.meshes.len() - 1
     }
@@ -625,8 +646,21 @@ impl World {
         &self.meshes[id]
     }
 
-    /// Change a mesh's shape, as a moving character does.
+    /// Change a mesh's shape, as a moving character does. It keeps its number of vertices.
     pub fn set_vertices(&mut self, id: usize, vertices: Vec<Vertex>) {
+        let had = self.meshes.get(id).map(|m| m.vertices.len());
+        if had != Some(vertices.len()) {
+            let by: Vec<&str> = self.things.iter().filter(|t| t.mesh == id).map(|t| t.name.as_str()).collect();
+            let said = match had {
+                Some(had) => format!(
+                    "set_vertices: mesh {id} (drawn by {by:?}) has {had} vertices and was given {}: a mesh keeps \
+                     its number, so it is left as it was",
+                    vertices.len()
+                ),
+                None => format!("set_vertices: there is no mesh {id}"),
+            };
+            return self.mistake(said);
+        }
         self.meshes[id].vertices = vertices;
         self.meshes[id].revision += 1;
     }
@@ -2120,6 +2154,23 @@ mod tests {
         world.add_player(Vec3::ZERO, 0.0);
         let script = "wait 30\njump 1\nwait 20\nexpect grounded true\nexpect y < 0.95\nexpect clips 0";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_games_mistake_is_told_and_fails_the_script() {
+        let mut world = flat();
+        let mut mesh = Mesh::cuboid(Vec3::ONE, [1.0; 3]);
+        mesh.material = Some(7);
+        let id = world.add_mesh(mesh);
+        assert_eq!(world.mesh(id).material, None);
+        world.set_normal_map(9, "bark.jpg");
+        world.set_vertices(id, Vec::new());
+        world.set_vertices(99, Vec::new());
+        assert_eq!(world.mesh(id).vertices.len(), 24);
+        for named in ["material 7", "no material 9", "mesh 1 (drawn by []) has 24 vertices", "no mesh 99"] {
+            assert!(world.mistakes.iter().any(|said| said.contains(named)), "{named}: {:?}", world.mistakes);
+        }
+        assert_eq!(run_script(world, "wait 1\nexpect frame 1"), 1);
     }
 
     #[test]

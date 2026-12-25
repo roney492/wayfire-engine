@@ -429,25 +429,39 @@ fn sky_picture(path: Option<&Path>) -> (RgbaImage, Daylight) {
 }
 
 impl Renderer {
+    /// One that draws with no window, one sample to a pixel.
+    ///
+    /// # Panics
+    /// With no graphics card.
     pub fn offscreen() -> Renderer {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Renderer::new(&instance, None, 1)
+        Renderer::try_offscreen(1).unwrap_or_else(|e| panic!("{e}"))
     }
 
-    pub(crate) fn new(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>, samples: u32) -> Renderer {
+    /// The same, with so many samples to a pixel: 4 draws as a window does, for pictures that show
+    /// what a player sees, and cannot say what is where.
+    pub(crate) fn try_offscreen(samples: u32) -> Result<Renderer, String> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        Renderer::new(&instance, None, samples)
+    }
+
+    pub(crate) fn new(
+        instance: &wgpu::Instance,
+        surface: Option<&wgpu::Surface>,
+        samples: u32,
+    ) -> Result<Renderer, String> {
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
             ..Default::default()
         }))
-        .expect("no graphics adapter");
+        .map_err(|e| format!("no graphics adapter: {e}"))?;
         // The default takes graphics memory in very large blocks, so one more small picture can
         // cost hundreds of megabytes.
         let wanted = wgpu::DeviceDescriptor { memory_hints: wgpu::MemoryHints::MemoryUsage, ..Default::default() };
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wanted)).expect("no graphics device");
+            pollster::block_on(adapter.request_device(&wanted)).map_err(|e| format!("no graphics device: {e}"))?;
         let format = match surface {
-            Some(s) => s.get_default_config(&adapter, 1, 1).expect("the window cannot be drawn to").format,
+            Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
         let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
@@ -696,7 +710,7 @@ impl Renderer {
             cache: None,
         });
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
-        Renderer {
+        Ok(Renderer {
             device,
             queue,
             format,
@@ -724,13 +738,14 @@ impl Renderer {
             pictures: Vec::new(),
             samples,
             stats: Stats::default(),
-        }
+        })
     }
 
     /// A material on the card: its colours, and its relief (flat when it has none).
     fn picture(&self, color: Option<RgbaImage>, normal: Option<RgbaImage>) -> wgpu::BindGroup {
         let one = |image: Option<RgbaImage>, plain: [u8; 4], format| {
-            let image = image.unwrap_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba(plain)));
+            let plain = || RgbaImage::from_pixel(1, 1, image::Rgba(plain));
+            let image = image.map_or_else(plain, crate::assets::shrunk);
             let dimension = wgpu::TextureViewDimension::D2;
             texture(&self.device, &self.queue, std::slice::from_ref(&image), format, dimension)
         };
@@ -1230,14 +1245,7 @@ impl Renderer {
         target(&self.device, (w, h), IDS, usage)
     }
 
-    /// One that draws as a window does, many samples to a pixel, for pictures that show what a
-    /// player sees. It cannot say what is where.
-    pub(crate) fn as_window() -> Renderer {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        Renderer::new(&instance, None, 4)
-    }
-
-    /// A picture at its own size, drawn as `as_window` draws.
+    /// A picture at its own size, drawn as a window does, by a renderer of 4 samples.
     pub(crate) fn capture_as_window(&mut self, world: &World, width: u32, height: u32) -> RgbaImage {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out = target(&self.device, (width, height), self.format, usage);
@@ -1434,6 +1442,29 @@ mod tests {
         assert_eq!((middle(&frame), frame.ids[50 * 320 + 160]), (0, 2));
     }
 
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_picture_larger_than_the_card_takes_is_shrunk() {
+        let mut world = World::new();
+        let wide = world.add_material(RgbaImage::from_pixel(10_000, 4, image::Rgba([255, 0, 0, 255])));
+        let mut mesh = crate::Mesh::cuboid(Vec3::ONE, [1.0; 3]);
+        mesh.material = Some(wide);
+        let mesh = world.add_mesh(mesh);
+        world.add_static("box", mesh, Mat4::from_translation(Vec3::Z * 4.0), None);
+        world.camera.fixed = Some((Vec3::ZERO, Vec3::Z));
+        let frame = Renderer::offscreen().capture(&world, 64, 64);
+        let middle = &frame.rgba[4 * (32 * 64 + 32)..][..3];
+        assert!(middle[0] > 40 && middle[0] / 2 > middle[1], "red: {middle:?}");
+    }
+
+    #[test]
+    fn no_graphics_card_is_an_error_that_says_so() {
+        let mut none = wgpu::InstanceDescriptor::new_without_display_handle();
+        none.backends = wgpu::Backends::empty();
+        let made = Renderer::new(&wgpu::Instance::new(none), None, 1);
+        assert!(made.err().is_some_and(|e| e.starts_with("no graphics adapter")));
+    }
+
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
@@ -1442,7 +1473,7 @@ mod tests {
         world.add_box("box", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
         world.add_player(Vec3::new(0.0, 0.0, -6.0), 0.0);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let mut window = Renderer::new(&instance, None, 4);
+        let mut window = Renderer::new(&instance, None, 4).expect("a graphics card");
         let out = target(&window.device, (64, 64), window.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let (color, depth) = (window.color_view(64, 64), window.depth_view(64, 64));
         window.draw(&world, (64, 64), &color, Some(&out.create_view(&Default::default())), None, &depth);

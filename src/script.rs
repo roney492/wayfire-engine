@@ -395,11 +395,11 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             }
             Step::Print => say!("{}", state(&world)),
             Step::Look => {
-                let r = renderer.get_or_insert_with(Renderer::offscreen);
+                let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
             }
             Step::Stats => {
-                let r = renderer.get_or_insert_with(Renderer::offscreen);
+                let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 let (stats, ms) = r.measure(&world, 1280, 720, 30);
                 say!(
                     "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size=1280x720",
@@ -446,9 +446,10 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Shot(file, (width, height), raw) => {
                 let (width, height) = (*width, *height);
                 let picture = if *raw {
-                    as_window.get_or_insert_with(Renderer::as_window).capture_as_window(&world, width, height)
+                    let Some(r) = drawing(&mut as_window, 4) else { return 2 };
+                    r.capture_as_window(&world, width, height)
                 } else {
-                    let r = renderer.get_or_insert_with(Renderer::offscreen);
+                    let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                     // the world at twice the size, for smooth edges; then the game's text and
                     // rectangles at the size saved, so that they stay sharp
                     let draws = std::mem::take(&mut world.hud.draws);
@@ -507,13 +508,27 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             }
         }
     }
+    // the game's own mistakes, told as they were made, fail the run too
+    let mistakes = world.mistakes.len();
+    let errors = if mistakes > 0 { format!(" errors={mistakes}") } else { String::new() };
     say!(
-        "done frames={} expects={expects} failed={failed} warnings={} state={:016x}",
+        "done frames={} expects={expects} failed={failed} warnings={} state={:016x}{errors}",
         world.frame,
         warned.values().sum::<u32>(),
         world.fingerprint()
     );
-    i32::from(failed > 0)
+    i32::from(failed > 0 || mistakes > 0)
+}
+
+/// The renderer for pictures, made when first asked for; none, said why, without a graphics card.
+fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
+    if slot.is_none() {
+        match Renderer::try_offscreen(samples) {
+            Ok(made) => *slot = Some(made),
+            Err(e) => complain!("{e}: `look`, `shot` and `stats` need a graphics card"),
+        }
+    }
+    slot.as_mut()
 }
 
 /// The line `print` gives: the player, the clips and what the game reports.

@@ -13,7 +13,10 @@ cargo run --release --example valley -- --run examples/valley/walk.txt
 
 Without `--run` a window opens. A scripted or live run gets an empty save folder, never the player's.
 
-Exit code: 0 every `expect` held, 1 one did not, 2 the script or a `shot` could not be used.
+Exit code: 0 every `expect` held, 1 one did not or the game made a mistake, 2 the script or a `shot` could not
+be used, as with `look`, `shot` or `stats` and no graphics card.
+A mistake is something the engine names and goes round: an `error:` line on stderr and `errors=N` on the
+`done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
 **A `warn` line alone still exits 0**, so put `expect clips 0` or `expect warnings 0` in every script.
 
 ## A live world

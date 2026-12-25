@@ -38,7 +38,8 @@ jobs:
           cache-on-failure: true
       - run: cargo build --release --workspace --all-targets --locked
       # the test left out needs a sound output device, which the runners do not have
-      - run: cargo test --release --workspace --all-targets --locked --no-fail-fast -- --include-ignored --skip the_output_opens_and_plays
+      # one test at a time on Windows: its software graphics driver can crash when several draw at once
+      - run: cargo test --release --workspace --all-targets --locked --no-fail-fast -- --include-ignored --skip the_output_opens_and_plays ${{ runner.os == 'Windows' && '--test-threads=1' || '' }}
       - name: Valley scripts
         run: |
           for script in examples/valley/walk.txt examples/valley/sounds.txt; do

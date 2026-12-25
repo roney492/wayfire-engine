@@ -587,6 +587,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
             Step::Expect { line, name, op, value } => {
                 // what the last `stats` found can be expected too
                 let found = match (name.as_str(), &cost) {
+                    ("warnings.body", _) => Some(warned.get("body").copied().unwrap_or(0) as f32),
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),

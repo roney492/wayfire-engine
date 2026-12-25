@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 mod assets;
+mod body;
 mod day;
 mod front;
 mod hud;

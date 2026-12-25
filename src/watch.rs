@@ -2,6 +2,7 @@
 //! their way somewhere who gets no nearer, and somebody upright on a face too steep for that: not
 //! on hands and feet, or said to be and drawn standing. Only `--run` pays for it.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
 use rapier3d::glamx::{Mat4, Vec3};
@@ -9,6 +10,7 @@ use rapier3d::parry::query::intersection_test;
 use rapier3d::parry::shape::{Capsule, TriMesh};
 use rapier3d::prelude::Pose;
 
+use crate::body::{Kind, Part, bent, deep, limb, overlap};
 use crate::render::model_of;
 use crate::{Look, World};
 
@@ -19,6 +21,14 @@ const FROM: f32 = 0.6;
 const TO: f32 = 1.75;
 /// The share of a limb's radius that counts for one held in a pose: a hand may rest on a table.
 const HELD: f32 = 0.6;
+/// How far a hand, a forearm or a head goes into a thing before it is told.
+const DEEP: f32 = 0.04;
+/// The skin of one of them this far under another skin is told.
+const SUNK: f32 = 0.03;
+/// Two parts whose capsules meet, and are found not to be in each other, are looked at again when
+/// the capsules are this much further in, or after so many frames.
+const FURTHER: f32 = 0.01;
+const AGAIN: u64 = 60;
 /// Frames between looks for what is through somebody.
 const EVERY: u64 = 3;
 /// A walker with somewhere to go has so many seconds to get so much nearer to it, unless they are
@@ -62,6 +72,8 @@ pub(crate) struct Watch {
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
     told: BTreeSet<(&'static str, String, String)>,
+    /// Pairs of parts looked at and found apart: how far in their capsules were, and when.
+    apart: HashMap<(String, String), (f32, u64)>,
 }
 
 /// A warning to tell: its kind and the rest of its line.
@@ -83,6 +95,7 @@ impl Watch {
         self.upright(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
+            self.body(world, &mut out);
         }
         out
     }
@@ -215,6 +228,18 @@ impl Watch {
         (at - reach, at + reach)
     }
 
+    /// Which (batch, instance) may reach into the box.
+    fn scenery_near(&self, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
+        let square = |v: f32| (v / CELL).floor() as i32;
+        let mut near = BTreeSet::new();
+        for x in square(low.x)..=square(high.x) {
+            for z in square(low.z)..=square(high.z) {
+                near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
+            }
+        }
+        near
+    }
+
     fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
         if self.batches != world.batches.len() {
             self.batches = world.batches.len();
@@ -257,14 +282,7 @@ impl Watch {
                     found.push(thing.name.as_str());
                 }
             }
-            let square = |v: f32| (v / CELL).floor() as i32;
-            let mut near = BTreeSet::new();
-            for x in square(low.x)..=square(high.x) {
-                for z in square(low.z)..=square(high.z) {
-                    near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
-                }
-            }
-            for (b, i) in near {
+            for (b, i) in self.scenery_near(low, high) {
                 let batch = &world.batches[b];
                 let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
@@ -282,9 +300,197 @@ impl Watch {
     }
 }
 
+/// A skinned character as posed: each part's capsule in the world, none for a part put away.
+struct Body<'a> {
+    name: &'a str,
+    thing: usize,
+    parts: &'a [Part],
+    at: Vec<Option<(Vec3, Vec3, f32)>>,
+}
+
+/// A thing as it is drawn now.
+struct Drawn<'a> {
+    name: &'a str,
+    mesh: usize,
+    model: Mat4,
+    takes_up: (Vec3, Vec3),
+}
+
+/// How deep the skin of part `i` of `me` is in the skin of another body, near a capsule of theirs,
+/// or in its own body's but for that limb.
+fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceCell<Vec<Vec3>>, (Vec3, Vec3, f32)), own: Option<&Part>) -> f32 {
+    let thing = &world.things[me.thing];
+    let (mesh, model) = (&world.meshes[thing.mesh], model_of(world, me.thing));
+    let points = bent(mesh, me.parts[i].vertices.iter().copied(), model, &thing.bones);
+    let theirs = &world.things[other.thing];
+    let their_mesh = &world.meshes[theirs.mesh];
+    let at = skin.get_or_init(|| {
+        let all = 0..their_mesh.vertices.len() as u32;
+        bent(their_mesh, all, model_of(world, other.thing), &theirs.bones)
+    });
+    let Some(met) = own else {
+        return deep(&points, there, at, &their_mesh.indices, &[]);
+    };
+    let left_out = limb(me.parts, i, mesh.vertices.len());
+    let depth = deep(&points, there, at, &mesh.indices, &left_out);
+    if depth <= SUNK {
+        return depth;
+    }
+    // what is into itself as the model was made is how it is made
+    let made = |v: u32| Vec3::from_array(mesh.vertices[v as usize].pos);
+    let all: Vec<Vec3> = (0..mesh.vertices.len() as u32).map(made).collect();
+    let mine: Vec<Vec3> = me.parts[i].vertices.iter().map(|&v| made(v)).collect();
+    let as_made = deep(&mine, (met.a, met.b, met.radius), &all, &mesh.indices, &left_out);
+    if as_made > 0.0 { 0.0 } else { depth }
+}
+
+/// Every skinned thing that has been posed by `set_bones`.
+fn posed(world: &World) -> Vec<Body<'_>> {
+    let mut bodies = Vec::new();
+    for (i, thing) in world.things.iter().enumerate() {
+        let parts = &world.meshes[thing.mesh].parts;
+        if parts.is_empty() || thing.bones.is_empty() {
+            continue;
+        }
+        let model = model_of(world, i);
+        let place = |part: &Part| {
+            let by = model * *thing.bones.get(part.bone)?;
+            let size = [by.x_axis, by.y_axis, by.z_axis].map(|a| a.truncate().length());
+            // as a head that would be in the eyes of its own player
+            (size[0].min(size[1]).min(size[2]) > 1e-4).then(|| {
+                let radius = part.radius * size[0].max(size[1]).max(size[2]);
+                (by.transform_point3(part.a), by.transform_point3(part.b), radius)
+            })
+        };
+        bodies.push(Body { name: &thing.name, thing: i, parts, at: parts.iter().map(place).collect() });
+    }
+    bodies
+}
+
+impl Watch {
+    /// Hands, forearms and heads of skinned characters that go into their own body, another's, or
+    /// a thing that is drawn.
+    fn body(&mut self, world: &World, out: &mut Vec<Warning>) {
+        let bodies = posed(world);
+        if bodies.is_empty() {
+            return;
+        }
+        let things = self.drawn_things(world);
+        // where each body's vertices are, worked out once if asked at all
+        let skins: Vec<OnceCell<Vec<Vec3>>> = bodies.iter().map(|_| OnceCell::new()).collect();
+        for (mine, me) in bodies.iter().enumerate() {
+            for (i, part) in me.parts.iter().enumerate() {
+                let Some((a, b, radius)) = me.at[i] else { continue };
+                if part.kind == Kind::Other {
+                    continue;
+                }
+                let name = format!("{}.{}", me.name, part.name);
+                for (theirs, other) in bodies.iter().enumerate() {
+                    for (j, met) in other.parts.iter().enumerate() {
+                        let Some(there) = other.at[j] else { continue };
+                        // hands are clasped, folded and held
+                        if part.kind == Kind::Hand && met.kind == Kind::Hand {
+                            continue;
+                        }
+                        let own = mine == theirs;
+                        if own && (i == j || part.joined == Some(j) || met.joined == Some(i)) {
+                            continue;
+                        }
+                        let close = overlap((a, b, radius), there);
+                        if close <= 0.0 {
+                            continue;
+                        }
+                        let with = format!("{}.{}", other.name, met.name);
+                        // two that are each warned of are one pair, whichever is looked at first
+                        if self.told.contains(&("body", name.clone(), with.clone()))
+                            || met.kind != Kind::Other && self.told.contains(&("body", with.clone(), name.clone()))
+                        {
+                            continue;
+                        }
+                        let pair = (name.clone(), with);
+                        let lately = |&(was, when): &(f32, u64)| close < was + FURTHER && world.frame < when + AGAIN;
+                        if self.apart.get(&pair).is_some_and(lately) {
+                            continue;
+                        }
+                        // the capsules only say where to look: the skins say whether
+                        let depth = sunk(world, me, i, (other, &skins[theirs], there), own.then_some(met));
+                        if depth > SUNK {
+                            self.tell_body(out, &pair.0, &pair.1, depth, (a + b) * 0.5);
+                        } else {
+                            self.apart.insert(pair, (close, world.frame));
+                        }
+                    }
+                }
+                // a hand's fingers go round what they hold: of a hand only the palm counts
+                let end = if part.kind == Kind::Hand { a.lerp(b, 0.5) } else { b };
+                self.into_things(world, out, &things, &name, part.kind, (a, end, radius));
+            }
+        }
+    }
+
+    /// Every thing a hand may go into, with the box it takes up, found once for all of them.
+    fn drawn_things<'a>(&mut self, world: &'a World) -> Vec<Drawn<'a>> {
+        let mut drawn = Vec::new();
+        for (i, thing) in world.things.iter().enumerate() {
+            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+                || world.gives_way(&thing.name, thing.look)
+                || world.is_person(thing.body)
+                || !world.meshes[thing.mesh].parts.is_empty()
+            {
+                continue;
+            }
+            let model = model_of(world, i);
+            let takes_up = self.takes_up(world, thing.mesh, model);
+            drawn.push(Drawn { name: &thing.name, mesh: thing.mesh, model, takes_up });
+        }
+        drawn
+    }
+
+    fn into_things(&mut self, world: &World, out: &mut Vec<Warning>, things: &[Drawn], name: &str, kind: Kind, (a, b, radius): (Vec3, Vec3, f32)) {
+        let allowed = |what: &str| match kind {
+            Kind::Head => world.allowed("head", what),
+            _ => world.allowed("hand", what) || world.allowed("through", what),
+        };
+        // a hand is thinner than `DEEP`: it is in a thing once the thing is at its middle
+        let may = DEEP.min(radius * 0.9);
+        let (low, high) = (a.min(b) - radius, a.max(b) + radius);
+        let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
+        let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
+        for (batch, i) in self.scenery_near(low, high) {
+            let batch = &world.batches[batch];
+            let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
+            near.push((batch.name.as_str(), mesh, model));
+        }
+        for (what, mesh, model) in near {
+            let told = self.told.contains(&("body", name.into(), what.into()));
+            if told || allowed(what) || !self.meets(world, mesh, model, &[(a, b, radius - may)]) {
+                continue;
+            }
+            // how much thinner it must be to miss
+            let (mut deep, mut clear) = (may, radius);
+            for _ in 0..4 {
+                let half = (deep + clear) * 0.5;
+                if self.meets(world, mesh, model, &[(a, b, radius - half)]) {
+                    deep = half;
+                } else {
+                    clear = half;
+                }
+            }
+            self.tell_body(out, name, what, deep, (a + b) * 0.5);
+        }
+    }
+
+    fn tell_body(&mut self, out: &mut Vec<Warning>, a: &str, b: &str, depth: f32, at: Vec3) {
+        if self.told.insert(("body", a.into(), b.into())) {
+            out.push(("body", format!("a={a} b={b} depth={depth:.2} at={:.1},{:.1},{:.1}", at.x, at.y, at.z)));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::Pulled;
     use crate::{Batch, Mesh, SharedShape, Steer, Terrain, run_script};
 
     fn flat() -> World {
@@ -372,6 +578,63 @@ mod tests {
         });
         let script = "wait 400\nexpect warnings.stuck 0\nwait 200\nexpect warnings.stuck 1\nwait 600\nexpect warnings 1";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    /// The rig of `body`'s tests as characters standing still, each at its own x, with a shoulder and
+    /// an elbow turned by so many degrees about z.
+    fn rigs(people: &[(&str, f32, f32, f32)]) -> World {
+        let mut world = flat();
+        let (bones, skin) = crate::body::tests::rig();
+        let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
+        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
+        mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
+        let mesh = world.add_mesh(mesh);
+        for &(name, x, shoulder, elbow) in people {
+            world.add_static(name, mesh, Mat4::from_translation(Vec3::new(x, 0.0, 0.0)), None);
+            let turn = |bone: usize, degrees: f32| {
+                let at = Mat4::from_translation(bones[bone].rest);
+                at * Mat4::from_rotation_z(degrees.to_radians()) * at.inverse()
+            };
+            let upper = turn(1, shoulder);
+            let lower = upper * turn(2, elbow);
+            world.set_bones(name, vec![Mat4::IDENTITY, upper, lower, lower, lower]);
+        }
+        world.add_player(Vec3::new(8.0, 0.0, 8.0), 0.0);
+        world
+    }
+
+    #[test]
+    fn a_hand_or_forearm_that_goes_into_a_body_is_told() {
+        let quiet = "wait 10\nexpect warnings 0";
+        let told = "wait 10\nexpect warnings.body 1\nexpect warnings 1";
+        // as made, and with the arm hanging by the side
+        assert_eq!(run_script(rigs(&[("anna", 0.0, 0.0, 0.0)]), quiet), 0);
+        assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0)]), quiet), 0);
+        // the elbow turned so that the forearm lies through the chest
+        assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, -90.0)]), told), 0);
+        // the arm hanging into someone standing close, and not into one an arm's width off
+        assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.24, 90.0, 0.0)]), told), 0);
+        assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.6, 90.0, 0.0)]), quiet), 0);
+    }
+
+    #[test]
+    fn a_hand_in_a_thing_is_told_unless_it_holds_it() {
+        // a table, its top at so high, under the hand of an arm that hangs down to 0.64
+        let table = |top: f32| {
+            let mut world = rigs(&[("anna", 0.0, -90.0, 0.0)]);
+            let mesh = world.add_mesh(Mesh::cuboid(Vec3::new(0.1, 0.1, 0.2), [1.0; 3]));
+            world.add_static("table", mesh, Mat4::from_translation(Vec3::new(0.2, top - 0.1, 0.0)), None);
+            world
+        };
+        assert_eq!(run_script(table(0.645), "wait 10\nexpect warnings 0"), 0);
+        // fingers may be round or in what they hold; the palm may not
+        assert_eq!(run_script(table(0.71), "wait 10\nexpect warnings 0"), 0);
+        assert_eq!(run_script(table(0.76), "wait 10\nexpect warnings.body 1\nexpect warnings 1"), 0);
+        for kind in ["hand", "through"] {
+            let mut world = table(0.76);
+            world.allow(kind, "table");
+            assert_eq!(run_script(world, "wait 10\nexpect warnings 0"), 0);
+        }
     }
 
     #[test]

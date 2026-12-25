@@ -77,6 +77,8 @@ pub struct Mesh {
     pub(crate) chunks: Vec<Chunk>,
     /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
     pub(crate) pulled: Vec<Pulled>,
+    /// A skinned mesh's body, a capsule to a bone, for the script watcher.
+    pub(crate) parts: Vec<crate::body::Part>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -96,7 +98,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new(), pulled: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -786,8 +788,10 @@ impl World {
         look == Look::Foliage || self.soft.contains(name)
     }
 
-    /// Say that walking through what has this name is meant, so a script does not warn of it.
-    /// `kind` is the warning's: `through`.
+    /// Say that what has this name is meant to be where it is, so a script does not warn of it.
+    /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
+    /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
+    /// meant to stand on steep ground. What may be walked through may be in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.insert((kind.into(), name.into()));
     }

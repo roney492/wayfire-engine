@@ -7,6 +7,8 @@ use image::RgbaImage;
 use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
 use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
+use rapier3d::parry::query::details::closest_points_segment_segment_with_locations;
+use rapier3d::parry::shape::{Segment, SegmentPointLocation};
 use rapier3d::prelude::*;
 
 use crate::hud::{Hud, screen_of};
@@ -19,6 +21,8 @@ use crate::ways::Ways;
 mod swim;
 pub use swim::Swim;
 
+/// Metres between two people within which they are kept apart by `beside`.
+const BESIDE: f32 = 0.25;
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
 const TILE: usize = 64;
@@ -922,6 +926,14 @@ impl World {
             }
             if (at_end && slow) || angle > high + 0.002 || angle < low - 0.002 {
                 body.set_rotation(hinge.shut * Quat::from_rotation_y(angle.clamp(low, high)), false);
+                // its shape at once too: walkers move before the next step would bring it along, and
+                // one leaning on it would sink into it
+                let at = *body.position();
+                for &collider in body.colliders() {
+                    let collider = &mut self.physics.colliders[collider];
+                    let local = collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+                    collider.set_position(at * local);
+                }
             }
         }
     }
@@ -1692,6 +1704,45 @@ impl World {
         let_go.is_some()
     }
 
+    /// The people right beside a walker, and what is left of a step along the ground with them there.
+    /// To the controller they would be moving platforms, which carry along whoever is near, and it
+    /// holds one who is in something by a hair fast, whichever way they go. So these are not its
+    /// business, and here only the part of the step that goes into them is lost. Of each: which way
+    /// they are and how far one may go that way.
+    fn beside(&self, i: usize, step: Vec3) -> (Vec<(ColliderHandle, Vec3, f32)>, Vec3) {
+        // a walker's shape is a capsule: the line through its middle, and how far it reaches from that
+        let body = |w: &Walker| {
+            let collider = &self.physics.colliders[w.collider];
+            let capsule = collider.shape().as_capsule().filter(|_| collider.is_enabled())?;
+            Some((capsule.segment.transformed(collider.position()), capsule.radius))
+        };
+        let on = |line: &Segment, at: SegmentPointLocation| {
+            let [a, b] = at.barycentric_coordinates();
+            line.a * a + line.b * b
+        };
+        let (mut near, mut left) = (Vec::new(), step);
+        let Some((me, wide)) = body(&self.walkers[i]) else { return (near, left) };
+        for (_, w) in self.walkers.iter().enumerate().filter(|(j, _)| *j != i) {
+            let Some((other, width)) = body(w).filter(|(o, _)| o.a.distance(me.a) < 4.0) else { continue };
+            let (from, to) = closest_points_segment_segment_with_locations(&Pose::IDENTITY, &me, &other);
+            let between = on(&other, to) - on(&me, from);
+            let gap = between.length() - wide - width;
+            // not one underfoot
+            if gap < BESIDE && between.y.abs() < 0.5 * between.length() {
+                // each comes half of the way that is between them
+                let side = Vec3::new(between.x, 0.0, between.z).normalize_or_zero();
+                let room = ((gap - 0.01) * 0.5).max(0.0);
+                left -= side * (left.dot(side) - room).max(0.0);
+                near.push((w.collider, side, room));
+            }
+        }
+        // between two of them, past one may be into the other
+        if near.iter().any(|(_, side, room)| left.dot(*side) > room + 1e-4) {
+            left = Vec3::ZERO;
+        }
+        (near, left)
+    }
+
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
         if self.swim(i, &order) {
@@ -1726,8 +1777,9 @@ impl World {
             next - from
         });
 
+        let [walk, run, leap] = self.walkers[i].speeds;
+        let (beside, step) = self.beside(i, wish * if order.run { run } else { walk } * drag * DT);
         let w = &mut self.walkers[i];
-        let [walk, run, leap] = w.speeds;
         if w.grounded && jump {
             w.fall = leap;
         }
@@ -1745,7 +1797,7 @@ impl World {
                 along
             }
             None => {
-                let mut desired = wish * if order.run { run } else { walk } * drag * DT + Vec3::Y * w.fall * DT;
+                let mut desired = step + Vec3::Y * w.fall * DT;
                 if w.loose.0 > 0.0 {
                     w.loose.0 -= DT;
                     desired += w.loose.1 * DT;
@@ -1758,8 +1810,17 @@ impl World {
         let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
-        let queries = self.physics.query_pipeline_with_filter(filter);
-        let moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        let others = |c: ColliderHandle, _: &Collider| beside.iter().all(|(other, ..)| *other != c);
+        let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
+        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        // what turned them aside, a wall or an edge, may have turned them into somebody
+        for (_, side, room) in &beside {
+            let into = moved.translation.dot(*side);
+            if into > room + 1e-4 {
+                let part = room / into;
+                (moved.translation.x, moved.translation.z) = (moved.translation.x * part, moved.translation.z * part);
+            }
+        }
         let mut queries = self.physics.broad_phase.as_query_pipeline_mut(
             self.physics.narrow_phase.query_dispatcher(),
             &mut self.physics.bodies,
@@ -2437,6 +2498,70 @@ mod tests {
         let script = "wait 30\nput player 0.2 0.05 2.45\nwait 30\nKeyO 1\nwait 300\n\
                       expect door.swung < -5\nexpect door.swung > -12\nexpect clips 0";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn people_who_overlap_can_walk_apart_and_not_further_in() {
+        for apart in [0.4, 0.55, 0.598, 0.605, 0.62] {
+            let gone = |way: &str| {
+                let mut world = flat();
+                world.add_player(Vec3::ZERO, 0.0);
+                world.add_walker("anna", Vec3::new(0.0, 0.0, 3.0), 0.0);
+                let feet = |w: &World, name: &str| w.walker_motion(name).expect("a walker").feet;
+                let end = std::rc::Rc::new(std::cell::Cell::new((Vec3::ZERO, 0.0)));
+                let seen = end.clone();
+                world.on_step(move |w| {
+                    let (me, her) = (feet(w, "player"), feet(w, "anna"));
+                    seen.set((me, me.distance(her)));
+                });
+                assert_eq!(run_script(world, &format!("wait 10\nput anna 0 0 {apart}\nput player 0 0 0 0\n{way} 60")), 0);
+                end.get()
+            };
+            for way in ["back", "back+left", "left", "forward+right"] {
+                let (at, _) = gone(way);
+                assert!(at.length() > 0.6, "{way} from {apart}: {at}");
+            }
+            let (_, left) = gone("forward");
+            assert!(left > apart - 0.02, "{apart} became {left}");
+        }
+        // one who stands there is not carried off by who leaves
+        let mut world = flat();
+        world.add_player(Vec3::ZERO, 0.0);
+        world.add_walker("anna", Vec3::new(0.0, 0.0, 3.0), 0.0);
+        let script = "wait 10\nput anna 0 0 0.62\nput player 0 0 0 0\nback 60\nexpect z < -1\nexpect anna.z > 0.61\nexpect anna.z < 0.63";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_wall_does_not_turn_anybody_into_who_stands_by_it() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.15, 1.0, 6.0), [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        // just off the player's way along the wall, with no room to pass
+        world.add_walker("anna", Vec3::new(-0.35, 0.0, 2.0), 0.0);
+        assert_eq!(run_script(world, "wait 5\nput player 0 0 0 10\nforward 200\nexpect clips 0\nexpect z < 1.7\nexpect anna.z > 1.99"), 0);
+    }
+
+    #[test]
+    fn people_who_walk_into_each_other_stop_without_a_clip() {
+        for way in ["forward 90", "forward+run 90"] {
+            let mut world = flat();
+            world.add_player(Vec3::ZERO, 0.0);
+            world.add_walker("anna", Vec3::new(0.0, 0.0, 4.0), 180.0);
+            world.on_step(|w| {
+                w.steer("anna", Steer { go: -Vec3::Z, run: true, ..Default::default() });
+            });
+            assert_eq!(run_script(world, &format!("wait 1\n{way}\nexpect clips 0")), 0, "{way}");
+        }
+    }
+
+    #[test]
+    fn a_door_at_its_stop_is_not_sunk_into() {
+        // open as far as it goes, and walked along by someone who leans on it
+        let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.2 -25\nforward 60\nexpect door.swung < -99\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
+        let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.6 -60\nforward+run 60\nexpect door.swung < -99\nexpect clips 0";
+        assert_eq!(run_script(with_door(), script), 0);
     }
 
     #[test]

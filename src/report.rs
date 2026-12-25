@@ -414,7 +414,7 @@ mod tests {
             if under && w.frame.is_multiple_of(50) {
                 w.bubbles(m.feet, 6, 0.1);
             }
-            w.report("held", held);
+            w.report("breath", held);
         });
         world
     }
@@ -434,7 +434,7 @@ mod tests {
                 world.release(key);
             }
         }
-        assert!(world.value("under") == Some(1.0) && world.value("held").unwrap() > 3.0, "{:?}", world.value("held"));
+        assert!(world.value("under") == Some(1.0) && world.value("breath").unwrap() > 3.0, "{:?}", world.value("breath"));
         let reports = std::env::temp_dir().join(format!("wayfire-report-dive-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&reports);
         let folder = save(&reports, &mut world, None, "", false).unwrap();

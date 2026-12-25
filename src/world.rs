@@ -9,11 +9,15 @@ use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
 use rapier3d::parry::query::ShapeCastOptions;
 use rapier3d::prelude::*;
 
-use crate::hud::Hud;
+use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
+use crate::report::Recorder;
 use crate::scenery::{Scenery, Solid};
 use crate::sound::Sounds;
 use crate::ways::Ways;
+
+mod swim;
+pub use swim::Swim;
 
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
@@ -349,6 +353,8 @@ struct Walker {
     climbing: Option<Vec3>,
     /// Seconds before one who has let go can take hold again, and the way they pushed off.
     loose: (f32, Vec3),
+    /// For one out of their depth, how they are swimming.
+    water: swim::Afloat,
 }
 
 /// A walker as the script watchers and the leaves see them.
@@ -358,7 +364,8 @@ pub(crate) struct Person<'a> {
     pub to: Option<Vec3>,
     pub held: bool,
     pub climbing: bool,
-    /// The limbs of one held in a pose, or on hands and feet, as the game gave them.
+    pub swimming: bool,
+    /// The limbs of one held in a pose, on hands and feet or swimming, as the game gave them.
     pub limbs: Vec<(Vec3, Vec3, f32)>,
 }
 
@@ -566,10 +573,21 @@ pub struct World {
     /// The wheel's notches for this step, and those turned since.
     wheel: f32,
     pub(crate) wheel_new: f32,
+    /// How far the mouse has been moved since the last step, as it says itself: no pointer, no units.
+    pub(crate) drag_new: Vec2,
+    /// The pixels of the window.
+    pub(crate) window: (u32, u32),
+    /// The seconds since 1970, and the frame at which it was that late.
+    pub(crate) clock: (u64, u64),
+    /// Writes down what comes in, for the bug key.
+    pub(crate) recorder: Option<Recorder>,
+    /// The key with which a player saves a bug report, in the folder `reports` where the game was
+    /// started: `F8`, which the game then does not get to read. Empty, there is none.
+    pub bug_key: String,
     pub(crate) hud: Hud,
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
-    keys_new: BTreeSet<String>,
+    pub(crate) keys_new: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
@@ -620,6 +638,8 @@ impl World {
     pub fn new() -> World {
         let mut world = World::default();
         world.physics.integration_parameters.dt = DT;
+        world.window = (1280, 720);
+        world.bug_key = "F8".into();
         world
     }
 
@@ -786,14 +806,14 @@ impl World {
         self.walkers
             .iter()
             .map(|w| {
-                let climbing = w.climbing.is_some();
+                let (climbing, swimming) = (w.climbing.is_some(), self.swimming(&w.name).is_some());
                 let middle = self.physics.bodies[w.body].translation();
-                let limbs = if climbing {
+                let limbs = if climbing || swimming {
                     w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
                 } else {
                     self.held_limbs(w)
                 };
-                Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, limbs }
+                Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, swimming, limbs }
             })
             .collect()
     }
@@ -1059,6 +1079,7 @@ impl World {
             soft: Vec::new(),
             climbing: None,
             loose: (0.0, Vec3::ZERO),
+            water: Default::default(),
         });
     }
 
@@ -1147,6 +1168,7 @@ impl World {
     /// `feet`, and in place of the capsule it is solid along `limbs`, each two ends and a radius in
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
     pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
+        self.leave_water(name);
         let id = self.name_id(name) as u128;
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
             eprintln!("no walker named {name}");
@@ -1298,6 +1320,7 @@ impl World {
     /// Put the thing of this name somewhere else: the origin of its mesh goes to `to`, turned as
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
+        self.leave_water(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1377,6 +1400,25 @@ impl World {
         self.keys_down.remove(key);
     }
 
+    /// The window has this many pixels.
+    pub(crate) fn resized(&mut self, width: u32, height: u32) {
+        self.window = (width, height);
+        self.hud.screen = screen_of(width, height);
+    }
+
+    /// The seconds since 1970, for the time of a saved game: a replay is told the same as the player
+    /// was, where the system's own clock would not. A script starts at 0.
+    pub fn clock(&self) -> u64 {
+        self.clock.0 + (self.frame - self.clock.1) / 60
+    }
+
+    /// Put the clock right, if it is out by more than a second.
+    pub(crate) fn set_clock(&mut self, now: u64) {
+        if self.clock().abs_diff(now) > 1 {
+            self.clock = (now, self.frame);
+        }
+    }
+
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
         self.keys_down.retain(|k| keys.contains(k));
@@ -1446,6 +1488,11 @@ impl World {
 
     /// One frame of 1/60 s. The same inputs always give the same result.
     pub fn step(&mut self, input: &Input) {
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.before_step(self);
+            self.recorder = Some(recorder);
+        }
+        let input = self.looked(*input);
         self.frame += 1;
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
@@ -1460,7 +1507,7 @@ impl World {
                     *hour = (*hour + 24.0 * DT / self.day_seconds).rem_euclid(24.0);
                 }
             }
-            let input = self.controlled(*input);
+            let input = self.controlled(input);
             self.walk(&input);
             self.physics.step();
             self.keep_in_range();
@@ -1476,6 +1523,21 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        if let Some(mut recorder) = self.recorder.take() {
+            recorder.after_step(self);
+            self.recorder = Some(recorder);
+        }
+    }
+
+    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free.
+    pub(crate) fn looked(&mut self, mut input: Input) -> Input {
+        let drag = std::mem::take(&mut self.drag_new);
+        if !self.free_mouse {
+            let speed = 0.0025 * self.controls.look_speed;
+            input.turn += drag.x * speed;
+            input.look -= drag.y * speed;
+        }
+        input
     }
 
     /// The loose things struck in the last frame.
@@ -1565,6 +1627,16 @@ impl World {
             .map_or(from, |(_, hit)| start.y - hit.time_of_impact + 0.6)
     }
 
+    /// Whether there is something to stand on under the middle of a walker, their feet at `feet`,
+    /// no further than `below` them.
+    fn footed(&self, body: RigidBodyHandle, feet: Vec3, below: f32) -> bool {
+        let filter = QueryFilter::default().exclude_rigid_body(body);
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        let options = ShapeCastOptions { max_time_of_impact: 0.3 + below, ..Default::default() };
+        let from = Pose::from_translation(feet + Vec3::Y * 0.4);
+        queries.cast_shape(&from, -Vec3::Y, &Ball::new(0.1), options).is_some()
+    }
+
     /// Take hold of a steep face, keep hold of it, or let go, before a walker moves. True if
     /// `jump` was spent in letting go.
     fn take_hold(&mut self, i: usize, wish: Vec3, jump: bool) -> bool {
@@ -1616,6 +1688,9 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
+        if self.swim(i, &order) {
+            return;
+        }
         // water drags at whoever wades: under half their pace with it up to the chest
         let feet = self.physics.bodies[self.walkers[i].body].translation() - Vec3::Y * (0.9 + HOVER);
         let under = ((self.water_depth(feet) - 0.1) / 1.1).clamp(0.0, 1.0);
@@ -1623,7 +1698,13 @@ impl World {
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
         let let_go = self.take_hold(i, wish, order.jump);
         let jump = order.jump && !let_go;
+        // the round of a capsule can rest on an edge with nothing under the middle: one who is not
+        // getting anywhere like that slides off it, rather than standing on air. One on the move
+        // may be part way up a step, which is higher than what one standing still can be over
         let w = &self.walkers[i];
+        let below = if wish == Vec3::ZERO { 0.25 } else { 0.4 };
+        let slow = w.climbing.is_none() && w.fall <= 0.0 && w.speed < 0.3;
+        let hanging = slow && !self.footed(w.body, feet, below);
         let body = w.body;
         // on hands and feet: so far over the ground, for so far along the face, and as high as a
         // body resting on it there
@@ -1646,6 +1727,10 @@ impl World {
         }
         w.fall = if climbed.is_some() { 0.0 } else { w.fall - 9.81 * DT };
         let mut controller = w.controller;
+        if hanging {
+            (controller.max_slope_climb_angle, controller.min_slope_slide_angle) = (0.0, 0.0);
+            (controller.snap_to_ground, controller.autostep) = (None, None);
+        }
         let desired = match climbed {
             Some(along) => {
                 let steep = 89f32.to_radians();
@@ -1684,7 +1769,8 @@ impl World {
             queries.bodies[body].set_angvel(spin, false);
         }
 
-        w.grounded = climbed.is_some() || moved.grounded;
+        // (one wedged, who cannot slide down at all, stands where they are)
+        w.grounded = climbed.is_some() || (moved.grounded && (!hanging || moved.translation.y > -1e-4));
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
@@ -1762,7 +1848,7 @@ impl World {
     /// What the camera looks at, as it follows the player.
     fn camera_target(&self) -> Option<Vec3> {
         let player = self.walker("player")?;
-        Some(self.physics.bodies[player.body].translation() + Vec3::Y * self.camera.height)
+        Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
     /// How far a camera can go that way from `from`, up to `far`: walls, hills and doors stop it;
@@ -1872,6 +1958,7 @@ impl World {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
+            "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
@@ -2373,6 +2460,17 @@ mod tests {
         assert!(world.first_hit(Vec3::new(0.0, 1.0, 1.0), Vec3::Z, 3.0).is_none());
         let (eye, target) = world.camera();
         assert!(eye.y - target.y > 1.0 && eye.z > -0.5, "above, not in or past the wall: {eye} {target}");
+    }
+
+    #[test]
+    fn a_walker_does_not_hang_on_an_edge_by_the_round_of_their_capsule() {
+        // let go of with the middle 0.2 m past the edge of something 0.9 high: the round of the capsule
+        // is on the edge and nothing is under them, so they slide off and fall the rest of the way
+        let mut world = flat();
+        world.add_box("cabinet", Vec3::new(0.7, 0.45, 0.0), Vec3::new(0.5, 0.45, 0.5), [1.0; 3], false);
+        world.add_player(Vec3::new(0.0, 1.0, 0.0), 0.0);
+        let script = "wait 150\nexpect grounded true\nexpect y < 0.97\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

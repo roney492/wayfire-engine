@@ -138,6 +138,21 @@ fn tools() -> Value {
             json!({"frame": {"type": "integer", "minimum": 0}}),
             &["frame"],
         ),
+        tool(
+            "open_report",
+            "Open a bug report a player saved with F8 (or that a crash left) in `reports`: what was on screen, in words \
+             and as a picture, and the world played again to that moment. Says whether the replay goes as the recording \
+             did, and gives any warnings on the way.",
+            json!({
+                "name": {"type": "string", "description": "its folder, such as 003; the newest if left out"},
+                "how": {"type": "string", "enum": ["replay", "scene"], "default": "replay",
+                    "description": "replay plays every input again, exact on the same build; scene puts everything where \
+                    it was, for a build that plays otherwise"},
+                "before": {"type": "number", "minimum": 0, "default": 0, "description": "stop so many seconds before the \
+                    report, to see it happen"}
+            }),
+            &[],
+        ),
         tool("status", "Whether a world is live, where it is, and facts about the game's program.", json!({}), &[]),
         tool("stop", "Stop the game and free its memory; the lines played are kept.", json!({}), &[]),
     ])

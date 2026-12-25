@@ -140,7 +140,7 @@ impl Watch {
                 (p - feet).dot(up) > 0.35 && world.height_at(p.x, p.z).is_some_and(|ground| off(ground) < 0.08)
             });
             let on_all_fours = person.climbing && (person.limbs.is_empty() || touches);
-            if person.held || on_all_fours || !stands || slope <= STEEP {
+            if person.held || person.swimming || on_all_fours || !stands || slope <= STEEP {
                 self.upright.remove(person.name);
                 continue;
             }

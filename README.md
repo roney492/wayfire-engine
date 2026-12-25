@@ -48,12 +48,13 @@ Wayfire works best with an AI coding agent. A game runs from a text script with 
 text: what is on screen and why something is not, what goes into what, whether expected values hold, and a
 fingerprint of the final state. So an agent can build and test a game without watching it.
 
-Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `CLAUDE.md` and three skills:
+Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `CLAUDE.md` and four skills:
 
 | Skill | For |
 |---|---|
 | `/playtest` | script a run, read it, turn a bug into a failing script |
 | `/build-a-game` | make a world with the `World` API |
+| `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/measure` | memory and frame cost against the scoreboard |
 
 ## A world that stays live, over MCP
@@ -66,6 +67,7 @@ game it is working on:
 | `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
 | `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
 | `rewind` | goes back to a frame |
+| `open_report` | brings back a bug report saved with F8: its picture, and the world played again to that moment |
 | `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |
 
 A panic, or code that does not compile, leaves the server running. A scripted or live run gets an empty save
@@ -154,6 +156,7 @@ cargo test --release --workspace --all-targets -- --include-ignored  # needs a g
 | `Space` | jump |
 | mouse | look round |
 | `Esc` | leave |
+| `F8` | save a bug report in `reports/`: a picture, and all that was pressed, as a script that plays it again |
 
 On a gamepad: left stick walks, right stick looks, the bottom face button jumps, and the right trigger or a
 click of the left stick runs.
@@ -222,6 +225,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `steer("anna", Steer { go, run, face, jump })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
+| `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water: the game poses them |
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |

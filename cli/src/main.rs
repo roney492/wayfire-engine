@@ -1,3 +1,5 @@
+//! `wayfire new <folder>` starts a game (`new.rs`).
+//!
 //! `wayfire mcp [cargo build arguments]`: an MCP server over stdio with which a coding agent plays
 //! the game it is working on. It is started in the game's folder, and the arguments go to
 //! `cargo build --release` to say which game: `wayfire mcp --example valley`.
@@ -12,6 +14,7 @@
 //! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
 
 mod game;
+mod new;
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc::{RecvTimeoutError, channel};
@@ -34,10 +37,8 @@ fn main() {
     match args.next().as_deref() {
         Some("mcp") => {}
         Some("soak") => std::process::exit(soak(args.collect())),
-        _ => {
-            eprintln!("usage: wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
-            std::process::exit(2);
-        }
+        Some("new") => std::process::exit(start(args.next(), args.next())),
+        _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
     let (send, asked) = channel();
@@ -94,6 +95,32 @@ fn soak(args: Vec<String>) -> i32 {
         println!("{}", part["text"].as_str().unwrap_or_default());
     }
     i32::from(!clean)
+}
+
+fn usage() -> ! {
+    eprintln!("usage: wayfire new <folder>\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    std::process::exit(2);
+}
+
+/// `wayfire new`: make the game and say what to do with it.
+fn start(folder: Option<String>, more: Option<String>) -> i32 {
+    let (Some(folder), None) = (folder, more) else { usage() };
+    match new::new_game(folder.as_ref(), new::engine_here().as_deref()) {
+        Ok(game) => {
+            println!(
+                "made {}\n\n  cd {folder}\n  cargo run --release -- --run test.txt   # its test, with no window\n  \
+                 cargo run --release                     # play it\n  claude                                  \
+                 # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
+                 minutes, unless the engine is built already.",
+                game.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
 }
 
 fn failure(id: &Value, code: i32, message: &str, data: Value) -> Value {

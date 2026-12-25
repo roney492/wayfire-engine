@@ -8,16 +8,16 @@ use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
-use crate::world::Pulled;
+use crate::world::{Material, Picture, Pulled};
 use crate::{Lamp, Look, Vertex, World};
 
-/// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
+/// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
 /// Added to the look of what gives way to people.
-const BENDS: u32 = 8;
+const BENDS: u32 = 16;
 /// And to that of a character whose clothes show what they have been through: a matrix just before its
 /// bones says what.
-const WORN: u32 = 16;
+const WORN: u32 = 32;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -268,6 +268,7 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     spray_pipeline: wgpu::RenderPipeline,
+    afloat: crate::under::Afloat,
     /// Drops in the air, where they strike, and flakes.
     rain_pipelines: [wgpu::RenderPipeline; 3],
     shadow_pipeline: wgpu::RenderPipeline,
@@ -399,7 +400,7 @@ fn target(
 
 /// The next mip level down. Each colour counts for as much as it is solid, so that what is cut
 /// away does not darken the edges of leaves.
-fn halved(picture: &RgbaImage) -> RgbaImage {
+pub(crate) fn halved(picture: &RgbaImage) -> RgbaImage {
     let (width, height) = picture.dimensions();
     RgbaImage::from_fn((width / 2).max(1), (height / 2).max(1), |x, y| {
         let (mut sum, mut weights) = ([0.0f32; 4], 0.0);
@@ -574,7 +575,10 @@ impl Renderer {
             Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
+        });
         // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
         let views = surface.is_none()
             || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
@@ -621,7 +625,14 @@ impl Renderer {
         // drawing into the shadow map may not also read it, so that pass has a shorter list
         let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
         let flat_picture = picture(float, wgpu::TextureViewDimension::D2);
-        let picture_layout = layout(&[entry(0, flat_picture), entry(1, flat_picture)]);
+        // a material: colour, relief, shine, glow, and the numbers for the last two
+        let picture_layout = layout(&[
+            entry(0, flat_picture),
+            entry(1, flat_picture),
+            entry(2, flat_picture),
+            entry(3, flat_picture),
+            entry(4, uniform),
+        ]);
 
         let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let per_thing = wgpu::vertex_attr_array![
@@ -748,6 +759,9 @@ impl Renderer {
             pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
         let spray_pipeline =
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
+        let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
+            pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
+        });
         let rain_pipelines = ["vs_drop", "vs_strike", "vs_flake"]
             .map(|vs| pipeline(&frame_layout, vs, "fs_drop", &[], spray, false, less, flat, samples, false));
 
@@ -856,6 +870,7 @@ impl Renderer {
             sky_pipeline,
             water_pipeline,
             spray_pipeline,
+            afloat,
             rain_pipelines,
             shadow_pipeline,
             skinned_pipelines,
@@ -887,21 +902,36 @@ impl Renderer {
         })
     }
 
-    /// A material on the card: its colours, and its relief (flat when it has none).
-    fn picture(&self, color: Option<RgbaImage>, normal: Option<RgbaImage>) -> wgpu::BindGroup {
-        let one = |image: Option<RgbaImage>, plain: [u8; 4], format| {
+    /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
+    /// none is plain white and matte.
+    fn picture(&self, material: Option<&Material>) -> wgpu::BindGroup {
+        let one = |picture: Option<&Picture>, plain: [u8; 4], format| {
             let plain = || RgbaImage::from_pixel(1, 1, image::Rgba(plain));
-            let image = image.map_or_else(plain, crate::assets::shrunk);
+            let image = picture.and_then(|p| p()).map_or_else(plain, crate::assets::shrunk);
             let dimension = wgpu::TextureViewDimension::D2;
             texture(&self.device, &self.queue, std::slice::from_ref(&image), format, dimension)
         };
-        let color = one(color, [255; 4], wgpu::TextureFormat::Rgba8UnormSrgb);
-        let normal = one(normal, [128, 128, 255, 255], wgpu::TextureFormat::Rgba8Unorm);
+        let (srgb, numbers) = (wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm);
+        let color = one(material.map(|m| &m.color), [255; 4], srgb);
+        let normal = one(material.and_then(|m| m.normal.as_ref()), [128, 128, 255, 255], numbers);
+        let shine = one(material.and_then(|m| m.shine_map.as_ref()), [255; 4], numbers);
+        let glow = one(material.and_then(|m| m.glow_map.as_ref()), [255; 4], srgb);
+        let surface = material.and_then(|m| m.surface);
+        let said = surface.unwrap_or_default();
+        let [r, g, b] = said.glow;
+        let told = [r, g, b, surface.is_some() as u8 as f32, said.rough, said.metal, 0.0, 0.0];
+        let told = filled(&self.device, &self.queue, bytemuck::cast_slice(&told), wgpu::BufferUsages::UNIFORM);
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.picture_layout,
-            entries: &[view(0, &color), view(1, &normal)],
+            entries: &[
+                view(0, &color),
+                view(1, &normal),
+                view(2, &shine),
+                view(3, &glow),
+                wgpu::BindGroupEntry { binding: 4, resource: told.as_entire_binding() },
+            ],
         })
     }
 
@@ -945,7 +975,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
         });
-        Bound { frame, daylight, plain: self.picture(None, None) }
+        Bound { frame, daylight, plain: self.picture(None) }
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -954,7 +984,7 @@ impl Renderer {
             self.bound = Some(self.bind(world));
         }
         for material in &world.materials[self.pictures.len()..] {
-            let bind = self.picture((material.color)(), material.normal.as_ref().and_then(|n| n()));
+            let bind = self.picture(Some(material));
             self.pictures.push(bind);
             // flush each as it goes, or all of them wait in upload buffers at once, doubling the peak
             self.queue.submit([]);
@@ -1021,10 +1051,13 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass);
+            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
+        // under water nothing is seen from farther than this
+        let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
+        let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
             let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
@@ -1163,6 +1196,8 @@ impl Renderer {
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;
+        // an eye under the water sees none of it fall
+        let drops = if world.eye_under() { [0; 3] } else { weather.drops() };
         let day = world.hour.map(|hour| crate::day::at_hour(hour).under(weather));
         let night = day.as_ref().map_or(0.0, |d| d.night);
         // under heavy cloud lamps are lit before the night
@@ -1226,7 +1261,7 @@ impl Renderer {
             light: near_light,
             far_light,
             sun: sun.extend(world.frame as f32 * crate::DT).to_array(),
-            eye: eye.extend(1.0).to_array(),
+            eye: eye.extend(if world.eye_under() { 0.15 } else { 1.0 }).to_array(),
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
@@ -1347,12 +1382,11 @@ impl Renderer {
                 pass.set_bind_group(1, &bound.plain, &[]);
                 pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
-            if weather.rain > 0.0 || weather.snow > 0.0 {
-                pass.set_bind_group(1, &bound.plain, &[]);
-                for (pipeline, count) in self.rain_pipelines.iter().zip(weather.drops()).filter(|(_, count)| *count > 0) {
-                    pass.set_pipeline(pipeline);
-                    pass.draw(0..count, 0..1);
-                }
+            pass.set_bind_group(1, &bound.plain, &[]);
+            self.afloat.draw(&self.queue, &mut pass, world);
+            for (pipeline, count) in self.rain_pipelines.iter().zip(drops).filter(|(_, count)| *count > 0) {
+                pass.set_pipeline(pipeline);
+                pass.draw(0..count, 0..1);
             }
             pass.set_pipeline(&self.glass_pipeline);
             for run in visible.iter().filter(|r| r.glass) {
@@ -1407,9 +1441,9 @@ impl Renderer {
             runs.iter().map(triangles).sum::<u64>()
         };
         self.stats = Stats {
-            draws: visible.len() as u32 + 1 + weather.drops().iter().filter(|&&n| n > 0).count() as u32,
+            draws: visible.len() as u32 + 1 + drops.iter().filter(|&&n| n > 0).count() as u32,
             instances: visible.iter().map(|r| r.to - r.from).sum(),
-            triangles: count(&visible) + weather.drops().map(|n| n as u64 / 3).iter().sum::<u64>(),
+            triangles: count(&visible) + drops.map(|n| n as u64 / 3).iter().sum::<u64>(),
             shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
         };
     }
@@ -1602,7 +1636,40 @@ mod tests {
     use rapier3d::glamx::{Vec2, Vec3};
 
     use super::*;
-    use crate::{Pose, Terrain};
+    use crate::{Mesh, Pose, Surface, Terrain};
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn what_shines_glints_and_what_glows_is_bright_in_the_dark() {
+        let mut world = World::new();
+        // red paint: matte, polished, and matte with a green light of its own
+        let surfaces = [
+            None,
+            Some(Surface { rough: 0.25, ..Default::default() }),
+            Some(Surface { glow: [0.0, 1.0, 0.0], ..Default::default() }),
+        ];
+        for (i, surface) in surfaces.into_iter().enumerate() {
+            let mut ball = Mesh::capsule(0.0, 0.5, [0.3, 0.02, 0.02]);
+            ball.material = surface.map(|s| world.add_surface(s));
+            let ball = world.add_mesh(ball);
+            let at = Vec3::new(1.2 - 1.2 * i as f32, 10.0, 0.0);
+            world.add_static(&format!("ball{i}"), ball, Mat4::from_translation(at), None);
+        }
+        world.camera.fixed = Some((Vec3::new(0.0, 10.5, -4.0), Vec3::new(0.0, 10.0, 0.0)));
+        let mut renderer = Renderer::offscreen();
+        // the most green of any pixel of a thing, of which a red ball has little
+        let green = |frame: &Frame, id: u32| {
+            let of_it = frame.ids.iter().zip(frame.rgba.chunks(4)).filter(|(at, _)| **at == id);
+            of_it.map(|(_, p)| p[1]).max().expect("on screen")
+        };
+        let day = renderer.capture(&world, 320, 180);
+        let (matte, polished) = (green(&day, 1), green(&day, 2));
+        assert!(polished > matte.saturating_add(60), "a glint: {matte} matte, {polished} polished");
+        world.hour = Some(0.0);
+        let night = renderer.capture(&world, 320, 180);
+        let (matte, glowing) = (green(&night, 1), green(&night, 3));
+        assert!(glowing > 180 && matte < 80, "{matte} matte, {glowing} glowing");
+    }
 
     #[test]
     fn a_pane_glows_to_one_outside_and_not_to_one_in_the_house() {

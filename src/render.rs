@@ -291,6 +291,8 @@ pub struct Renderer {
     open_uniforms: wgpu::Buffer,
     /// Corner shade: worked out into `shade`, then smoothed over the frame.
     ao_pipelines: [wgpu::RenderPipeline; 2],
+    /// The same for low graphics, with `shade` half the size each way.
+    ao_half: [wgpu::RenderPipeline; 2],
     /// A picture for `ao_pipelines`, and the size it was made at.
     shade: Option<((u32, u32), wgpu::TextureView)>,
     /// The game's text and rectangles.
@@ -888,6 +890,7 @@ impl Renderer {
             })
         };
         let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
+        let ao_half = [ao_pipeline("fs_half", SHADE, None), ao_pipeline("fs_smooth_half", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         Ok(Renderer {
             device,
@@ -911,6 +914,7 @@ impl Renderer {
             far_uniforms,
             open_uniforms,
             ao_pipelines,
+            ao_half,
             shade: None,
             painter,
             far_drawn: None,
@@ -1465,18 +1469,23 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
-        if self.shade.as_ref().is_none_or(|(size, _)| *size != (width, height)) {
+        let low = world.graphics == Graphics::Low;
+        let shaded = if low { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
+        if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-            let view = self::target(&self.device, (width, height), SHADE, usage).create_view(&Default::default());
-            self.shade = Some(((width, height), view));
+            let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
+            self.shade = Some((shaded, view));
         }
         let Some((_, shade)) = &self.shade else { return };
         let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
-        let inputs = [
-            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen],
+        let mut inputs = [
+            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
             vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
         ];
-        let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+        if low {
+            inputs[1].push(seen);
+        }
+        let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
         for (i, ((pipeline, entries), onto)) in shading.enumerate() {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,

@@ -18,6 +18,7 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::Sounds;
 use crate::ways::Ways;
 
+mod hold;
 mod swim;
 pub use swim::Swim;
 
@@ -420,13 +421,22 @@ pub(crate) enum Eye {
     At(String, f32, f32, f32),
 }
 
-/// A loose thing struck hard this frame.
+/// A loose thing struck hard this frame, or a thrown one striking something.
 #[derive(Clone)]
 pub struct Hit {
     pub name: String,
+    /// What it met: a walker, another thing or the ground.
+    pub into: String,
     pub at: Vec3,
-    /// How hard: the jump in the contact's push over the thing's mass, in metres a second.
+    /// How hard, in metres a second: the jump in the contact's push over the thing's mass, or how
+    /// fast a thrown thing was going.
     pub speed: f32,
+    /// Its velocity: as it struck for a thrown thing, else as it is now.
+    pub way: Vec3,
+    /// In kilograms.
+    pub mass: f32,
+    /// Who threw it, if it is on its way from a throw.
+    pub by: Option<String>,
 }
 
 /// What an animation needs to know about the player this frame.
@@ -642,6 +652,9 @@ pub struct World {
     /// What a script's `tell` lines have said, until the game asks.
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
+    hands: hold::Hands,
+    /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
+    pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
     soft: BTreeSet<String>,
     /// Warnings the game has said it does not want: the kind and what is met.
@@ -659,6 +672,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.bug_key = "F8".into();
+        world.throw_energy = 200.0;
         world
     }
 
@@ -774,6 +788,11 @@ impl World {
     /// `kind` is the warning's: `through`.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.insert((kind.into(), name.into()));
+    }
+
+    /// Take back an `allow`: it is warned of again.
+    pub fn disallow(&mut self, kind: &str, name: &str) {
+        self.allowed.remove(&(kind.into(), name.into()));
     }
 
     pub(crate) fn allowed(&self, kind: &str, name: &str) -> bool {
@@ -1002,7 +1021,7 @@ impl World {
 
     fn cast(&self, from: Vec3, way: Vec3, reach: f32) -> Option<(ColliderHandle, f32)> {
         // people are not floors, and a hand is on what is past them
-        let not_a_walker = |c: ColliderHandle, _: &Collider| !self.is_walker(c);
+        let not_a_walker = |c: ColliderHandle, collider: &Collider| !self.is_walker(c) && !self.in_hands(collider);
         let filter = QueryFilter::default().predicate(&not_a_walker);
         self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
     }
@@ -1196,6 +1215,7 @@ impl World {
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
     pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
         self.leave_water(name);
+        self.let_go(name);
         let id = self.name_id(name) as u128;
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
             eprintln!("no walker named {name}");
@@ -1203,7 +1223,7 @@ impl World {
         };
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
-        w.climbing = None;
+        (w.climbing, w.loose) = (None, (0.0, Vec3::ZERO));
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
         // a step is carried, so that it pushes what is loose; a jump is just made
@@ -1244,7 +1264,8 @@ impl World {
     /// and is checked for clips against what never moves too: a chair while it is drawn out.
     pub fn pin(&mut self, name: &str, held: bool) -> bool {
         let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return false };
-        if self.physics.bodies[body].is_fixed() || self.walkers.iter().any(|w| w.body == body) {
+        let taken = self.hands.holds_body(body);
+        if taken || self.physics.bodies[body].is_fixed() || self.walkers.iter().any(|w| w.body == body) {
             return false;
         }
         let (kind, checked) = if held {
@@ -1275,7 +1296,7 @@ impl World {
     pub fn room_at(&self, feet: Vec3, radius: f32) -> bool {
         let solid = |c: ColliderHandle, collider: &Collider| {
             let swings = collider.parent().is_some_and(|b| self.hinges.iter().any(|h| h.body == b));
-            !swings && !self.is_walker(c)
+            !swings && !self.is_walker(c) && !self.in_hands(collider)
         };
         let filter = QueryFilter::default().predicate(&solid);
         let person = Capsule::new(Vec3::Y * (0.35 + radius), Vec3::Y * (1.7 - radius), radius);
@@ -1348,6 +1369,7 @@ impl World {
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
+        self.take_from_hands(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1380,6 +1402,8 @@ impl World {
         let Some(at) = self.things.iter().position(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
+        self.let_go(name);
+        self.take_from_hands(name);
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -1537,11 +1561,13 @@ impl World {
             }
             let input = self.controlled(input);
             self.walk(&input);
+            self.carry();
             self.physics.step();
             self.keep_in_range();
             self.raise_camera();
             self.check_clips();
             self.find_hits();
+            self.blows();
             self.wade();
         }
         self.grow_grass();
@@ -1571,7 +1597,7 @@ impl World {
         input
     }
 
-    /// The loose things struck in the last frame.
+    /// The loose things struck in the last frame, and what thrown ones struck.
     pub fn hits(&self) -> &[Hit] {
         &self.hits
     }
@@ -1587,20 +1613,29 @@ impl World {
             let key = (pair.collider1, pair.collider2);
             let jump = push - self.pressed.get(&key).copied().unwrap_or(0.0);
             pressed.insert(key, push);
-            let loose = [pair.collider1, pair.collider2].into_iter().find_map(|c| {
+            let pairs = [(pair.collider1, pair.collider2), (pair.collider2, pair.collider1)];
+            let loose = pairs.into_iter().find_map(|(c, other)| {
                 let collider = &self.physics.colliders[c];
                 let body = &self.physics.bodies[collider.parent()?];
-                body.is_dynamic().then_some((collider, body))
+                body.is_dynamic().then_some((collider, body, other))
             });
-            let Some((collider, body)) = loose else { continue };
+            // what a thrown thing strikes is told by `blows`
+            let thrown = |c: &Collider| c.parent().is_some_and(|b| self.flies(b));
+            let Some((collider, body, other)) = loose.filter(|&(c, ..)| !thrown(c)) else { continue };
             let (at, speed) = (body.translation(), jump / body.mass());
             if speed <= HIT_SPEED {
                 continue;
             }
             // one blow for a thing, however many it touches at once
+            let into = self.names[self.physics.colliders[other].user_data as usize].clone();
             match self.hits.iter_mut().find(|h| h.at == at) {
-                Some(hit) => hit.speed = hit.speed.max(speed),
-                None => self.hits.push(Hit { name: self.names[collider.user_data as usize].clone(), at, speed }),
+                Some(hit) if speed > hit.speed => (hit.speed, hit.into) = (speed, into),
+                Some(_) => {}
+                None => {
+                    let name = self.names[collider.user_data as usize].clone();
+                    let (way, mass) = (body.linvel(), body.mass());
+                    self.hits.push(Hit { name, into, at, speed, way, mass, by: None });
+                }
             }
         }
         self.pressed = pressed;
@@ -1790,9 +1825,15 @@ impl World {
             next - from
         });
 
-        let [walk, run, leap] = self.walkers[i].speeds;
-        let (beside, step) = self.beside(i, wish * if order.run { run } else { walk } * drag * DT);
+        let load = self.load(&self.walkers[i].name);
+        let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
+        // knocked, or pushed off a face: carried that way for a moment
+        let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO };
+        let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let w = &mut self.walkers[i];
+        if w.loose.0 > 0.0 {
+            w.loose.0 -= DT;
+        }
         if w.grounded && jump {
             w.fall = leap;
         }
@@ -1809,21 +1850,18 @@ impl World {
                 (controller.snap_to_ground, controller.autostep) = (None, None);
                 along
             }
-            None => {
-                let mut desired = step + Vec3::Y * w.fall * DT;
-                if w.loose.0 > 0.0 {
-                    w.loose.0 -= DT;
-                    desired += w.loose.1 * DT;
-                }
-                desired
-            }
+            None => step + Vec3::Y * w.fall * DT,
         };
 
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
         let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
-        let others = |c: ColliderHandle, _: &Collider| beside.iter().all(|(other, ..)| *other != c);
+        // what is in their own hands is moved with them, not met
+        let own = load.map(|l| l.0);
+        let others = |c: ColliderHandle, collider: &Collider| {
+            beside.iter().all(|(other, ..)| *other != c) && (own.is_none() || collider.parent() != own)
+        };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
         let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
         // what turned them aside, a wall or an edge, may have turned them into somebody
@@ -1894,7 +1932,7 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max);
-            if depth > CLIP_DEPTH {
+            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -2041,6 +2079,13 @@ impl World {
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
         match axis {
+            "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
+            "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
+            "struck" => return found.map(|_| *self.hands.struck.get(thing).unwrap_or(&0) as f32),
+            "tilt" => {
+                let body = &self.physics.bodies[self.things[found?].body];
+                return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
+            }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),

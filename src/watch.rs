@@ -250,6 +250,8 @@ impl Watch {
                 if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
                     || world.gives_way(&thing.name, thing.look)
                     || world.is_person(thing.body)
+                    // one that has been thrown at somebody is meant to meet them
+                    || world.flies(thing.body)
                 {
                     continue;
                 }

@@ -8,9 +8,11 @@ description: Get from nothing to a running Wayfire Engine game - install the `wa
 1. `cargo --version` needs Rust 1.96 or newer (<https://rustup.rs>). A window needs a graphics card with Vulkan
    or DirectX 12; scripts run without one. Only Windows has been tested.
 2. `wayfire` with no arguments prints its usage when it is installed. If it is not:
-   `cargo install --git https://github.com/roney492/wayfire-engine wayfire`
-3. In an empty folder named for the game: `wayfire new .`. Anywhere else: `wayfire new <name>`, then work in
-   `<name>`. A name is letters, digits, `-` and `_`, a letter first, and not `wayfire`.
+   `cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire`
+3. In a folder named for the game: `wayfire new --plugin .`. Anywhere else: `wayfire new --plugin <name>`, then
+   work in `<name>`. A name is letters, digits, `-` and `_`, a letter first, and not `wayfire`. `--plugin` leaves
+   out the MCP server and skills this plugin already brings; without the plugin, leave the flag out. A `wayfire`
+   that does not know it is old: install again with `--force`.
 4. `cargo run --release -- --run test.txt` in the game's folder. The first build fetches and compiles the engine
    and takes a few minutes: give it a long timeout or run it in the background. Exit code 0: the game runs.
 5. The MCP server plays the game of the folder Claude Code was started in. If that is the game's folder, `play`

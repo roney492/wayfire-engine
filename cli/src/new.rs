@@ -64,14 +64,28 @@ fn here(skill: &str, engine: &str) -> String {
     }
 }
 
-/// Every file of the new game, by its path in the folder.
-fn files(folder: &Path, name: &str, engine: Option<&Path>) -> Vec<(String, String)> {
+/// Every file of the new game, by its path in the folder. With the Claude Code plugin, which brings the
+/// server and the skills, `plugin` leaves those two out, or each would be there twice.
+fn files(folder: &Path, name: &str, engine: Option<&Path>, plugin: bool) -> Vec<(String, String)> {
     let near = engine.map(|e| way(folder, e));
     let engine_said = near.clone().unwrap_or_else(|| REPOSITORY.into());
     let from = match &near {
         Some(path) => format!("path = {}", toml_string(path)),
         None => format!("git = {}", toml_string(REPOSITORY)),
     };
+    let mut notes = NOTES.replace("\r\n", "\n").replace("{name}", name).replace("{engine}", &engine_said);
+    let mut agents = "Read `CLAUDE.md`, and the skills in `.claude/skills/`.\n";
+    if plugin {
+        notes = notes
+            .replace("(`.mcp.json`)", "(the plugin's)")
+            .replace("See the `playtest` skill.", "See the `wayfire:playtest` skill.")
+            .replace(
+                "Skills: `build-a-game`, `playtest`, `fix-a-report`.",
+                "Skills, from the plugin: `wayfire:build-a-game`, `wayfire:playtest`, `wayfire:fix-a-report`. Paths in\n\
+                 them such as `src/world.rs` and `examples/valley` are the engine's; the game is run without `--example`.",
+            );
+        agents = "Read `CLAUDE.md`.\n";
+    }
     let mut files = vec![
         (
             "Cargo.toml".into(),
@@ -83,8 +97,8 @@ fn files(folder: &Path, name: &str, engine: Option<&Path>) -> Vec<(String, Strin
         ),
         ("src/main.rs".into(), GAME.into()),
         ("test.txt".into(), TEST.into()),
-        ("CLAUDE.md".into(), NOTES.replace("{name}", name).replace("{engine}", &engine_said)),
-        ("AGENTS.md".into(), "Read `CLAUDE.md`, and the skills in `.claude/skills/`.\n".into()),
+        ("CLAUDE.md".into(), notes),
+        ("AGENTS.md".into(), agents.into()),
         (".gitignore".into(), "/target\n/reports\n/*.png\n".into()),
     ];
     let server = match &near {
@@ -94,9 +108,11 @@ fn files(folder: &Path, name: &str, engine: Option<&Path>) -> Vec<(String, Strin
         None => serde_json::json!({"command": "wayfire", "args": ["mcp"]}),
     };
     let server = serde_json::json!({"mcpServers": {"wayfire": server}});
-    files.push((".mcp.json".into(), format!("{server:#}\n")));
-    for (skill, text) in SKILLS {
-        files.push((format!(".claude/skills/{skill}/SKILL.md"), here(text, &engine_said)));
+    if !plugin {
+        files.push((".mcp.json".into(), format!("{server:#}\n")));
+        for (skill, text) in SKILLS {
+            files.push((format!(".claude/skills/{skill}/SKILL.md"), here(text, &engine_said)));
+        }
     }
     if let Some(path) = &near {
         // one build folder with the engine: what it has compiled is not compiled again
@@ -110,8 +126,8 @@ fn toml_string(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// Make the game. The folder may exist if there is nothing in it.
-pub fn new_game(folder: &Path, engine: Option<&Path>) -> Result<PathBuf, String> {
+/// Make the game. The folder may hold other things, but nothing the game would be written over.
+pub fn new_game(folder: &Path, engine: Option<&Path>, plugin: bool) -> Result<PathBuf, String> {
     let said = |e: std::io::Error| format!("{}: {e}", folder.display());
     let folder = std::path::absolute(folder).map_err(said)?;
     // `..` taken out by hand: the way to the engine is worked out from the names
@@ -125,17 +141,21 @@ pub fn new_game(folder: &Path, engine: Option<&Path>) -> Result<PathBuf, String>
         so_far
     });
     let name = package(&folder)?;
-    if std::fs::read_dir(&folder).is_ok_and(|mut found| found.next().is_some()) {
-        return Err(format!("{} has something in it already", folder.display()));
+    let files = files(&folder, &name, engine, plugin);
+    let lock = engine.map(|e| e.join("Cargo.lock"));
+    let written = files.iter().map(|(path, _)| path.as_str()).chain(lock.is_some().then_some("Cargo.lock"));
+    let there: Vec<&str> = written.filter(|path| folder.join(path).symlink_metadata().is_ok()).collect();
+    if !there.is_empty() {
+        return Err(format!("{} has {} already, which would be written over", folder.display(), there.join(", ")));
     }
-    for (path, text) in files(&folder, &name, engine) {
+    for (path, text) in files {
         let file = folder.join(path);
         std::fs::create_dir_all(file.parent().expect("in the folder")).map_err(said)?;
         std::fs::write(&file, text).map_err(said)?;
     }
     // the engine's lock file, so that the game builds with what the engine was built with, and offline
-    if let Some(engine) = engine {
-        let _ = std::fs::copy(engine.join("Cargo.lock"), folder.join("Cargo.lock"));
+    if let Some(lock) = lock {
+        let _ = std::fs::copy(lock, folder.join("Cargo.lock"));
     }
     Ok(folder)
 }
@@ -153,7 +173,7 @@ mod tests {
     #[test]
     fn a_new_game_has_what_an_agent_needs_and_finds_the_engine() {
         let dir = temp("parts");
-        let game = new_game(&dir.join("My Game"), engine_here().as_deref()).expect("made");
+        let game = new_game(&dir.join("My Game"), engine_here().as_deref(), false).expect("made");
         let read = |file: &str| std::fs::read_to_string(game.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert!(read("Cargo.toml").contains("name = \"my-game\""));
         let server: serde_json::Value = serde_json::from_str(&read(".mcp.json")).expect("json");
@@ -167,14 +187,43 @@ mod tests {
         }
         assert!(!read("CLAUDE.md").contains('{'), "all filled in");
         // and never over what is there
-        assert!(new_game(&game, None).unwrap_err().contains("already"));
+        assert!(new_game(&game, None, false).unwrap_err().contains("src/main.rs"));
+        std::fs::remove_dir_all(dir).expect("removed");
+    }
+
+    #[test]
+    fn what_else_is_in_the_folder_stays_and_only_what_would_be_written_over_refuses() {
+        let dir = temp("held").join("held");
+        let put = |file: &str| {
+            std::fs::create_dir_all(dir.join(file).parent().expect("in it")).expect("folder");
+            std::fs::write(dir.join(file), "mine").expect("written");
+        };
+        for file in [".git/HEAD", ".claude/settings.local.json", "notes.md"] {
+            put(file);
+        }
+        new_game(&dir, None, false).expect("made beside them");
+        assert_eq!(std::fs::read_to_string(dir.join("notes.md")).expect("kept"), "mine");
+        std::fs::remove_dir_all(&dir).expect("removed");
+        put("test.txt");
+        assert!(new_game(&dir, None, false).unwrap_err().contains("test.txt"));
+        assert!(!dir.join("Cargo.toml").exists(), "nothing is written when it refuses");
+        std::fs::remove_dir_all(dir.parent().expect("temp")).expect("removed");
+    }
+
+    #[test]
+    fn with_the_plugin_there_is_no_second_server_or_skills() {
+        let dir = temp("plugin");
+        let game = new_game(&dir.join("herd"), None, true).expect("made");
+        assert!(!game.join(".mcp.json").exists() && !game.join(".claude").exists());
+        let notes = std::fs::read_to_string(game.join("CLAUDE.md")).expect("written");
+        assert!(notes.contains("wayfire:playtest") && !notes.contains(".mcp.json"), "{notes}");
         std::fs::remove_dir_all(dir).expect("removed");
     }
 
     #[test]
     fn with_no_folder_of_the_engine_it_is_fetched() {
         let dir = temp("fetched");
-        let game = new_game(&dir.join("herd"), None).expect("made");
+        let game = new_game(&dir.join("herd"), None, false).expect("made");
         let manifest = std::fs::read_to_string(game.join("Cargo.toml")).expect("written");
         assert!(manifest.contains("git = \"https://github.com/"), "{manifest}");
         assert!(!game.join(".cargo").exists() && !game.join("Cargo.lock").exists());
@@ -196,7 +245,7 @@ mod tests {
     fn the_new_game_builds_and_passes_its_test() {
         let dir = temp("built");
         let engine = engine_here().expect("the tests are run in the engine's folder");
-        let game = new_game(&dir.join("first"), Some(&engine)).expect("made");
+        let game = new_game(&dir.join("first"), Some(&engine), false).expect("made");
         let ran = std::process::Command::new("cargo")
             .args(["test", "--release", "--offline", "--quiet"])
             .current_dir(&game)

@@ -67,7 +67,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 No clone needed. With [Rust](https://rustup.rs) 1.96 or newer, install the `wayfire` program:
 
 ```sh
-cargo install --git https://github.com/roney492/wayfire-engine wayfire
+cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire
 ```
 
 Then start `claude` in an empty folder named for your game, and in it:
@@ -124,9 +124,12 @@ claude                                  # or ask a coding agent for your game
 ```
 
 `wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
-test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. The game builds into the engine's
-`target` folder with the engine's lock file, so what is built already is not built again, and it builds with no
-network once the engine has.
+test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. It writes over nothing: it refuses a folder
+that already has one of those files. With `--plugin` it leaves out `.mcp.json` and the skills, which the Claude
+Code plugin brings. Run from a clone, as above, the game builds into the engine's `target` folder with the
+engine's lock file, so what is built already is not built again, and it builds with no network once the engine
+has. An installed `wayfire` makes a game that fetches the engine from this repository instead: its first build
+needs the network, takes a few minutes and fills its own `target` folder.
 
 ## Tests that answer in text
 

@@ -37,7 +37,7 @@ fn main() {
     match args.next().as_deref() {
         Some("mcp") => {}
         Some("soak") => std::process::exit(soak(args.collect())),
-        Some("new") => std::process::exit(start(args.next(), args.next())),
+        Some("new") => std::process::exit(start(args.collect())),
         _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
@@ -98,17 +98,22 @@ fn soak(args: Vec<String>) -> i32 {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: wayfire new <folder>\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    eprintln!("usage: wayfire new [--plugin] <folder>\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
     std::process::exit(2);
 }
 
 /// `wayfire new`: make the game and say what to do with it.
-fn start(folder: Option<String>, more: Option<String>) -> i32 {
-    let (Some(folder), None) = (folder, more) else { usage() };
-    match new::new_game(folder.as_ref(), new::engine_here().as_deref()) {
+fn start(mut args: Vec<String>) -> i32 {
+    let all = args.len();
+    args.retain(|a| a != "--plugin");
+    let plugin = args.len() < all;
+    let [folder] = &args[..] else { usage() };
+    match new::new_game(folder.as_ref(), new::engine_here().as_deref(), plugin) {
         Ok(game) => {
+            // nowhere to go when the game was made where one stands
+            let go = if std::env::current_dir().is_ok_and(|at| at == game) { String::new() } else { format!("  cd {folder}\n") };
             println!(
-                "made {}\n\n  cd {folder}\n  cargo run --release -- --run test.txt   # its test, with no window\n  \
+                "made {}\n\n{go}  cargo run --release -- --run test.txt   # its test, with no window\n  \
                  cargo run --release                     # play it\n  claude                                  \
                  # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
                  minutes, unless the engine is built already.",

@@ -1815,6 +1815,48 @@ mod tests {
         assert!(under < noon, "{under} under the roof by night, {noon} at noon");
     }
 
+    /// Snow lies on leaves and grass too: a green wood does not stay green through a blizzard.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn snow_greys_leaves_and_grass() {
+        let mut world = World::new();
+        world.hour = Some(12.0);
+        world.camera.fixed = Some((Vec3::new(0.0, 4.0, -6.0), Vec3::ZERO));
+        for (name, look, x) in [("leaves", Look::Foliage, 1.5), ("grass", Look::Grass, -1.5)] {
+            let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(1.0, 1.0, 1.0), [0.1, 0.4, 0.05]));
+            world.add_batch(crate::Batch {
+                name: name.into(),
+                levels: vec![(mesh, 100.0)],
+                instances: vec![Mat4::from_translation(Vec3::X * x)],
+                look,
+                shadows: false,
+            });
+        }
+        let mut renderer = Renderer::offscreen();
+        // the mean of how far from grey the pixels of each are
+        let mut coloured = |world: &World| {
+            let frame = renderer.capture(world, 320, 180);
+            [1, 2].map(|id| {
+                let of: Vec<f32> = (0..frame.ids.len())
+                    .filter(|&i| frame.ids[i] == id)
+                    .map(|i| {
+                        let p = &frame.rgba[4 * i..4 * i + 3];
+                        let (low, high) = (p.iter().min().unwrap(), p.iter().max().unwrap());
+                        f32::from(high - low) / f32::from(*high).max(1.0)
+                    })
+                    .collect();
+                assert!(of.len() > 500, "not seen: {}", of.len());
+                of.iter().sum::<f32>() / of.len() as f32
+            })
+        };
+        let green = coloured(&world);
+        world.weather.snowed = 1.0;
+        let white = coloured(&world);
+        for (i, what) in ["leaves", "grass"].into_iter().enumerate() {
+            assert!(white[i] < green[i] * 0.5, "{what}: {:.2} green, {:.2} snowed on", green[i], white[i]);
+        }
+    }
+
     /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]

@@ -15,6 +15,7 @@ use crate::body::{Kind, Part, bent, deep, limb, overlap};
 use crate::render::model_of;
 use crate::{Look, World};
 
+mod gait;
 mod notice;
 
 /// The body as `through` measures it: this far round the middle, from this far over the feet to the
@@ -81,6 +82,7 @@ pub(crate) struct Watch {
     /// Pairs of parts looked at and found apart: how far in their capsules were, and when.
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
+    gaits: HashMap<String, gait::Gait>,
 }
 
 /// A warning to tell: its kind and the rest of its line.
@@ -110,6 +112,8 @@ impl Watch {
             self.body(world, &mut out);
         }
         self.notice(world, &mut out);
+        // after `notice`, which knows when the script has just moved things
+        self.gait(world, self.notice.quiet(world.frame), &mut out);
         out
     }
 
@@ -648,6 +652,33 @@ mod tests {
         // the arm hanging into someone standing close, and not into one an arm's width off
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.24, 90.0, 0.0)]), told), 0);
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.6, 90.0, 0.0)]), quiet), 0);
+    }
+
+    #[test]
+    fn a_body_that_glides_on_still_legs_and_a_bone_that_snaps_are_told() {
+        let run = |mut world: World, moves: fn(&mut World, u32)| {
+            let frame = std::cell::Cell::new(0);
+            world.on_step(move |w| {
+                frame.set(frame.get() + 1);
+                moves(w, frame.get());
+            });
+            run_script(world, "wait 200\nexpect warnings.slide 1\nexpect warnings.snap 0")
+        };
+        // carried along with its limbs as they were: the lowest of them slides as fast as it goes
+        assert_eq!(
+            run(rigs(&[("anna", 0.0, -90.0, 0.0)]), |w, n| {
+                w.move_thing("anna", rapier3d::prelude::Pose::from_translation(Vec3::X * n as f32 * 0.02));
+            }),
+            0
+        );
+        // the arm up in one frame
+        let mut snapped = rigs(&[("anna", 0.0, -90.0, 0.0)]);
+        snapped.on_step(|w| {
+            if w.frame > 100 {
+                w.set_bones("anna", vec![Mat4::IDENTITY; 5]);
+            }
+        });
+        assert_eq!(run_script(snapped, "wait 200\nexpect warnings.snap > 0\nexpect warnings.slide 0"), 0);
     }
 
     #[test]

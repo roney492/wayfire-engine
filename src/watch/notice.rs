@@ -63,6 +63,11 @@ pub(super) struct Notice {
 }
 
 impl Notice {
+    /// Whether what moves just now was meant to.
+    pub(super) fn quiet(&self, frame: u64) -> bool {
+        frame < self.quiet_until
+    }
+
     /// What moves about around now was meant to: say nothing of it for a while.
     pub(super) fn hush(&mut self, frame: u64) {
         self.quiet_until = frame + SETTLE;

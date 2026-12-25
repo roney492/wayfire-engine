@@ -59,6 +59,36 @@ Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 
 is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
+## Picking up and throwing
+
+The game says what may be picked up and what people make of being hit; the engine finds what is within
+reach, carries it, keeps it out of walls, sets it down upright and throws it with an arc.
+
+```rust
+world.can_pick_up("crate");                       // loose, at most 60 kg and 1.6 m across
+world.on_step(|w| {
+    if w.pressed("KeyF") {
+        if w.holding("player").is_some() {
+            w.put_down("player");                 // false if there is no room
+        } else if let Some(name) = w.within_reach("player").map(String::from) {
+            w.pick_up("player", &name);
+        }
+    }
+    if w.pressed("MouseLeft") {
+        w.throw_held("player");                   // the way the camera looks
+    }
+    for hit in w.hits().to_vec().into_iter().filter(|h| h.by.is_some()) {
+        // hit.into is who or what it struck; hit.mass * hit.speed is how hard
+    }
+});
+```
+
+- A character model puts its hands on `grips("player")`: two points and the way out of the thing there, left
+  hand first. A low point means they are still bending to lift it.
+- Save a held thing at `put_place("player")`, not at `thing_pose`, which is in mid air.
+- `move_thing`, `pin` (refused), `hold_walker`, swimming and climbing all end a hold.
+- Scripts: `expect player.holding 1`, `expect crate.tilt < 5` (degrees from upright), `expect anna.struck 1`.
+
 ## Playing it
 
 Game logic goes in `on_step(|world| ...)`.

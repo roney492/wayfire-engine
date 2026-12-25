@@ -1028,7 +1028,9 @@ impl Renderer {
         &self,
         world: &World,
         eye: Vec3,
-        at: Vec3,
+        // the sun's two squares, near and far: what casts into one is what its view takes in, however
+        // far that is towards the sun
+        lit: [Mat4; 2],
         view_proj: Mat4,
         dark: f32,
         open: Option<Vec3>,
@@ -1055,6 +1057,8 @@ impl Renderer {
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
+        let lit = lit.map(sides);
+        let casts = seen;
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
@@ -1087,9 +1091,8 @@ impl Renderer {
                 if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
-                    for (k, (square, reach)) in casters.iter_mut().zip(SHADOW_REACH).enumerate() {
-                        // half as far again as the square's side reaches, for its corners
-                        if (k == 0 || stays) && center.distance(at) < reach * 1.5 + radius {
+                    for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
+                        if (k == 0 || stays) && casts(side, center, radius) {
                             push(square, thing.mesh, false, one.clone());
                             square.last_mut().expect("just pushed").skinned = skinned;
                         }
@@ -1110,8 +1113,8 @@ impl Renderer {
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                for (square, reach) in casters.iter_mut().zip(SHADOW_REACH) {
-                    if thing.look != Look::Water && center.distance(at) < reach + chunk.radius {
+                for (square, side) in casters.iter_mut().zip(&lit) {
+                    if thing.look != Look::Water && casts(side, center, chunk.radius) {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -1141,8 +1144,8 @@ impl Renderer {
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
-                for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
-                    if batch.shadows && batch.look != Look::Glass && place.distance(at) < reach + radius {
+                for (square, side) in shade.iter_mut().zip(&lit) {
+                    if batch.shadows && batch.look != Look::Glass && casts(side, place, radius) {
                         square.push(instance(*model, id, batch.look, bends));
                     }
                 }
@@ -1207,8 +1210,17 @@ impl Renderer {
             .open_drawn
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
         let open_again = weather.reaches() && open_kept.is_none();
+        let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
+        let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
+        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
+        if kept.is_none() {
+            self.far_drawn = Some((at, far_view, held, sun));
+        }
+        let near_view = sun_view(sun, at, SHADOW_REACH[0]);
+        let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         let (instances, visible, casters, bones) =
-            self.gather(world, eye, at, view_proj, dark, open_again.then_some(eye));
+            self.gather(world, eye, [near_view, far_view], view_proj, dark, open_again.then_some(eye));
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1234,14 +1246,6 @@ impl Renderer {
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
-        let sun = day.as_ref().map_or(photo.sun, |d| d.to_light);
-        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
-        if kept.is_none() {
-            self.far_drawn = Some((at, far_view, held, sun));
-        }
-        let near_light = sun_view(sun, at, SHADOW_REACH[0]).to_cols_array_2d();
-        let far_light = far_view.to_cols_array_2d();
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
         let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
@@ -1756,6 +1760,33 @@ mod tests {
         let ground = |i: &usize| before.ids[*i] == 1 && after.ids[*i] == 1;
         let lit = (0..before.ids.len()).filter(ground).filter(|&i| light(&after, i) > light(&before, i) + 40).count();
         assert!(lit > 500, "the shadow stayed: {lit} pixels of ground got lighter");
+    }
+
+    /// A low sun throws a long shadow: what casts it counts however far towards the sun it stands.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_low_sun_keeps_the_shadow_of_what_stands_far_off() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 0.0));
+        world.hour = Some(17.3);
+        let sun = crate::day::at_hour(17.3).to_light;
+        let along = Vec3::new(sun.x, 0.0, sun.z).normalize();
+        // a tall slab 110 m towards the sun from what is looked at, its shadow lying back over it
+        let tall = 110.0 * sun.y / Vec3::new(sun.x, 0.0, sun.z).length() + 6.0;
+        let across = Vec3::new(-along.z, 0.0, along.x);
+        let turn = rapier3d::glamx::Quat::from_rotation_y(along.x.atan2(along.z));
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(2.0, tall / 2.0, 0.5), [1.0; 3]));
+        let place = Mat4::from_rotation_translation(turn, along * 110.0 + Vec3::Y * tall / 2.0);
+        world.add_static("slab", mesh, place, None);
+        world.camera.fixed = Some((Vec3::Y * 30.0 + across * 2.0, Vec3::ZERO));
+        let frame = Renderer::offscreen().capture(&world, 320, 180);
+        let light = |at: Vec3| {
+            let p = projection(Vec3::Y * 30.0 + across * 2.0, Vec3::ZERO, 320.0 / 180.0).project_point3(at);
+            let (x, y) = (((p.x * 0.5 + 0.5) * 320.0) as usize, ((0.5 - p.y * 0.5) * 180.0) as usize);
+            frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| i32::from(v)).sum::<i32>()
+        };
+        let (behind, beside) = (light(Vec3::ZERO), light(across * 6.0));
+        assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
     }
 
     /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.

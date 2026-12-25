@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 mod assets;
+mod body;
 mod day;
 mod front;
 mod hud;
@@ -32,7 +33,7 @@ pub use skin::{Bone, Clip, Skin};
 pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Swim, Terrain, Vertex, World};
+pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Surface, Swim, Terrain, Vertex, World};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

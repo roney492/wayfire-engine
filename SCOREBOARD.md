@@ -34,13 +34,13 @@ Godot has not been measured on this scene.
 |---|---|---|---|
 | Size of the program | 14 MB | 105 MB release build, 172 MB editor | Wayfire |
 | Scripted test that reports what is on screen and what a frame costs, in text | built in, sound included | written by hand for each test | Wayfire |
-| Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames) | written by hand | Wayfire |
+| Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames), and a posed character's hands and head into bodies and things; what pops, floats or is waded into | written by hand | Wayfire |
 | Code change to running game | about 11 s for game code, 45 s for engine code | scripts need no compile | Godot |
-| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass, day and night | global illumination and more | Godot |
+| Lighting and effects | sun and sky light, normal maps, roughness, metalness and glow, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass, day and night | global illumination, reflections, bloom and more | Godot |
 | Characters and animation | skinned characters posed by the game on the graphics card (the example game retargets a recorded walk and run that are not in the repo, and fits the legs to slopes); no glTF animation playback | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
-| Menus, HUD and saving | text and rectangles; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
+| Menus, HUD and saving | text, rectangles and pictures; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
 | Editor | none | full | Godot |
 | Platforms | Windows only tested | desktop, mobile, web | Godot |
 

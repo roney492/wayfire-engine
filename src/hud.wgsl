@@ -1,4 +1,4 @@
-// Text and flat rectangles over the picture. Each is a box on the screen, its colour let through by a
+// Text, flat rectangles and pictures over the picture. Each is a box on the screen, its colour let through by a
 // picture of how much of every pixel is covered: a line of letters, or one solid pixel. A rectangle
 // may have round corners, and be only its edge.
 
@@ -27,9 +27,9 @@ fn vs(
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
-    if in.shape.w < 0.0 {  // a picture, in its own colours, as solid as the box's colour is
-        let seen = textureSampleLevel(cover, smp, in.uv, 0.0);
-        return vec4f(seen.rgb, seen.a * in.color.a);
+    let seen = textureSample(cover, smp, in.uv);  // out here, as it needs the pixel's neighbours
+    if in.shape.w < 0.0 {  // a picture, its own colours times the box's
+        return seen * in.color;
     }
     // letters are cut at the box's size in pixels, so this is one texel to a pixel
     let texel = vec2u(in.uv * vec2f(textureDimensions(cover)));

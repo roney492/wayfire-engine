@@ -5,8 +5,10 @@ description: Make or change a game on Wayfire Engine with the World API (terrain
 
 # Build a game
 
-A game is an example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml` edit.
-Follow `examples/valley/main.rs`. Signatures are in `src/world.rs`, `src/assets.rs` and `src/lib.rs`.
+A new game of its own: `cargo run --release -p wayfire -- new ../<name>` writes one that runs, with its test.
+Inside the engine a game is an example, `examples/<name>.rs` or `examples/<name>/main.rs`, with no `Cargo.toml`
+edit. Start from `examples/first/main.rs` (small) or `examples/valley/main.rs` (large). Signatures are in
+`src/world.rs`, `src/assets.rs` and `src/lib.rs`.
 
 ```rust
 use wayfire_engine::math::Vec3;
@@ -162,6 +164,9 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
 - The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
+- Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
+  `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
+  `expect image "coin"`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
   `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.
@@ -184,6 +189,10 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   then `world.add_mesh(mesh)`.
 - Pictures: `mesh.material = Some(world.add_material_file(path))`; `set_normal_map(material, path)` adds relief.
   Any over 1024 pixels on a side is shrunk to that.
+- How it shines: `set_surface(material, Surface { rough: 0.3, metal: 0.0, glow: [0.0; 3] })`, or for a mesh with
+  no picture `mesh.material = Some(world.add_surface(Surface { metal: 1.0, rough: 0.25, ..Default::default() }))`.
+  Without one a material is matte. A model's own roughness, metalness and glow come with it. Set it before the
+  first frame is drawn. A glow lights nothing: add a `Lamp` for that.
 - `load_model(&mut world, path)` reads glTF and returns one mesh id for each part. It puts nothing in the
   scene: add each with `add_static`, `add_prop` or `add_batch`. A part's base colour and vertex colours are
   in its vertices' `color` (overwrite that to tint it); buffers and pictures may be files or `data:` URIs.

@@ -54,7 +54,7 @@ fn sandbox() -> PathBuf {
 
 /// `--run FILE` plays a script with no window, `--live` plays script lines as they are sent (see
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
-/// window; with no arguments the game opens a window.
+/// window; with no arguments the game opens a window. What follows a `--` is the game's to read.
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -63,7 +63,7 @@ pub fn run(world: World) {
 /// title, icon and splash, and `build` makes the world behind the splash.
 pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     use_terminal();
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args = ours(std::env::args().skip(1));
     match args.as_slice() {
         [] => window::open(front, Box::new(build)),
         [flag, path] if flag == "--run" => {
@@ -91,8 +91,22 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [--run SCRIPT | --live | --smoke FRAMES]");
+            eprintln!("usage: [--run SCRIPT | --live | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
+    }
+}
+
+/// The engine's own arguments: those before a `--`.
+fn ours(args: impl Iterator<Item = String>) -> Vec<String> {
+    args.take_while(|a| a != "--").collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_follows_two_dashes_is_the_games() {
+        let args = ["--run", "walk.txt", "--", "--level", "3"].map(String::from);
+        assert_eq!(super::ours(args.into_iter()), ["--run", "walk.txt"]);
     }
 }

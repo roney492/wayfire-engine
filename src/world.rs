@@ -592,6 +592,8 @@ pub struct World {
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
+    /// More bones have been posed than can be drawn.
+    pub(crate) crowded: bool,
 }
 
 impl World {
@@ -1050,10 +1052,17 @@ impl World {
         self.place_thing(name, at);
     }
 
+    /// A name no thing has is told, unless it is of one that has been removed.
+    fn unknown(&mut self, call: &str, name: &str) {
+        if !self.gone.contains(name) {
+            self.mistake(format!("{call}: no thing named {name}"));
+        }
+    }
+
     /// Draw a thing's mesh at `at` without moving what is solid: for what has no shape, as a tool in
     /// a hand. A scale of zero hides it.
     pub fn place_thing(&mut self, name: &str, at: Mat4) {
-        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return };
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("place_thing", name) };
         let body = &self.physics.bodies[thing.body];
         thing.local = Mat4::from_rotation_translation(*body.rotation(), body.translation()).inverse() * at;
         if body.is_fixed() && !thing.moved {
@@ -1066,8 +1075,17 @@ impl World {
     /// is in the mesh to where it is now. Things that share a mesh each have their own. `Skin::bend`
     /// does this from the moves `Skin::pose` takes.
     pub fn set_bones(&mut self, name: &str, bones: Vec<Mat4>) {
-        if let Some(thing) = self.things.iter_mut().find(|t| t.name == name) {
-            thing.bones = bones;
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else {
+            return self.unknown("set_bones", name);
+        };
+        thing.bones = bones;
+        if !self.crowded {
+            let posed: usize = self.things.iter().map(|t| t.bones.len()).sum();
+            if posed > crate::render::POSABLE {
+                self.crowded = true;
+                let limit = crate::render::POSABLE;
+                eprintln!("warn: {posed} bones are posed and {limit} can be drawn: the characters past that stand at rest");
+            }
         }
     }
 
@@ -1140,7 +1158,9 @@ impl World {
     /// Whether the thing of this name stands in the way. False lets everything through it until told
     /// otherwise: a tool taken up from where it leant.
     pub fn set_solid(&mut self, name: &str, solid: bool) {
-        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return };
+        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else {
+            return self.unknown("set_solid", name);
+        };
         for &c in self.physics.bodies[body].colliders() {
             self.physics.colliders[c].set_enabled(solid);
         }
@@ -2028,6 +2048,20 @@ mod tests {
         assert!(yaw < -30.0 && pitch > 20.0, "{yaw} {pitch}");
         let (fast, inverted) = looked(2.0, true);
         assert!((fast - 2.0 * yaw).abs() < 0.01 && inverted < -30.0, "{fast} {inverted}");
+    }
+
+    #[test]
+    fn a_name_nothing_has_is_told() {
+        let mut world = World::new();
+        world.add_box("crate", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
+        world.add_box("door", Vec3::X * 4.0, Vec3::ONE, [1.0; 3], false);
+        world.remove_thing("door");
+        world.set_solid("door", false);
+        assert!(world.mistakes.is_empty(), "what was removed is no mistake");
+        world.place_thing("crat", Mat4::IDENTITY);
+        world.set_solid("crat", false);
+        world.set_bones("crat", Vec::new());
+        assert_eq!(world.mistakes.len(), 3, "{:?}", world.mistakes);
     }
 
     #[test]

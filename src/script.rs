@@ -207,7 +207,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
 
 #[cfg(test)]
 mod tests {
-    use rapier3d::glamx::Vec3;
+    use rapier3d::glamx::{Mat4, Vec3};
 
     use crate::{Terrain, World};
 
@@ -242,6 +242,14 @@ mod tests {
         let script = "expect focused true\nKeyE 5\nfocus off\nwait 1\nexpect focused false\nexpect paused true\n\
                       focus on\nexpect focused true";
         assert_eq!(super::run_script(world, script), 0);
+    }
+
+    #[test]
+    fn more_posed_bones_than_can_be_drawn_is_warned_of() {
+        let mut world = World::new();
+        world.add_box("crowd", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
+        world.set_bones("crowd", vec![Mat4::IDENTITY; crate::render::POSABLE + 1]);
+        assert_eq!(super::run_script(world, "wait 3\nexpect warnings.posed 1\nexpect warnings 1"), 0);
     }
 
     #[test]
@@ -513,7 +521,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    ("warnings.clip" | "warnings.through" | "warnings.stuck", _) => {
+                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed", _) => {
                         Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
                     }
                     _ => world.value(name),

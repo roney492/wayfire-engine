@@ -37,6 +37,8 @@ const LAMP_FADE: [f32; 2] = [28.0, 36.0];
 // ponytail: a fixed store, about 60 posed people; grow it and its bindings if a game has more
 const BONES: usize = 4096;
 const UNMOVED: usize = 256;
+/// The bones that can be posed at once, over all the characters.
+pub(crate) const POSABLE: usize = BONES - UNMOVED;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]

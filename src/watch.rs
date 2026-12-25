@@ -67,6 +67,10 @@ impl Watch {
             self.going.clear();
             return out;
         }
+        if world.crowded && self.told.insert(("posed", String::new(), String::new())) {
+            let posed: usize = world.things.iter().map(|t| t.bones.len()).sum();
+            out.push(("posed", format!("bones={posed} limit={}", crate::render::POSABLE)));
+        }
         self.stuck(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);

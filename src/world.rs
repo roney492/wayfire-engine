@@ -707,6 +707,8 @@ pub struct World {
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
+    /// The way the player was last asked to go, over the ground; none while they are held.
+    pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
@@ -921,6 +923,17 @@ impl World {
                 Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, swimming, limbs }
             })
             .collect()
+    }
+
+    /// The names of what turns on a hinge.
+    pub(crate) fn hinged(&self) -> Vec<&str> {
+        let hinged = |t: &&Thing| self.hinges.iter().any(|h| h.body == t.body);
+        self.things.iter().filter(hinged).map(|t| t.name.as_str()).collect()
+    }
+
+    /// How far the ground goes from the middle.
+    pub(crate) fn ground_half(&self) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
     }
 
     pub(crate) fn is_person(&self, body: RigidBodyHandle) -> bool {
@@ -1753,6 +1766,7 @@ impl World {
         camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
         let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
+        self.wish = Vec3::ZERO;
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
             if w.held {
@@ -1765,6 +1779,7 @@ impl World {
                 order.run |= input.run;
                 order.jump |= input.jump;
                 order.dive |= input.dive;
+                self.wish = order.go;
             }
             self.advance(i, order);
         }

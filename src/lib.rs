@@ -15,6 +15,7 @@ mod report;
 mod scenery;
 mod script;
 mod skin;
+mod soak;
 mod sound;
 mod under;
 mod watch;

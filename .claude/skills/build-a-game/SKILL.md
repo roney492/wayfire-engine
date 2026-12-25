@@ -52,7 +52,12 @@ to look at the splash: save `front.splash_picture(1280, 720)` and read the pictu
 Walkers in water are slowed and ring and splash it by themselves, and a loose thing falling in splashes.
 `splashes()` gives this step's (`at`, `strength` 0.2 to 2) for sounds, as `hits()` does for knocks;
 `water_level()` and `water_depth(point)` say where it is, and `splash(at, strength)` and `ripple(at, strength)`
-stir it. It does not float anything, and there is no swimming.
+stir it. It does not float things.
+
+Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 m under, go at 1.15 m/s and 2.2 with
+`run`, and stand again in 1.15 m. At a steep bank, a rock or a jetty up to 1.2 m over the water they climb out if there
+is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
+soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
 ## Clothes over a character
 
@@ -74,6 +79,10 @@ For tests, let the game take its weather from a script: `world.told("weather")` 
 ## Playing it
 
 Game logic goes in `on_step(|world| ...)`.
+
+F8 in the window saves a bug report that replays (skill `fix-a-report`), so a game does not get to read that key:
+`world.bug_key` names another, or none if empty. For a replay to be exact, saves go in `data_dir(name)`, the time
+comes from `world.clock()`, and nothing in a step reads the system's clock or unseeded chance.
 
 ```rust
 world.add_walker("anna", Vec3::new(2.0, 0.0, 4.0), 0.0);

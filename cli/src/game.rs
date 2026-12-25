@@ -99,8 +99,12 @@ impl Drop for Game {
 }
 
 impl Game {
-    fn start(program: &Path, home: &Path) -> Result<(Game, String), String> {
+    /// `data` is what the game finds in its own folder; with none it finds nothing.
+    fn start(program: &Path, home: &Path, data: Option<&Path>) -> Result<(Game, String), String> {
         let mut command = command(program);
+        if let Some(data) = data {
+            command.arg("--data").arg(data);
+        }
         command.arg("--live").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         // the engine does this too; here it also covers a game that looks for its folder before `run`
         for name in ["APPDATA", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
@@ -209,6 +213,8 @@ pub struct Games {
     copies: u32,
     game: Option<Game>,
     played: Vec<Line>,
+    /// What the game had saved as the played lines began, when they come from a bug report.
+    data: Option<PathBuf>,
     /// Why there is no game, for `status`.
     stopped: &'static str,
     /// The last game crashed: the next `play` starts a fresh world.
@@ -229,7 +235,7 @@ impl Games {
     pub fn new(build: Vec<String>) -> Games {
         let work = std::env::temp_dir().join(format!("wayfire-live-{}", std::process::id()));
         let stopped = "nothing has been played yet";
-        Games { build, work, program: None, copies: 0, game: None, played: Vec::new(), stopped, crashed: false }
+        Games { build, work, program: None, copies: 0, game: None, played: Vec::new(), data: None, stopped, crashed: false }
     }
 
     /// Run a tool; none if there is no such tool.
@@ -244,6 +250,10 @@ impl Games {
                 Some(frame) => self.rewind(frame),
                 None => Err(error("`frame` is needed: a whole number")),
             },
+            "open_report" => {
+                let before = arguments["before"].as_f64().unwrap_or(0.0).max(0.0);
+                self.open_report(arguments["name"].as_str(), arguments["how"].as_str().unwrap_or("replay"), before)
+            }
             "status" => Ok(vec![text(self.status())]),
             "stop" => {
                 self.game = None;
@@ -301,7 +311,7 @@ impl Games {
     fn restart(&mut self) -> Result<String, String> {
         self.game = None;
         let (program, _) = self.program.as_ref().expect("built before it is started");
-        let (mut game, mut said) = Game::start(program, &self.work.join("home")).inspect_err(|_| {
+        let (mut game, mut said) = Game::start(program, &self.work.join("home"), self.data.as_deref()).inspect_err(|_| {
             self.stopped = "it could not start";
         })?;
         // pictures are not taken again, so that those already taken stay as they were
@@ -328,8 +338,13 @@ impl Games {
                 }
                 self.played.push(Line { text: was.text.clone(), frame, state });
             }
-            let how = differs.unwrap_or_else(|| "is the same all the way".into());
-            said += &format!("replayed {} to frame {}: the result {how}\n", count(before.len()), game.frame);
+            let how = match differs {
+                Some(how) => format!(": the result {how}"),
+                // lines never played here have nothing to be compared with
+                None if before.iter().all(|l| l.state.is_empty()) => String::new(),
+                None => ": the result is the same all the way".into(),
+            };
+            said += &format!("replayed {} to frame {}{how}\n", count(before.len()), game.frame);
             for line in answer.said.lines().filter(|l| l.starts_with("warn ") || l.starts_with("fail ")) {
                 said += &format!("{line}\n");
             }
@@ -345,6 +360,7 @@ impl Games {
         }
         if std::mem::take(&mut self.crashed) {
             self.played.clear();
+            self.data = None;
         }
         if self.program.is_none() {
             self.compile()?;
@@ -399,6 +415,7 @@ impl Games {
         self.crashed = false;
         if !resume {
             self.played.clear();
+            self.data = None;
         }
         let said = self.restart().map_err(error)?;
         self.keep();
@@ -430,6 +447,61 @@ impl Games {
         let said = self.restart().map_err(error)?;
         self.keep();
         Ok(vec![text(format!("{said}{}", self.game.as_ref().expect("started").at()))])
+    }
+
+    /// Bring back what a player reported with the bug key: the folder's own words and picture, and the
+    /// world as it was then, or so many seconds `before`.
+    fn open_report(&mut self, name: Option<&str>, how: &str, before: f64) -> Outcome {
+        let folder = report_folder(Path::new("reports"), name).map_err(error)?;
+        let read = |file: &str| {
+            std::fs::read_to_string(folder.join(file)).map_err(|e| error(format!("cannot read {}: {e}", folder.join(file).display())))
+        };
+        let script = match how {
+            "replay" => read("replay.txt")?,
+            // a first step, in which the game sets itself up
+            "scene" => format!("wait 1\n{}", read("scene.txt")?),
+            _ => return Err(error("`how` is `replay` or `scene`")),
+        };
+        let all: u64 = script.lines().map(frames_of).sum();
+        let until = if how == "replay" { all.saturating_sub((before * 60.0) as u64) } else { all };
+        let says = std::fs::read_to_string(folder.join("says.txt")).unwrap_or_default();
+        let mut told = format!("{}, {all} frames\n{says}", folder.display());
+        let mut content: Vec<Value> = picture(&folder.join("picture.png")).into_iter().collect();
+        if self.program.is_none() {
+            self.compile().map_err(error)?;
+        }
+        self.played = lines_until(&script, until);
+        self.data = Some(folder.join("data")).filter(|d| d.is_dir());
+        self.crashed = false;
+        let checks = self.played.iter().any(|l| is_check(&l.text));
+        let went = self.restart();
+        let failed = went.is_err();
+        let said = went.unwrap_or_else(|e| e);
+        // each check after the first that fails says the same
+        let mut parted = None;
+        for line in said.lines() {
+            if line.starts_with("fail ") && line.contains(" expect=\"state ") {
+                parted = parted.or(line.split(' ').find_map(|w| w.strip_prefix("frame=")));
+            } else {
+                told += &format!("{line}\n");
+            }
+        }
+        if let Some(frame) = parted {
+            told += &format!(
+                "the replay parts from the recording at frame {frame} or in the 600 before it: another build or machine, or \
+                 something in the game that is not the same each time; `how: \"scene\"` puts things where they were\n"
+            );
+        } else if checks && !failed {
+            told += "the replay goes as the recording did, at every check\n";
+        }
+        // they have been made; after a fix the state is meant to be another
+        self.played.retain(|l| !is_check(&l.text));
+        self.keep();
+        if let Some(game) = &self.game {
+            told += &game.at();
+        }
+        content.insert(0, text(told));
+        if failed { Err(content) } else { Ok(content) }
     }
 
     /// Where the lines played are written: a script that `--run` plays.
@@ -482,13 +554,57 @@ impl Games {
     }
 }
 
+/// The folder of a report by its name in `reports` or its path; the newest if not said.
+fn report_folder(reports: &Path, name: Option<&str>) -> Result<PathBuf, String> {
+    if let Some(name) = name {
+        let found = [reports.join(name), PathBuf::from(name)].into_iter().find(|f| f.join("says.txt").is_file());
+        return found.ok_or(format!("there is no report {name}"));
+    }
+    let numbered = |e: std::fs::DirEntry| Some((e.file_name().to_str()?.parse::<u32>().ok()?, e.path()));
+    let newest = std::fs::read_dir(reports).into_iter().flatten().flatten().filter_map(numbered).max();
+    newest.map(|(_, folder)| folder).ok_or("there are no reports: F8 in the game's window saves one in `reports`".into())
+}
+
+/// Whether a line checks the state that a recording had.
+fn is_check(line: &str) -> bool {
+    line.starts_with("expect state ")
+}
+
+/// Words that a number follows and that hold no key for so many frames.
+const NOT_HELD: [&str; 6] = ["hour", "shot", "turn", "wheel", "roll", "clock"];
+
+/// How many frames a script line takes.
+fn frames_of(line: &str) -> u64 {
+    match line.split('#').next().unwrap_or("").split_whitespace().collect::<Vec<_>>()[..] {
+        ["turn" | "wheel", _] | ["close"] => 1,
+        [keys, count] if !NOT_HELD.contains(&keys) => count.parse().unwrap_or(0),
+        _ => 0,
+    }
+}
+
+/// The lines of a script up to a frame, not yet played.
+fn lines_until(script: &str, until: u64) -> Vec<Line> {
+    let (mut lines, mut frame) = (Vec::new(), 0);
+    for line in script.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        let takes = frames_of(line);
+        let whole = frame + takes <= until;
+        let text = if whole { Some(line.to_string()) } else { first_frames(line, until - frame) };
+        frame = if whole { frame + takes } else { until };
+        lines.extend(text.map(|text| Line { text, frame, state: String::new() }));
+        if !whole {
+            break;
+        }
+    }
+    lines
+}
+
 /// The first `frames` of a line that holds keys for more than that many; none for any other line.
 fn first_frames(line: &str, frames: u64) -> Option<String> {
     let words: Vec<&str> = line.split('#').next()?.split_whitespace().collect();
     match words[..] {
         [keys, count]
             if frames > 0
-                && !["hour", "shot", "turn", "wheel"].contains(&keys)
+                && !NOT_HELD.contains(&keys)
                 && count.parse::<u64>().is_ok_and(|n| n > frames) =>
         {
             Some(format!("{keys} {frames}"))
@@ -501,11 +617,13 @@ fn first_frames(line: &str, frames: u64) -> Option<String> {
 fn pictures(said: &str) -> impl Iterator<Item = Value> {
     said.lines()
         .filter_map(|line| Some(line.strip_prefix("shot ")?.split_once(" file=")?.1))
-        .filter_map(|file| {
-            let kind = if file.ends_with(".png") { "image/png" } else { "image/jpeg" };
-            Some(json!({"type": "image", "data": base64(&std::fs::read(file).ok()?), "mimeType": kind}))
-        })
+        .filter_map(|file| picture(Path::new(file)))
         .take(PICTURES)
+}
+
+fn picture(file: &Path) -> Option<Value> {
+    let kind = if file.extension().is_some_and(|e| e == "png") { "image/png" } else { "image/jpeg" };
+    Some(json!({"type": "image", "data": base64(&std::fs::read(file).ok()?), "mimeType": kind}))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -568,6 +686,17 @@ mod tests {
         for (line, frames) in [("forward 60", 0), ("forward 60", 60), ("turn 90", 1), ("hour 21", 1), ("expect z 1", 1)] {
             assert_eq!(first_frames(line, frames), None, "{line} {frames}");
         }
+    }
+
+    #[test]
+    fn a_recording_is_cut_at_a_frame() {
+        let script = "# made by hand\nwindow 800x600\nKeyW 30\n\nroll 2\nclock 1700000000\nturn 90\nwait 10\ntap KeyW\nKeyW 5\nclose";
+        assert_eq!(script.lines().map(frames_of).sum::<u64>(), 47);
+        let cut = |until| lines_until(script, until).iter().map(|l| (l.text.clone(), l.frame)).collect::<Vec<_>>();
+        assert_eq!(cut(47).len(), 9);
+        assert_eq!(cut(47)[8], ("close".into(), 47));
+        assert_eq!(cut(12), [("window 800x600".into(), 0), ("KeyW 12".into(), 12)]);
+        assert_eq!(cut(35).last(), Some(&("wait 4".into(), 35)));
     }
 
     #[test]

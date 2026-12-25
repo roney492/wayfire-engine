@@ -3,12 +3,15 @@
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
 //! the left stick pressed in to run. Every key and button is handed to the world by name, with the
 //! sticks, the pointer and the wheel; `World::controls` says which move the player. Minimised,
-//! nothing is drawn or heard and the world stands still.
+//! nothing is drawn or heard and the world stands still. F8 saves a bug report (see `report.rs`), and so
+//! does a crash.
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use gilrs::{Axis, EventType, Gilrs};
 use rapier3d::glamx::Vec2;
@@ -20,6 +23,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::front::{self, Art, Front, Moment};
 use crate::hud::{Painter, on_screen, screen_of};
+use crate::report::{self, Recorder};
 use crate::sound::Output;
 use crate::{DT, Input, Renderer, World};
 
@@ -27,6 +31,8 @@ use crate::{DT, Input, Renderer, World};
 const DEAD: f32 = 0.2;
 /// Seconds the splash takes to fade into the game.
 const FADE: f32 = 0.3;
+/// Seconds a note of the engine's stays up.
+const NOTE: f32 = 4.0;
 
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
 pub(crate) fn dead_zone(x: f32, y: f32) -> Vec2 {
@@ -36,15 +42,6 @@ pub(crate) fn dead_zone(x: f32, y: f32) -> Vec2 {
     }
     let scale = ((length - DEAD) / (1.0 - DEAD)).min(1.0) / length;
     Vec2::new(x, y) * scale
-}
-
-/// What the mouse's movement asks of the camera: nothing while the pointer is free.
-fn looked(world: &World, (x, y): (f32, f32)) -> Input {
-    if world.free_mouse {
-        return Input::default();
-    }
-    let speed = 0.0025 * world.controls.look_speed;
-    Input { turn: x * speed, look: -y * speed, ..Default::default() }
 }
 
 /// The wheel's notches; a touchpad gives pixels, of which forty are taken for one.
@@ -271,7 +268,6 @@ struct App {
     splash_frames: u32,
     splash_gap: f32,
     screen: Option<Screen>,
-    mouse: (f32, f32),
     /// Whether the pointer was last left free, and the window filling the screen.
     freed: bool,
     filled: bool,
@@ -281,6 +277,12 @@ struct App {
     audio: Option<Output>,
     last: Instant,
     owed: f32,
+    /// Seconds from one picture to the next of late.
+    pace: f32,
+    /// Words of the engine's own over the picture, and since when.
+    note: Option<(World, Instant)>,
+    /// Where bug reports go.
+    reports: PathBuf,
     /// WAYFIRE_FRAMES=N closes after N frames and prints the frame rate, for checks.
     stop_after: Option<u32>,
     drawn: u32,
@@ -302,7 +304,6 @@ impl App {
             splash_frames: 0,
             splash_gap: 0.0,
             screen: None,
-            mouse: (0.0, 0.0),
             freed: false,
             filled: false,
             away: false,
@@ -310,6 +311,9 @@ impl App {
             audio: None,
             last: Instant::now(),
             owed: 0.0,
+            pace: 0.0,
+            note: None,
+            reports: "reports".into(),
             stop_after,
             drawn: 0,
             started: Instant::now(),
@@ -356,8 +360,9 @@ impl App {
     /// One turn of the loop: the pads, the world's steps, the sound and a picture. False to leave.
     fn frame(&mut self) -> bool {
         let Some(screen) = &mut self.screen else { return true };
-        // the keys reach the world as they happen; the step adds what they ask of the player
-        let mut mouse = looked(&self.world, self.mouse);
+        // the keys and the mouse reach the world as they happen; the step adds what they ask of the player
+        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        self.world.set_clock(now);
         // a pad's state is only brought up to date by taking its events
         if let Some(pads) = &mut self.pads {
             while let Some(event) = pads.next_event() {
@@ -378,11 +383,11 @@ impl App {
             Some(_) => (self.owed + self.last.elapsed().as_secs_f32()).min(0.25),
             None => DT,
         };
+        let took = self.last.elapsed().as_secs_f32();
+        self.pace += (took - self.pace) * if self.drawn < 20 { 0.5 } else { 0.05 };
         self.last = Instant::now();
         while self.owed >= DT && !self.world.quitting {
-            self.world.step(&mouse);
-            (mouse.turn, mouse.look) = (0.0, 0.0);
-            self.mouse = (0.0, 0.0);
+            self.world.step(&Input::default());
             self.owed -= DT;
         }
         if self.world.quitting {
@@ -393,7 +398,7 @@ impl App {
         if self.world.free_mouse != self.freed {
             self.freed = self.world.free_mouse;
             // what it moved while free is not a turn of the camera
-            self.mouse = (0.0, 0.0);
+            self.world.drag_new = Vec2::ZERO;
             if let Some(window) = window {
                 point(window, self.freed);
             }
@@ -418,6 +423,13 @@ impl App {
                 && !fade.over(on)
             {
                 self.fade = None;
+            }
+            if let Some((note, since)) = &mut self.note {
+                note.hud.screen = self.world.hud.screen;
+                screen.renderer.overlay(note, on);
+                if since.elapsed().as_secs_f32() > NOTE {
+                    self.note = None;
+                }
             }
         });
         match shown {
@@ -465,7 +477,7 @@ impl App {
         self.freed = self.world.free_mouse;
         self.filled = self.world.fullscreen;
         let size = (screen.config.width, screen.config.height);
-        self.world.hud.screen = screen_of(size.0, size.1);
+        self.world.resized(size.0, size.1);
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
         self.audio = Output::open(loudness(self.stop_after));
@@ -476,7 +488,7 @@ impl App {
             let now = window.inner_size();
             if (now.width, now.height) != size && now.width > 0 && now.height > 0 {
                 screen.resize(now.width, now.height);
-                self.world.hud.screen = screen_of(now.width, now.height);
+                self.world.resized(now.width, now.height);
             }
             // only now, as a window that changes size cannot be drawn to until it is told of it
             if self.stop_after.is_none() {
@@ -489,8 +501,44 @@ impl App {
                 }
             }
         }
-        self.mouse = (0.0, 0.0);
+        self.world.recorder = Some(Recorder::new());
         self.last = Instant::now();
+    }
+
+    /// Save a bug report of what is on the window now, and say so on it; `crash` is what a panic said,
+    /// after which nothing is drawn any more.
+    fn report(&mut self, crash: Option<&str>) {
+        let Some(screen) = &mut self.screen else { return };
+        let size = (screen.config.width, screen.config.height);
+        let picture = if crash.is_none() { screen.renderer.capture_window(&self.world, size) } else { None };
+        let mut about = crash.map_or_else(String::new, |said| format!("the game stopped: {said}\n"));
+        about += &format!(
+            "window {}x{} fps={:.0} card={:?}\n", size.0, size.1, 1.0 / self.pace.max(0.0001), screen.renderer.card,
+        );
+        let said = match report::save(&self.reports, &mut self.world, picture, &about, crash.is_some()) {
+            Ok(folder) => format!("Bug report saved: {}", folder.display()),
+            Err(e) => format!("The bug report could not be saved: {e}"),
+        };
+        eprintln!("{said}");
+        let mut note = World::new();
+        note.hud.screen = self.world.hud.screen;
+        let wide = note.text_size(&said, 22.0);
+        note.draw_rect(Vec2::new(20.0, 20.0), wide + Vec2::new(28.0, 18.0), [0.0, 0.0, 0.0, 0.75]);
+        note.draw_text(&said, Vec2::new(34.0, 29.0), 22.0, [1.0; 4]);
+        self.note = Some((note, Instant::now()));
+        // the time it took is not the game's to catch up on
+        self.last = Instant::now();
+    }
+
+    /// Whether this key is the one for a bug report, which it then saves.
+    fn bug_key(&mut self, code: KeyCode, down: bool, again: bool) -> bool {
+        if self.world.recorder.is_none() || format!("{code:?}") != self.world.bug_key {
+            return false;
+        }
+        if down && !again {
+            self.report(None);
+        }
+        true
     }
 }
 
@@ -538,8 +586,7 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event {
-            self.mouse.0 += delta.0 as f32;
-            self.mouse.1 += delta.1 as f32;
+            self.world.drag_new += Vec2::new(delta.0 as f32, delta.1 as f32);
         }
     }
 
@@ -550,6 +597,12 @@ impl ApplicationHandler for App {
             if self.waited == 2 && let Some(build) = self.build.take() {
                 self.begin(build);
             }
+            return;
+        }
+        if let WindowEvent::KeyboardInput { event: pressed, .. } = &event
+            && let PhysicalKey::Code(code) = pressed.physical_key
+            && self.bug_key(code, pressed.state == ElementState::Pressed, pressed.repeat)
+        {
             return;
         }
         let Some(screen) = &mut self.screen else { return };
@@ -566,7 +619,7 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
                 if size.width > 0 && size.height > 0 {
-                    self.world.hud.screen = screen_of(size.width, size.height);
+                    self.world.resized(size.width, size.height);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -590,8 +643,16 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
-                if !self.frame() {
-                    events.exit();
+                // a crash leaves a report too, then goes its way
+                match catch_unwind(AssertUnwindSafe(|| self.frame())) {
+                    Ok(true) => {}
+                    Ok(false) => events.exit(),
+                    Err(crash) => {
+                        let said = crash.downcast_ref::<String>().map(String::as_str);
+                        let said = said.or_else(|| crash.downcast_ref::<&str>().copied()).unwrap_or("a panic");
+                        self.report(Some(said));
+                        resume_unwind(crash);
+                    }
                 }
             }
             _ => {}
@@ -637,14 +698,26 @@ pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
 /// close button asks for. Returns the exit code: 0, 1 if the game made a mistake, 2 with nothing to
 /// draw with.
 pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> i32 {
-    let mut app = App::new(front, None, Some(frames));
-    let renderer = match Renderer::try_offscreen(4) {
-        Ok(renderer) => renderer,
+    let mut app = match unseen(front, build, frames) {
+        Ok(app) => app,
         Err(e) => {
             eprintln!("cannot draw: {e}");
             return 2;
         }
     };
+    while app.frame() {}
+    if app.world.quitting {
+        println!("quit frame={}", app.world.frame);
+    } else {
+        app.world.close();
+    }
+    i32::from(!app.world.mistakes.is_empty())
+}
+
+/// The game begun with no window, to stop after so many frames.
+fn unseen(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> Result<App, String> {
+    let mut app = App::new(front, None, Some(frames));
+    let renderer = Renderer::try_offscreen(4)?;
     if let Some(name) = &renderer.software {
         println!("note: drawing in software, with {name}, not a graphics card");
     }
@@ -673,13 +746,7 @@ pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32
     });
     app.splash_up(None, Target::Unseen(unseen), renderer, config);
     app.begin(build);
-    while app.frame() {}
-    if app.world.quitting {
-        println!("quit frame={}", app.world.frame);
-    } else {
-        app.world.close();
-    }
-    i32::from(!app.world.mistakes.is_empty())
+    Ok(app)
 }
 
 #[cfg(test)]
@@ -742,6 +809,47 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn the_bug_key_saves_what_can_be_played_again() {
+        fn build() -> World {
+            let mut world = World::new();
+            world.add_box("red", rapier3d::glamx::Vec3::ZERO, rapier3d::glamx::Vec3::ONE, [1.0, 0.0, 0.0], false);
+            world.add_player(rapier3d::glamx::Vec3::new(0.0, 0.0, -4.0), 0.0);
+            world.on_step(|w| {
+                let read = w.pressed("F8") as u8 as f32;
+                w.report("read", read);
+            });
+            world
+        }
+        let mut app = unseen(Front::default(), Box::new(build), 100).expect("something to draw with");
+        app.reports = std::env::temp_dir().join(format!("wayfire-bug-key-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&app.reports);
+        for _ in 0..5 {
+            app.world.drag_new += Vec2::new(3.0, 1.0);
+            assert!(app.frame());
+        }
+        let state = app.world.fingerprint();
+        assert!(app.bug_key(KeyCode::F8, true, false) && app.bug_key(KeyCode::F8, true, true) && app.bug_key(KeyCode::F8, false, false));
+        assert!(!app.bug_key(KeyCode::KeyE, true, false));
+        assert!(app.note.is_some() && app.world.fingerprint() == state, "saying so is not part of the game");
+        assert!(app.frame());
+        assert_eq!(app.world.value("read"), Some(0.0));
+
+        let folder = app.reports.join("001");
+        assert!(!app.reports.join("002").exists(), "a key held down asks once");
+        let picture = image::open(folder.join("picture.png")).expect("a picture").to_rgba8();
+        let middle = picture.get_pixel(picture.width() / 2, picture.height() / 2).0;
+        assert!(picture.dimensions() == (1280, 720) && middle[3] == 255, "{middle:?}");
+        let replay = std::fs::read_to_string(folder.join("replay.txt")).expect("a replay");
+        assert_eq!(crate::run_script(build(), &replay), 0, "{replay}");
+        assert!(replay.contains("clock ") && replay.contains("drag 3 1\n"), "{replay}");
+        // turned off, the key is the game's
+        app.world.bug_key.clear();
+        assert!(!app.bug_key(KeyCode::F8, true, false));
+        std::fs::remove_dir_all(&app.reports).expect("removed");
+    }
+
+    #[test]
     fn a_pointer_that_cannot_be_confined_is_locked() {
         let mut asked = Vec::new();
         let got = grab(false, |mode| {
@@ -788,14 +896,18 @@ mod tests {
     #[test]
     fn a_free_pointer_does_not_turn_the_camera() {
         let mut world = World::new();
-        let held = looked(&world, (100.0, -40.0));
+        let looked = |world: &mut World| {
+            world.drag_new = Vec2::new(100.0, -40.0);
+            world.looked(Input::default())
+        };
+        let held = looked(&mut world);
         assert!((held.turn - 0.25).abs() < 1e-6 && (held.look - 0.1).abs() < 1e-6);
         world.free_mouse = true;
-        let free = looked(&world, (100.0, -40.0));
+        let free = looked(&mut world);
         assert_eq!((free.turn, free.look), (0.0, 0.0));
         world.free_mouse = false;
         world.controls.look_speed = 2.0;
-        let fast = looked(&world, (100.0, -40.0));
+        let fast = looked(&mut world);
         assert!((fast.turn - 2.0 * held.turn).abs() < 1e-6 && (fast.look - 2.0 * held.look).abs() < 1e-6);
 
         // the wheel adds up between steps and is told for one

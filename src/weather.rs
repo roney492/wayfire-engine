@@ -141,6 +141,13 @@ impl World {
         }
     }
 
+    /// Tell the game something at its next step, as a script's `tell` line does: a name and a word. It is
+    /// written down for the bug key, so what a game does otherwise when it is played than in a script
+    /// goes through here, or its reports do not replay.
+    pub fn tell(&mut self, name: &str, what: &str) {
+        self.told.insert(name.into(), what.into());
+    }
+
     /// What a script's `tell` line said of this name, once: for a game to be told by its tests what
     /// a player would have to wait for. A name nobody asks for is a mistake.
     pub fn told(&mut self, name: &str) -> Option<String> {

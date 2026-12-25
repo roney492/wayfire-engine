@@ -3,7 +3,9 @@
 use std::error::Error;
 use std::path::Path;
 
-use rapier3d::glamx::{Mat4, Vec3};
+use gltf::animation::Interpolation;
+use gltf::animation::util::ReadOutputs;
+use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::assets::{material_of, open, tinted};
 use crate::world::Pulled;
@@ -17,6 +19,39 @@ pub struct Bone {
     pub rest: Vec3,
 }
 
+/// One of the model's animations, which `Skin::moves` plays.
+pub struct Clip {
+    pub name: String,
+    /// Where its last key is.
+    pub seconds: f32,
+    tracks: Vec<Track>,
+}
+
+/// The keys of where one node is, how it is turned or how big it is.
+struct Track {
+    node: usize,
+    times: Vec<f32>,
+    keys: Keys,
+    /// Each key holds until the next.
+    step: bool,
+}
+
+enum Keys {
+    Place(Vec<Vec3>),
+    Turn(Vec<Quat>),
+    Size(Vec<Vec3>),
+}
+
+/// A node of the model's tree, bone or not, as clips move it. Its parent comes before it.
+struct Node {
+    parent: Option<usize>,
+    at: Vec3,
+    turn: Quat,
+    size: Vec3,
+    /// The bone it is, and what takes that bone back from its rest to nothing.
+    bone: Option<(usize, Mat4)>,
+}
+
 /// The four bones that pull a vertex, and how hard each does.
 type Pull = ([usize; 4], [f32; 4]);
 
@@ -24,6 +59,9 @@ pub struct Skin {
     /// The mesh in the world that `pose` bends.
     pub mesh: usize,
     pub bones: Vec<Bone>,
+    /// The model's animations, in the file's order.
+    pub clips: Vec<Clip>,
+    nodes: Vec<Node>,
     rest: Vec<Vertex>,
     pulls: Vec<Pull>,
     /// All that `transform` has done, which the mesh on the card has not.
@@ -42,25 +80,67 @@ impl Skin {
 
         // walk the tree, so that every bone comes after its parent
         let scene = file.default_scene().or_else(|| file.scenes().next()).ok_or("no scene")?;
-        let mut waiting: Vec<_> = scene.nodes().map(|n| (n, Mat4::IDENTITY, None)).collect();
+        let mut waiting: Vec<_> = scene.nodes().map(|n| (n, Mat4::IDENTITY, None, None)).collect();
         let mut bones = Vec::new();
+        let mut nodes = Vec::new();
+        let mut found = vec![None; file.nodes().len()]; // node of the file -> node of `nodes`
         let mut order = vec![0; joints.len()]; // joint of the file -> bone
         let mut carry = vec![Mat4::IDENTITY; joints.len()]; // joint of the file -> bind pose to rest
         let mut body = None;
-        while let Some((node, above, mut parent)) = waiting.pop() {
+        while let Some((node, above, mut parent, under)) = waiting.pop() {
             let place = above * Mat4::from_cols_array_2d(&node.transform().matrix());
+            let mut bone = None;
             if let Some(j) = joints.iter().position(|&i| i == node.index()) {
                 order[j] = bones.len();
                 carry[j] = place * *binds.get(j).ok_or("too few bind matrices")?;
                 let name = node.name().unwrap_or("").to_string();
                 bones.push(Bone { name, parent, rest: place.w_axis.truncate() });
                 parent = Some(bones.len() - 1);
+                bone = Some((bones.len() - 1, place.inverse()));
             }
             if node.skin().is_some() {
                 body = node.mesh();
             }
-            waiting.extend(node.children().map(|child| (child, place, parent)));
+            let (at, turn, size) = node.transform().decomposed();
+            let here = nodes.len();
+            found[node.index()] = Some(here);
+            nodes.push(Node { parent: under, at: at.into(), turn: Quat::from_array(turn), size: size.into(), bone });
+            waiting.extend(node.children().map(|child| (child, place, parent, Some(here))));
         }
+
+        let clips = file.animations().map(|clip| {
+            let tracks: Vec<Track> = clip
+                .channels()
+                .filter_map(|channel| {
+                    let node = found[channel.target().node().index()]?;
+                    let reader = channel.reader(data);
+                    let times: Vec<f32> = reader.read_inputs()?.collect();
+                    let how = channel.sampler().interpolation();
+                    // a cubic spline has a slope either side of each key
+                    // ponytail: and its keys are joined straight; read the slopes if a model needs the curve
+                    let (first, each) = if how == Interpolation::CubicSpline { (1, 3) } else { (0, 1) };
+                    let keys = match reader.read_outputs()? {
+                        ReadOutputs::Translations(v) => {
+                            Keys::Place(v.skip(first).step_by(each).map(Vec3::from_array).collect())
+                        }
+                        ReadOutputs::Rotations(v) => {
+                            Keys::Turn(v.into_f32().skip(first).step_by(each).map(Quat::from_array).collect())
+                        }
+                        ReadOutputs::Scales(v) => Keys::Size(v.skip(first).step_by(each).map(Vec3::from_array).collect()),
+                        ReadOutputs::MorphTargetWeights(_) => return None,
+                    };
+                    let count = match &keys {
+                        Keys::Place(k) | Keys::Size(k) => k.len(),
+                        Keys::Turn(k) => k.len(),
+                    };
+                    let step = how == Interpolation::Step;
+                    (count > 0 && count == times.len()).then_some(Track { node, times, keys, step })
+                })
+                .collect();
+            let seconds = tracks.iter().filter_map(|t| t.times.last()).fold(0.0, |a: f32, &b| a.max(b));
+            Clip { name: clip.name().unwrap_or("").to_string(), seconds, tracks }
+        });
+        let clips = clips.collect();
 
         // ponytail: one part with one picture; loop over the parts when a model has more
         let part = body.and_then(|m| m.primitives().next()).ok_or("no skinned mesh")?;
@@ -87,7 +167,42 @@ impl Skin {
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
         let mesh = world.add_mesh(mesh);
-        Ok(Skin { mesh, bones, rest, pulls, by: Mat4::IDENTITY })
+        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY })
+    }
+
+    /// The moves that `pose` and `bend` take to show clip `clip` at `t` seconds, going round again
+    /// past its end. With no such clip, those of the model at rest.
+    pub fn moves(&self, clip: usize, t: f32) -> Vec<Mat4> {
+        let mut moves = vec![Mat4::IDENTITY; self.bones.len()];
+        let Some(clip) = self.clips.get(clip) else { return moves };
+        let t = if clip.seconds > 0.0 { t.rem_euclid(clip.seconds) } else { 0.0 };
+        let mut now: Vec<_> = self.nodes.iter().map(|n| (n.size, n.turn, n.at)).collect();
+        for track in &clip.tracks {
+            // the keys either side of `t`, and how far it is from the one to the other
+            let next = track.times.partition_point(|&k| k <= t);
+            let (a, mut b) = (next.saturating_sub(1), next.min(track.times.len() - 1));
+            if track.step {
+                b = a;
+            }
+            let share = if a == b { 0.0 } else { (t - track.times[a]) / (track.times[b] - track.times[a]) };
+            let (size, turn, at) = &mut now[track.node];
+            match &track.keys {
+                Keys::Place(k) => *at = k[a].lerp(k[b], share),
+                Keys::Turn(k) => *turn = k[a].slerp(k[b], share).normalize(),
+                Keys::Size(k) => *size = k[a].lerp(k[b], share),
+            }
+        }
+        let back = self.by.inverse();
+        let mut places: Vec<Mat4> = Vec::with_capacity(self.nodes.len());
+        for (node, (size, turn, at)) in self.nodes.iter().zip(now) {
+            let above = node.parent.map_or(Mat4::IDENTITY, |p| places[p]);
+            let place = above * Mat4::from_scale_rotation_translation(size, turn, at);
+            places.push(place);
+            if let Some((bone, unrest)) = node.bone {
+                moves[bone] = self.by * place * unrest * back;
+            }
+        }
+        moves
     }
 
     /// Turn, size or move the whole model at rest, bones and skin. The mesh shows it from the next `pose`.
@@ -151,5 +266,85 @@ mod tests {
             assert!(Vec3::from_array(got.pos).distance(Vec3::from_array(want)) < 1e-6, "{:?} not {want:?}", got.pos);
         }
         assert!(Vec3::from_array(bent[1].normal).distance(-Vec3::X) < 1e-6, "normals turn with the skin");
+    }
+
+    /// Two bones, one above the other, under a node that is not a bone, and a clip of one second
+    /// that turns the upper one a quarter while the lower one's keys are held, not slid between.
+    #[test]
+    fn a_clip_moves_the_skin() {
+        const H: f32 = std::f32::consts::FRAC_1_SQRT_2;
+        let bind = |y: f32| Mat4::from_translation(Vec3::new(0.0, -y, -1.0)).to_cols_array();
+        let binds = [bind(0.0), bind(1.0)];
+        let parts: [&[u8]; 9] = [
+            bytemuck::cast_slice(&[[0.0f32, 0.0, 1.0], [0.0, 2.0, 1.0], [1.0, 1.0, 1.0]]),
+            bytemuck::cast_slice(&[[0.0f32, 0.0, 1.0]; 3]),
+            &[0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0],
+            bytemuck::cast_slice(&[[1.0f32, 0.0, 0.0, 0.0]; 3]),
+            bytemuck::cast_slice(&[0u16, 1, 2]),
+            bytemuck::cast_slice(&binds),
+            bytemuck::cast_slice(&[0.0f32, 1.0]),
+            bytemuck::cast_slice(&[[0.0f32, 0.0, 0.0, 1.0], [0.0, 0.0, H, H]]),
+            bytemuck::cast_slice(&[[0.0f32, 0.0, 0.0], [4.0, 0.0, 0.0]]),
+        ];
+        let (mut bin, mut views) = (Vec::new(), Vec::new());
+        for part in parts {
+            views.push(format!(r#"{{"buffer":0,"byteOffset":{},"byteLength":{}}}"#, bin.len(), part.len()));
+            bin.extend_from_slice(part);
+            bin.resize(bin.len().next_multiple_of(4), 0);
+        }
+        let name = format!("wayfire-clip-{}", std::process::id());
+        let shapes = [(5126, 3, "VEC3"), (5126, 3, "VEC3"), (5121, 3, "VEC4"), (5126, 3, "VEC4"), (5123, 3, "SCALAR"),
+            (5126, 2, "MAT4"), (5126, 2, "SCALAR"), (5126, 2, "VEC4"), (5126, 2, "VEC3")];
+        let accessors: Vec<String> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, (part, count, kind))| {
+                let bounds = if i == 0 { r#","min":[0,0,1],"max":[1,2,1]"# } else { "" };
+                format!(r#"{{"bufferView":{i},"componentType":{part},"count":{count},"type":"{kind}"{bounds}}}"#)
+            })
+            .collect();
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[0,1]}}],
+"nodes":[{{"mesh":0,"skin":0}},{{"translation":[0,0,1],"children":[2]}},{{"name":"low","children":[3]}},
+{{"name":"high","translation":[0,1,0]}}],
+"skins":[{{"joints":[2,3],"inverseBindMatrices":5}}],
+"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"NORMAL":1,"JOINTS_0":2,"WEIGHTS_0":3}},"indices":4}}]}}],
+"animations":[{{"name":"nod","channels":[{{"sampler":0,"target":{{"node":3,"path":"rotation"}}}},
+{{"sampler":1,"target":{{"node":2,"path":"translation"}}}}],
+"samplers":[{{"input":6,"output":7}},{{"input":6,"output":8,"interpolation":"STEP"}}]}}],
+"buffers":[{{"byteLength":{},"uri":"{name}.bin"}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+            bin.len(),
+            views.join(","),
+            accessors.join(",")
+        );
+        let folder = std::env::temp_dir();
+        let (file, data) = (folder.join(format!("{name}.gltf")), folder.join(format!("{name}.bin")));
+        std::fs::write(&file, json).expect("written");
+        std::fs::write(&data, bin).expect("written");
+        let mut world = World::new();
+        let skin = Skin::load(&mut world, &file);
+        std::fs::remove_file(&file).expect("removed");
+        std::fs::remove_file(&data).expect("removed");
+        let mut skin = skin.expect("a skin");
+        assert_eq!((skin.clips.len(), skin.clips[0].name.as_str(), skin.clips[0].seconds), (1, "nod", 1.0));
+        skin.transform(Mat4::from_scale(Vec3::splat(2.0)));
+
+        // half way round, twice the size
+        let want = [Vec3::new(0.0, 0.0, 2.0), Vec3::new(-H, 1.0 + H, 1.0) * 2.0, Vec3::new(H, 1.0 + H, 1.0) * 2.0];
+        let near = |got: &[Vec3]| got.iter().zip(want).all(|(g, w)| g.distance(w) < 1e-5);
+        for t in [0.5, 1.5, -0.5] {
+            let moves = skin.moves(0, t);
+            world.add_static("one", skin.mesh, Mat4::IDENTITY, None);
+            skin.bend(&mut world, "one", &moves);
+            // as the card does it: each of these vertices hangs on one bone
+            let card = world.mesh(skin.mesh).vertices.iter().zip([0, 1, 1]);
+            let card: Vec<Vec3> =
+                card.map(|(v, bone)| world.things[0].bones[bone].transform_point3(Vec3::from_array(v.pos))).collect();
+            assert!(near(&card), "drawn at {t}: {card:?} not {want:?}");
+        }
+        assert_eq!(skin.moves(1, 0.5), [Mat4::IDENTITY; 2], "no such clip is the rest");
+        skin.pose(&mut world, &skin.moves(0, 0.5));
+        let posed: Vec<Vec3> = world.mesh(skin.mesh).vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
+        assert!(near(&posed), "posed: {posed:?} not {want:?}");
     }
 }

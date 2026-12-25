@@ -44,6 +44,8 @@ pub(crate) enum Step {
     Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
+    /// Something for the game to know at its next step, by name.
+    Tell(String, String),
     /// The lines of text on screen.
     Read,
     /// Whether some line of text on screen holds these words.
@@ -189,6 +191,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 Step::Put { line: line_number, name: name.to_string(), at, turned, yaw: ahead.x.atan2(ahead.z) }
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
+            ["tell", name, what] => Step::Tell(name.to_string(), what.to_string()),
             ["shot", file, rest @ ..] => {
                 let (rest, raw) = match rest {
                     [rest @ .., "raw"] => (rest, true),
@@ -307,6 +310,12 @@ mod tests {
         let mut renderer = None;
         let (counts, line) = super::stats(&mut renderer, &world, (64, 64)).expect("a renderer");
         assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=4"), "{line}");
+        // where a card can time its passes, they come to no more than the whole frame
+        let ms = |name: &str| line.split(' ').find_map(|w| w.strip_prefix(name)?.strip_prefix('=')?.parse::<f32>().ok());
+        if let Some(scene) = ms("scene_ms") {
+            let passes = scene + ["shadow_ms", "far_shadow_ms", "corners_ms", "smooth_ms"].map(|n| ms(n).expect(n)).iter().sum::<f32>();
+            assert!(passes <= ms("ms").unwrap() + 0.5, "{line}");
+        }
     }
 
     #[test]
@@ -498,6 +507,9 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                 }
             }
             Step::Hour(hour) => world.hour = Some(*hour),
+            Step::Tell(name, what) => {
+                world.tell(name, what);
+            }
             Step::Mouse(at) => world.mouse = *at,
             Step::Drag(by) => world.drag_new += *by,
             Step::Tap(key) => {
@@ -629,10 +641,11 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
 /// pixel, one frame after another with no screen to wait for.
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
-    let (counts, ms) = r.measure(world, width, height, 30);
+    let (counts, ms, parts) = r.measure_passes(world, width, height, 30);
+    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
     let software = if r.software.is_some() { " software=true" } else { "" };
     let line = format!(
-        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{software}",
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{parts}{software}",
         world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
     );
     Some((counts, line))

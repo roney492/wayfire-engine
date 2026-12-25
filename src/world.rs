@@ -336,6 +336,8 @@ pub(crate) struct Thing {
     pub moved: bool,
     /// Where a skinned mesh's bones have gone, from `set_bones`; none is as the mesh stands.
     pub bones: Vec<Mat4>,
+    /// What a character's clothes have been through.
+    pub worn: crate::Worn,
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -642,6 +644,13 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
+    /// it changes.
+    pub weather: crate::Weather,
+    /// How far the rain has blown, and the snow.
+    pub(crate) blown: [Vec2; 2],
+    /// What a script's `tell` lines have said, until the game asks.
+    pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
     /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
@@ -868,7 +877,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default() });
         self.still += 1;
     }
 
@@ -877,7 +886,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -904,7 +913,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -1090,7 +1099,7 @@ impl World {
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default() });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -1165,7 +1174,7 @@ impl World {
     }
 
     /// A name no thing has is told, unless it is of one that has been removed.
-    fn unknown(&mut self, call: &str, name: &str) {
+    pub(crate) fn unknown(&mut self, call: &str, name: &str) {
         if !self.gone.contains(name) {
             self.mistake(format!("{call}: no thing named {name}"));
         }
@@ -1536,6 +1545,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
@@ -1567,6 +1577,9 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        while let Some((name, what)) = self.told.pop_first() {
+            self.mistake(format!("tell {name} {what}: the game does not ask for {name}"));
+        }
         if let Some(mut recorder) = self.recorder.take() {
             recorder.after_step(self);
             self.recorder = Some(recorder);
@@ -2053,6 +2066,12 @@ impl World {
             "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
             "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
+            "rain" => return Some(self.weather.rain),
+            "overcast" => return Some(self.weather.overcast),
+            "wet" => return Some(self.weather.wet),
+            "snow" => return Some(self.weather.snow),
+            "snowed" => return Some(self.weather.snowed),
+            "flash" => return Some(self.weather.flash),
             "camera.yaw" => return Some(degrees(self.camera.yaw)),
             "camera.pitch" => return Some(self.camera.pitch.to_degrees()),
             _ => {}
@@ -2072,6 +2091,10 @@ impl World {
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
+            "soak" => return found.map(|i| self.things[i].worn.soak),
+            "line" => return found.map(|i| self.things[i].worn.line),
+            "top" => return found.map(|i| self.things[i].worn.top),
+            "legs" => return found.map(|i| self.things[i].worn.legs),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -2116,6 +2139,15 @@ impl World {
         print.floats(&target.to_array());
         print.floats(&[self.camera.yaw, self.camera.pitch]);
         print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
+        // only what there is of it, so that dry weather leaves the fingerprint as it was
+        let wind = if self.weather.rain + self.weather.snow > 0.0 { self.weather.wind } else { Vec2::ZERO };
+        let weather = crate::Weather { wind, ..self.weather };
+        if weather != Default::default() {
+            print.text(&format!("{weather:?}"));
+        }
+        for thing in self.things.iter().filter(|t| t.worn != Default::default()) {
+            print.text(&format!("{} {:?}", thing.name, thing.worn));
+        }
         for lamp in &self.lamps {
             for v in [lamp.at, Vec3::from_array(lamp.color), lamp.room[0], lamp.room[1]] {
                 print.floats(&v.to_array());
@@ -2803,6 +2835,8 @@ mod tests {
             ("camera distance", |w| w.camera.distance = 8.0),
             ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
             ("hour", |w| w.hour = Some(2.0)),
+            ("the weather", |w| w.weather.rain = 0.5),
+            ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, ..Default::default() })),
             ("facing", |w| w.walkers[0].facing = 1.0),
             ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
             ("a model changed", |w| w.set_walker_model("player", 0)),

@@ -28,6 +28,11 @@ struct Frame {
     water: vec4f,                // its level, 1 when there is water, how many rings and contacts
     rings: array<vec4f, 48>,     // x, z, seconds old, strength: above zero it threw spray
     contacts: array<vec4f, 24>,  // x, z, how thick: where someone stands through the surface
+    open: mat4x4f,        // the rain's view of what it reaches
+    falling: vec4f,       // the way it falls; w is how many metres deep that view is
+    blown: vec4f,         // how far drops have blown along x and z, and flakes
+    weather: vec4f,       // the rain, how wet it is, the cloud, how dark by night or by cloud
+    haze: vec4f,          // how much thicker the haze is, seconds drops have fallen, snow in the air and lying
 }
 
 struct Limb {
@@ -43,11 +48,13 @@ struct Limb {
 @group(0) @binding(5) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
+@group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 
 const PI = 3.14159265;
 const BENDS = 8u;    // on thing.y, over the look
+const WORN = 16u;    // and this: what its clothes have been through is just before its bones
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -170,9 +177,33 @@ fn vs(in: In) -> Out {
     return stood(in);
 }
 
+struct SkinnedOut {
+    @builtin(position) clip: vec4f,
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) thing: vec2u,
+    @location(5) @interpolate(flat) worn: vec4f,  // wet up to this height, and all over
+    @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
+}
+
 @vertex
-fn vs_skinned(in: In, pull: Pull) -> Out {
-    return stood(bent(in, pull));
+fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
+    let at = stood(bent(in, pull));
+    var out: SkinnedOut;
+    out.clip = at.clip;
+    out.pos = at.pos;
+    out.normal = at.normal;
+    out.color = at.color;
+    out.uv = at.uv;
+    out.thing = at.thing;
+    if (in.thing.y & WORN) != 0u {
+        let worn = bones[pull.first - 1u];
+        out.worn = worn[0];
+        out.height = (in.pos.y - worn[1].x) / worn[1].y;
+    }
+    return out;
 }
 
 // ---- shadows ----
@@ -206,17 +237,23 @@ fn fs_shadow(in: ShadowOut) {
     }
 }
 
-// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture.
+// 1 in the sun, 0 in shadow, softened over nine samples of one square's depth picture. Each of the
+// nine is a blend of two by two texels, so they weigh four by four, by 1 - f, 1, 1 and f each way:
+// four samples set between those give the same.
 fn compared(clip: vec4f, layer: i32, bias: f32) -> f32 {
     let uv = clip.xy * vec2f(0.5, -0.5) + 0.5;
-    let texel = 1.0 / f32(textureDimensions(shadow_map).x);
-    var sum = 0.0;
-    for (var y = -1; y <= 1; y++) {
-        for (var x = -1; x <= 1; x++) {
-            let at = uv + vec2f(f32(x), f32(y)) * texel;
-            sum += textureSampleCompareLevel(shadow_map, shadow_smp, at, layer, clip.z - bias);
-        }
-    }
+    let size = f32(textureDimensions(shadow_map).x);
+    let place = uv * size - 0.5;
+    let f = fract(place);
+    let first = (floor(place) - 0.5 + 1.0 / (2.0 - f)) / size;
+    let last = (floor(place) + 1.5 + f / (1.0 + f)) / size;
+    let a = 2.0 - f;
+    let b = 1.0 + f;
+    let z = clip.z - bias;
+    let sum = textureSampleCompareLevel(shadow_map, shadow_smp, first, layer, z) * a.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(last.x, first.y), layer, z) * b.x * a.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, vec2f(first.x, last.y), layer, z) * a.x * b.y
+        + textureSampleCompareLevel(shadow_map, shadow_smp, last, layer, z) * b.x * b.y;
     return sum / 9.0;
 }
 
@@ -254,8 +291,9 @@ fn sky_at(d: vec3f) -> vec3f {
     if frame.zenith.w > 0.5 {
         return worked_sky(d);
     }
+    let grey = vec3f(0.33, 0.36, 0.41) * min(frame.sky_light.g * 1.7, 1.0) * (1.0 - 0.5 * frame.weather.w);
     let uv = vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
-    return textureSampleLevel(sky, smp, uv, 0.0).rgb;
+    return mix(textureSampleLevel(sky, smp, uv, 0.0).rgb, grey, frame.weather.z);
 }
 
 fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
@@ -264,7 +302,7 @@ fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
 
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
     let away = pos - frame.eye.xyz;
-    let fog = 1.0 - exp(-pow(length(away) * 0.0021, 1.6));
+    let fog = 1.0 - exp(-pow(length(away) * 0.0021 * (1.0 + frame.haze.x), 1.6));
     let flat_way = normalize(vec3f(away.x, 0.0, away.z));
     return mix(color, sky_at(normalize(flat_way + vec3f(0.0, 0.06, 0.0))), fog);
 }
@@ -311,6 +349,11 @@ fn under_water(pos: vec3f) -> f32 {
     return select(-1.0, frame.water.x - pos.y, frame.water.y > 0.5);
 }
 
+// The height of the water, or far below everything where there is none.
+fn water_level() -> f32 {
+    return select(-1e6, frame.water.x, frame.water.y > 0.5);
+}
+
 // The colour of deep water under this sky, as toned as what it is mixed with.
 fn murk() -> vec3f {
     let light = frame.sky_light.rgb * 1.2 + frame.sun_color.rgb * max(frame.sun.y, 0.0) * 0.4;
@@ -351,27 +394,101 @@ fn noise(p: vec2f) -> f32 {
     return mix(mix(hash(i), hash(i + vec2f(1.0, 0.0)), f.x), mix(hash(i + vec2f(0.0, 1.0)), hash(i + vec2f(1.0, 1.0)), f.x), f.y);
 }
 
-fn layer(uv: vec2f, n: i32) -> vec3f {
-    return textureSample(ground_color, smp, uv, n).rgb;
+// How a place in a picture changes across the screen, told so that it can be read inside an `if`.
+struct Spot {
+    at: vec2f,
+    dx: vec2f,
+    dy: vec2f,
 }
 
-fn bump(uv: vec2f, n: i32) -> vec3f {
-    return textureSample(ground_normal, smp, uv, n).rgb;
+// One picture's width to so many metres.
+fn layer(s: Spot, across: f32, n: i32) -> vec3f {
+    return textureSampleGrad(ground_color, smp, s.at / across, n, s.dx / across, s.dy / across).rgb;
+}
+
+fn bump(s: Spot, across: f32, n: i32) -> vec3f {
+    return textureSampleGrad(ground_normal, smp, s.at / across, n, s.dx / across, s.dy / across).rgb;
 }
 
 // The rock's relief from all three sides, as its colour is: what each side's normal map tilts, as
 // directions in the world. Projected from above only, it smears down a steep face.
 // `dx` and `dy` are how `pos` changes to the next pixel, so that it can be asked for on rock alone.
 fn crags(pos: vec3f, dx: vec3f, dy: vec3f, w: vec3f, across: f32) -> vec3f {
-    let x = textureSampleGrad(ground_normal, smp, pos.zy / across, 1, dx.zy / across, dy.zy / across).rgb * 2.0 - 1.0;
-    let y = textureSampleGrad(ground_normal, smp, pos.xz / across, 1, dx.xz / across, dy.xz / across).rgb * 2.0 - 1.0;
-    let z = textureSampleGrad(ground_normal, smp, pos.xy / across, 1, dx.xy / across, dy.xy / across).rgb * 2.0 - 1.0;
-    return vec3f(0.0, -x.y, x.x) * w.x + vec3f(y.x, 0.0, -y.y) * w.y + vec3f(z.x, -z.y, 0.0) * w.z;
+    var sum = vec3f(0.0);
+    if w.x > 0.004 {
+        let x = bump(Spot(pos.zy, dx.zy, dy.zy), across, 1) * 2.0 - 1.0;
+        sum += vec3f(0.0, -x.y, x.x) * w.x;
+    }
+    if w.y > 0.004 {
+        let y = bump(Spot(pos.xz, dx.xz, dy.xz), across, 1) * 2.0 - 1.0;
+        sum += vec3f(y.x, 0.0, -y.y) * w.y;
+    }
+    if w.z > 0.004 {
+        let z = bump(Spot(pos.xy, dx.xy, dy.xy), across, 1) * 2.0 - 1.0;
+        sum += vec3f(z.x, -z.y, 0.0) * w.z;
+    }
+    return sum;
 }
 
 struct Targets {
     @location(0) color: vec4f,
     @location(1) id: u32,
+}
+
+// ---- wet things ----
+
+// 1 where the rain would reach, 0 under a roof. Farther off than is known, all is open.
+fn open_above(pos: vec3f, normal: vec3f) -> f32 {
+    let at = frame.open * vec4f(pos + normal * 0.06, 1.0);
+    let edge = max(abs(at.x), abs(at.y));
+    let uv = at.xy * vec2f(0.5, -0.5) + 0.5;
+    let texel = 1.0 / f32(textureDimensions(open_map).x);
+    var sum = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let off = vec2f(f32(i & 1) - 0.5, f32(i >> 1u) - 0.5) * 3.0 * texel;
+        sum += textureSampleCompareLevel(open_map, shadow_smp, uv + off, at.z - 0.0003);
+    }
+    return mix(sum * 0.25, 1.0, smoothstep(0.9, 0.98, edge));
+}
+
+// What a film of water adds: the sky at a low angle, and the sun, over the surface's own colour.
+fn glossed(color: vec3f, pos: vec3f, normal: vec3f, film: f32) -> vec3f {
+    let view = normalize(frame.eye.xyz - pos);
+    var bounce = reflect(-view, normal);
+    bounce.y = abs(bounce.y);
+    let banks = toned(vec3f(0.03, 0.055, 0.04) * (frame.sky_light.rgb * 1.4 + frame.sun_color.rgb * 0.3));
+    let mirrored = mix(banks, sky_at(bounce), smoothstep(0.02, 0.25, bounce.y));
+    let mirror = (0.03 + 0.97 * pow(1.0 - max(dot(view, normal), 0.0), 5.0)) * film;
+    let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 60.0) * film * 0.12;
+    return mix(color, mirrored, mirror) + frame.sun_color.rgb * glint * sunlit(pos, normal);
+}
+
+// The slope of the rings that drops make on standing water: one at a time in each square of two
+// grids laid across each other.
+fn dimpled(p: vec2f) -> vec2f {
+    var slope = vec2f(0.0);
+    for (var k = 0; k < 2; k++) {
+        let q = p * 3.1 + f32(k) * vec2f(0.5, 0.37);
+        let cell = floor(q);
+        let turn = frame.haze.y * 1.5 + hash(cell + f32(k) * 57.0);
+        let seed = cell + floor(turn) * vec2f(13.0, 31.0);
+        let off = q - cell - 0.5 - (vec2f(hash(seed), hash(seed + vec2f(3.0, 5.0))) - 0.5) * 0.3;
+        let age = fract(turn);
+        let out_by = length(off) - age * 0.36;
+        let there = step(hash(seed + vec2f(7.0, 1.0)), frame.weather.x);
+        slope += off / max(length(off), 0.02) * cos(out_by * 60.0) * exp(-out_by * out_by * 400.0) * (1.0 - age) * there;
+    }
+    return slope;
+}
+
+const SNOW = vec3f(0.5, 0.53, 0.59);
+
+// The share of a place that this much snow hides: every spot has an amount that it goes white at, and what
+// leans needs more. `up` is how far it faces up.
+fn settled(much: f32, p: vec2f, up: f32) -> f32 {
+    let holds_out = (noise(p * 0.4) * 2.0 + noise(p * 2.9)) / 3.0;
+    let left = much * 1.2 - 0.1 - max(0.8 - up, 0.0) * 4.0;
+    return smoothstep(-0.1, 0.1, left - holds_out);
 }
 
 // Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
@@ -391,25 +508,47 @@ fn fs_ground(in: Out) -> Targets {
         ripples_of_light += (lines - 0.1) * exp(-under * 1.1) * smoothstep(0.0, 0.2, under);
         p += sway * 0.22 * min(under, 1.0);
     }
+    let dx = dpdx(pos);
+    let dy = dpdy(pos);
+    let top = Spot(p, dpdx(p), dpdy(p));
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
-    var moss = mix(layer(p / 6.0, 0), layer(p / 37.0, 0), 0.45);
+    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
+    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
+    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
+    // each picture is only read where some of it shows
+    let covered = sandy >= 1.0 || snowy >= 1.0;
+    var moss = vec3f(0.0);
+    if !covered {
+        moss = mix(layer(top, 6.0, 0), layer(top, 37.0, 0), 0.45);
+    }
     moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
     // the picture from above is the one most stretched on a face, so it gives way first
     var w = pow(max(abs(base) - vec3f(0.0, 0.25, 0.0), vec3f(0.0)), vec3f(8.0));
     w /= w.x + w.y + w.z;
-    let near_rock = layer(pos.zy / 11.0, 1) * w.x + layer(p / 11.0, 1) * w.y + layer(pos.xy / 11.0, 1) * w.z;
-    let far_rock = layer(pos.zy / 47.0, 1) * w.x + layer(p / 47.0, 1) * w.y + layer(pos.xy / 47.0, 1) * w.z;
-    let rock = mix(near_rock, far_rock, 0.45) * 0.72;
-    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
-    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
-    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
     // rock has ledges as broad as a house, grain a hand can feel, and the level beds it was laid
     // down in: the same picture drawn out sideways
     var broken = vec3f(0.0);
-    let dx = dpdx(pos);
-    let dy = dpdy(pos);
-    if rocky > 0.0 {
+    var rock = vec3f(0.0);
+    if rocky > 0.0 && !covered {
+        let east = Spot(pos.zy, dx.zy, dy.zy);
+        let south = Spot(pos.xy, dx.xy, dy.xy);
+        // a side that hardly counts is not read: on most faces that leaves one or two of three
+        var near_rock = vec3f(0.0);
+        var far_rock = vec3f(0.0);
+        if w.x > 0.004 {
+            near_rock += layer(east, 11.0, 1) * w.x;
+            far_rock += layer(east, 47.0, 1) * w.x;
+        }
+        if w.y > 0.004 {
+            near_rock += layer(top, 11.0, 1) * w.y;
+            far_rock += layer(top, 47.0, 1) * w.y;
+        }
+        if w.z > 0.004 {
+            near_rock += layer(south, 11.0, 1) * w.z;
+            far_rock += layer(south, 47.0, 1) * w.z;
+        }
+        rock = mix(near_rock, far_rock, 0.45) * 0.72;
         let bed = vec3f(0.3, 1.0, 0.3);
         broken = crags(pos, dx, dy, w, 11.0) + crags(pos, dx, dy, w, 2.3) * 0.6 + crags(pos, dx, dy, w, 37.0) * 1.3
             + crags(pos * bed, dx * bed, dy * bed, w, 4.5) * 1.2;
@@ -419,22 +558,67 @@ fn fs_ground(in: Out) -> Targets {
     var stone = mix(rock, moss * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
     var color = mix(moss, stone, rocky);
-    color = mix(color, layer(p / 4.0, 2) * 0.8, sandy);
-    color = mix(color, layer(p / 8.0, 3), snowy);
+    if sandy > 0.0 {
+        color = mix(color, layer(top, 4.0, 2) * 0.8, sandy);
+    }
+    if snowy > 0.0 {
+        color = mix(color, layer(top, 8.0, 3), snowy);
+    }
 
     // moss, sand and snow lie on what is level enough, and are tilted from above
-    var tilt = mix(bump(p / 6.0, 0), bump(p / 11.0, 1), rocky);
-    tilt = mix(tilt, bump(p / 4.0, 2), sandy);
-    tilt = mix(tilt, bump(p / 8.0, 3), snowy) * 2.0 - 1.0;
+    var tilt = vec3f(0.5, 0.5, 1.0);
+    if rocky < 1.0 && !covered {
+        tilt = bump(top, 6.0, 0);
+    }
+    if rocky > 0.0 && !covered {
+        tilt = mix(tilt, bump(top, 11.0, 1), rocky);
+    }
+    if sandy > 0.0 {
+        tilt = mix(tilt, bump(top, 4.0, 2), sandy);
+    }
+    if snowy > 0.0 {
+        tilt = mix(tilt, bump(top, 8.0, 3), snowy);
+    }
+    tilt = tilt * 2.0 - 1.0;
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;
     let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
-    let normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
+    var normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
+    // the dips of the ground, askew to its squares
+    let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);
+    var fresh = 0.0;
+    if frame.haze.w > 0.0 && pos.y > water_level() {
+        let shore = 1.0 - smoothstep(0.0, 0.5, pos.y - water_level());
+        fresh = settled(frame.haze.w - shore, p, base.y) * open_above(pos, base);
+        color = mix(color, SNOW, fresh);
+        normal = normalize(mix(normal, base, fresh * 0.8));
+    }
 
-    let albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
+    var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
+    // rain darkens the ground and makes it shine; water stands in the level hollows
+    var wet = 0.0;
+    var puddle = 0.0;
+    if frame.weather.y > 0.0 && under <= 0.0 {
+        wet = frame.weather.y * open_above(pos, base) * (1.0 - fresh);
+        // the dips fill from the deepest as it gets wetter, and what slopes holds less
+        let dip = noise(askew * 0.45) * 0.62 + noise(askew * 1.9 + 7.0) * 0.38;
+        let spills = (1.0 - smoothstep(0.97, 1.0, base.y)) * 0.5;
+        puddle = smoothstep(0.0, 0.09, dip - spills - 0.6 - (1.0 - wet) * 0.4);
+        albedo *= (1.0 - 0.4 * wet) * (1.0 - 0.5 * puddle);
+        var still = vec3f(0.0, 1.0, 0.0);
+        if puddle > 0.0 && frame.weather.x > 0.0 && distance(pos, frame.eye.xyz) < 25.0 {
+            let ring = dimpled(p) * 0.35;
+            still = normalize(vec3f(-ring.x, 1.0, -ring.y));
+        }
+        normal = normalize(mix(normal, still, puddle));
+    }
+    var shown = toned(lit(albedo, normal, pos, 0.0));
+    if wet > 0.0 {
+        shown = glossed(shown, pos, normal, mix(wet * 0.3, 1.0, puddle));
+    }
     var out: Targets;
-    out.color = vec4f(hazed(drowned(toned(lit(albedo, normal, pos, 0.0)), pos), pos), 1.0);
+    out.color = vec4f(hazed(drowned(shown, pos), pos), 1.0);
     out.id = in.thing.x;
     return out;
 }
@@ -443,6 +627,15 @@ fn fs_ground(in: Out) -> Targets {
 
 @fragment
 fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    return meshed(in, front, vec4f(0.0), 0.0);
+}
+
+@fragment
+fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
+    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing), front, in.worn, in.height);
+}
+
+fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
     let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
     let dp1 = dpdx(in.pos);
@@ -457,7 +650,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let look = in.thing.y & 7u;
     var color: vec3f;
     if look == 3u {  // grass: darker at the root, lit as the ground it stands on
-        let albedo = in.color * mix(0.45, 1.35, in.uv.y);
+        let albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - 0.3 * frame.weather.y);
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
     } else {
         var normal = normalize(in.normal);
@@ -467,7 +660,25 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
         normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
-        color = toned(lit(texel.rgb * in.color, normal, in.pos, through));
+        var film = 0.0;
+        var white = 0.0;  // the share of it that snow hides
+        if (in.thing.y & WORN) != 0u {
+            // wet through, or up to a ragged line
+            let edge = worn.x + (noise(in.uv * 90.0) - 0.5) * 0.06;
+            film = max(worn.y, select(0.0, smoothstep(0.02, -0.02, height - edge), worn.x > 0.0));
+            let weave = in.uv * 100.0;
+            white = max(settled(worn.z, weave, normal.y + 0.3), settled(worn.w - height * 3.0, weave, 1.0));
+        } else if look == 0u && frame.weather.y + frame.haze.w > 0.0 && normal.y > 0.2 && through == 0.0 {
+            let open = open_above(in.pos, normal);
+            film = frame.weather.y * smoothstep(0.2, 0.7, normal.y) * open * 0.8;
+            white = settled(frame.haze.w, in.pos.xz * 2.0, normal.y) * open;
+        }
+        film *= 1.0 - white;
+        let own = mix(texel.rgb * in.color * (1.0 - 0.45 * film), SNOW, white);
+        color = toned(lit(own, normal, in.pos, through));
+        if film > 0.0 {
+            color = glossed(color, in.pos, normal, film * 0.5);
+        }
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
@@ -489,7 +700,7 @@ fn fs_glass(in: Out) -> Targets {
     var color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
     var cover = mix(0.25, 1.0, mirror);
     if in.thing.y == 6u {  // a lamp behind it
-        let glow = smoothstep(0.25, 1.0, frame.horizon.w);
+        let glow = smoothstep(0.25, 1.0, frame.weather.w);
         color = mix(color, vec3f(1.0, 0.62, 0.28), 0.85 * glow);
         cover = max(cover, 0.8 * glow);
     }
@@ -597,6 +808,11 @@ fn fs_water(in: Out) -> Targets {
     foam += (1.0 - smoothstep(0.01, 0.11, lap)) * smoothstep(-0.05, 0.6, ragged + 0.3 * sin(depth * 60.0 - t * 2.6)) * 0.8;
     foam = clamp(foam, 0.0, 1.0);
 
+    if frame.weather.x > 0.0 && away < 25.0 {
+        let ring = dimpled(p);
+        slope += ring * 0.25;
+        crest += (ring.x + ring.y) * 0.5;
+    }
     let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let sun = sunlit(in.pos, vec3f(0.0, 1.0, 0.0));
     var color: vec3f;
@@ -682,6 +898,154 @@ fn fs_spray(in: SprayOut) -> Targets {
     return out;
 }
 
+// ---- rain ----
+
+const RAIN_BOX = 24.0;   // sides of the box round the eye that drops fall in, and how tall it is
+const RAIN_TALL = 16.0;
+const STREAK = 0.6;
+
+struct DropOut {
+    @builtin(position) clip: vec4f,
+    @location(0) across: vec2f,  // from side to side, and along from the tail to the head
+    @location(1) cover: f32,
+    @location(2) pos: vec3f,
+    @location(3) @interpolate(flat) flake: u32,  // round and white, and not a streak
+}
+
+fn no_drop() -> DropOut {
+    var out: DropOut;
+    out.clip = vec4f(0.0, 0.0, 0.0, 1.0);  // a triangle of no size
+    return out;
+}
+
+// A thin strip from `tail` to `head`, turned to the eye. One finer than a pixel is drawn a pixel
+// wide and as much fainter, so that it does not sparkle.
+fn strip(tail: vec3f, head: vec3f, corner: vec2f, cover: f32) -> DropOut {
+    let far = distance(head, frame.eye.xyz);
+    let half = max(0.0045, far * 0.0007);
+    let side = normalize(cross(head - tail, head - frame.eye.xyz) + vec3f(1e-6, 0.0, 0.0));
+    var out: DropOut;
+    out.pos = mix(tail, head, corner.y) + side * corner.x * half;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    // one by the lens would be a bar, and the last ones off thin out
+    out.cover = cover * 0.0045 / half * smoothstep(0.6, 4.0, far) * smoothstep(RAIN_BOX * 0.5, RAIN_BOX * 0.36, far);
+    return out;
+}
+
+fn corner_of(i: u32) -> vec2f {
+    var corners = array<vec2f, 6>(vec2f(-1.0, 0.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0),
+                                  vec2f(-1.0, 0.0), vec2f(1.0, 1.0), vec2f(-1.0, 1.0));
+    return corners[i % 6u];
+}
+
+fn wrapped(x: vec3f, size: vec3f) -> vec3f {
+    return x - floor(x / size) * size;
+}
+
+// How many metres of the way down are left from here to whatever the rain strikes on this line;
+// below zero under a roof.
+fn left_to_fall(p: vec3f) -> f32 {
+    let at = frame.open * vec4f(p, 1.0);
+    let side = f32(textureDimensions(open_map).x);
+    let spot = vec2i((at.xy * vec2f(0.5, -0.5) + 0.5) * side);
+    if any(spot < vec2i(0)) || any(spot >= vec2i(i32(side))) {
+        return -1.0;
+    }
+    return (textureLoad(open_map, spot, 0) - at.z) * frame.falling.w;
+}
+
+// Each drop is at its own place in a box that repeats without end; the one drawn is that nearest
+// the eye, so drops stay on their lines however the eye moves.
+@vertex
+fn vs_drop(@builtin(vertex_index) i: u32) -> DropOut {
+    let n = f32(i / 6u);
+    let size = vec3f(RAIN_BOX, RAIN_TALL, RAIN_BOX);
+    // quarters of a metre a second, so that all have fallen whole boxes when the time starts again
+    let speed = 10.0 + floor(hash(vec2f(n, 1.0)) * 8.0) * 0.25;
+    let start = vec3f(hash(vec2f(n, 2.0)), hash(vec2f(n, 3.0)), hash(vec2f(n, 4.0))) * size;
+    let gone = vec3f(frame.blown.x, -speed * frame.haze.y, frame.blown.y);
+    let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
+    let head = low + wrapped(start + gone - low, size);
+    if left_to_fall(head) < 0.0 || head.y < water_level() {
+        return no_drop();
+    }
+    return strip(head - frame.falling.xyz * STREAK, head, corner_of(i), 0.34);
+}
+
+// Where drops strike, on whatever is topmost there: three flicks thrown up, soon gone.
+@vertex
+fn vs_strike(@builtin(vertex_index) i: u32) -> DropOut {
+    const LIFE = 0.14;
+    let n = f32(i / 18u);
+    let turn = frame.haze.y / LIFE + hash(vec2f(n, 5.0));
+    let seed = vec2f(n, 6.0 + 8.0 * floor(turn));
+    let age = fract(turn) * LIFE;
+    let size = vec3f(RAIN_BOX);
+    let low = frame.eye.xyz - size * 0.5;
+    var at = low + wrapped(vec3f(hash(seed), 0.0, hash(seed + vec2f(0.0, 1.0))) * RAIN_BOX - low, size);
+    at.y = frame.eye.y;
+    let down = left_to_fall(at);
+    at += frame.falling.xyz * down;
+    if at.y < water_level() {
+        at -= frame.falling.xyz * (water_level() - at.y) / -frame.falling.y;
+    }
+    if abs(down) > 60.0 {
+        return no_drop();
+    }
+    let one = seed + vec2f(f32(i / 6u % 3u) * 8191.0, 2.0);
+    let kick = vec3f(hash(one) * 1.3 - 0.65, 0.8 + hash(one + vec2f(0.0, 1.0)) * 0.6, hash(one + vec2f(0.0, 2.0)) * 1.3 - 0.65);
+    let pos = at + kick * age - vec3f(0.0, 4.9 * age * age - 0.01, 0.0);
+    let way = normalize(kick - vec3f(0.0, 9.8 * age, 0.0));
+    return strip(pos - way * 0.0275, pos + way * 0.0275, corner_of(i), 0.55);
+}
+
+const SNOW_BOX = 32.0;
+
+// Flakes fall the same way, slowly, and wander.
+@vertex
+fn vs_flake(@builtin(vertex_index) i: u32) -> DropOut {
+    let n = f32(i / 6u);
+    let size = vec3f(SNOW_BOX, RAIN_TALL, SNOW_BOX);
+    let speed = 1.0 + floor(hash(vec2f(n, 31.0)) * 7.0) * 0.125;
+    let start = vec3f(hash(vec2f(n, 32.0)), hash(vec2f(n, 33.0)), hash(vec2f(n, 34.0))) * size;
+    let gone = vec3f(frame.blown.z, -speed * frame.haze.y, frame.blown.w);
+    let low = frame.eye.xyz - size * vec3f(0.5, 0.4, 0.5);
+    var at = low + wrapped(start + gone - low, size);
+    let own = hash(vec2f(n, 35.0)) * 2.0 * PI;
+    at += vec3f(sin(frame.sun.w * 1.2 + own), 0.0, cos(frame.sun.w * 0.9 + own * 2.0)) * 0.35;
+    if left_to_fall(at) < 0.0 || at.y < water_level() {
+        return no_drop();
+    }
+    let far = distance(at, frame.eye.xyz);
+    let half = max(0.022 + 0.012 * hash(vec2f(n, 36.0)), far * 0.0012);
+    let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)));
+    let up = normalize(cross(right, at - frame.eye.xyz));
+    let corner = corner_of(i) * vec2f(1.0, 2.0) - vec2f(0.0, 1.0);
+    var out: DropOut;
+    out.pos = at + (right * corner.x + up * corner.y) * half;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = corner;
+    out.cover = 0.9 * smoothstep(0.5, 2.5, far) * smoothstep(SNOW_BOX * 0.5, SNOW_BOX * 0.36, far);
+    out.flake = 1u;
+    return out;
+}
+
+@fragment
+fn fs_drop(in: DropOut) -> Targets {
+    let along = min(in.across.y / 0.7, (1.0 - in.across.y) / 0.3);
+    var cover = in.cover * along * (1.0 - in.across.x * in.across.x * 0.6);
+    if in.flake == 1u {
+        cover = in.cover * smoothstep(1.0, 0.35, length(in.across));
+    }
+    let light = (frame.sky_light.rgb * 1.3 + frame.sun_color.rgb * 0.4) * (1.0 - 0.75 * frame.horizon.w);
+    let color = toned(select(vec3f(0.72, 0.76, 0.8), vec3f(1.0, 1.02, 1.07), in.flake == 1u) * light);
+    var out: Targets;
+    out.color = vec4f(hazed(color, in.pos) * cover, cover);
+    out.id = 0u;
+    return out;
+}
+
 // ---- the sky behind everything ----
 
 struct SkyOut {
@@ -706,21 +1070,25 @@ fn fs_sky(in: SkyOut) -> Targets {
     if frame.zenith.w > 0.5 {
         let night = frame.horizon.w;
         // the sun, or at night the moon, where the light comes from
-        color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2);
+        let over = frame.weather.z;
+        let clear = 1.0 - over;  // what the cloud leaves of sun, moon and stars
+        color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2) * clear;
         // until the moon has taken over, the light comes from the sun's side and there is no moon there
         let moon = night * f32(dot(frame.sun.xyz, frame.real_sun.xyz) < 0.0);
-        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * moon);
+        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * moon * clear);
         let cell = floor(d * 220.0);
         // one in a few hundred cells of the sky holds a star, round about the cell's middle
         let off = d * 220.0 - cell - 0.5;
         let dot_of = 1.0 - smoothstep(0.2, 0.45, length(off - d * dot(off, d)));
         let star = step(0.9975, hash(vec2f(cell.x + cell.z * 449.0, cell.y))) * dot_of;
-        color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4);
+        color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4 * clear);
         // drifting cloud
         let p = d.xz / (max(d.y, 0.0) + 0.12) * 1.3 + vec2f(frame.sun.w * 0.012, 0.0);
         let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
-        let cloud = smoothstep(0.52, 0.8, thick) * smoothstep(0.0, 0.2, d.y);
-        color = mix(color, frame.horizon.rgb + frame.sun_color.rgb * 0.16, cloud * 0.8);
+        let cloud = smoothstep(0.52 - 0.6 * over, 0.8 - 0.7 * over, thick) * smoothstep(0.0, 0.2, d.y);
+        // a whole sheet of it is lighter where it is thin
+        let sheet = mix(1.0, 1.3 - 0.6 * thick, over);
+        color = mix(color, (frame.horizon.rgb + frame.sun_color.rgb * 0.16) * sheet, cloud * mix(0.8, 1.0, over));
     }
     let sunk = under_water(frame.eye.xyz);
     if sunk > 0.0 {

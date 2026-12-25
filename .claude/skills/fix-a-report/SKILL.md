@@ -1,6 +1,6 @@
 ---
 name: fix-a-report
-description: Fix a bug a player reported with F8, or a crash, from its folder in reports/. Use when asked to fix "the bug I just reported", a report by number, or when a game left a report behind.
+description: Fix a bug a player reported with F8, or a crash, in a Wayfire Engine game, from its folder in reports/. Use when asked to fix "the bug I just reported", a report by number, or when a game left a report behind.
 ---
 
 # Fix a report

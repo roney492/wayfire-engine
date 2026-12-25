@@ -8,7 +8,8 @@ description: Run a Wayfire Engine game from a text script with no window, or pla
 Do not judge a change by eye in the window. Write a script, run it, read the text.
 
 ```sh
-cargo run --release --example valley -- --run examples/valley/walk.txt
+cargo run --release -- --run test.txt                                    # a game in its own folder
+cargo run --release --example valley -- --run examples/valley/walk.txt  # in the engine's folder
 ```
 
 Without `--run` a window opens. A scripted or live run gets an empty save folder, never the player's.
@@ -29,8 +30,8 @@ A mistake is something the engine names and goes round: an `error:` line on stde
 
 ## A live world
 
-With the `wayfire` MCP server (`.mcp.json`; its source is `cli/`) the world stays loaded between calls, so try
-things a few lines at a time instead of running a whole script again.
+With the `wayfire` MCP server (from the game's `.mcp.json` or the Wayfire plugin) the world stays loaded between
+calls, so try things a few lines at a time instead of running a whole script again.
 
 - `play`: script lines, the words below. A `shot` comes back as a picture; `640x360` is enough.
 - `build`: after an edit. Compiles, plays the same lines in a fresh world and names the first line whose
@@ -47,7 +48,7 @@ have, keeps what was done before it. Replay leaves out `shot` lines.
 
 ## Script words
 
-One per line; `#` starts a comment. The parser is `src/script.rs`.
+One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 
 | Line | Does |
 |---|---|
@@ -180,4 +181,5 @@ for what it does. `look`, `shot` and `stats` load the graphics card. PNG files i
 1. Write the shortest script that reaches it, with an `expect` that the bug breaks.
 2. Run it and get exit code 1. If it passes, it does not reach the bug yet: add `print` and `look`.
 3. Fix, run again: exit code 0 and `warnings=0`.
-4. Run `examples/valley/walk.txt` as well, and keep the new script next to the game.
+4. Run the game's other scripts as well (`test.txt`; in the engine, `examples/valley/walk.txt`), and keep the new
+   script next to the game.

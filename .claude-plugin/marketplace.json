@@ -1,0 +1,17 @@
+{
+  "name": "wayfire-engine",
+  "description": "Wayfire Engine's plugin for Claude Code.",
+  "owner": { "name": "roney492" },
+  "plugins": [
+    {
+      "name": "wayfire",
+      "description": "Make a 3D game on Wayfire Engine and test it without watching: skills, and an MCP server that plays the game. Needs the wayfire program: cargo install --git https://github.com/roney492/wayfire-engine wayfire",
+      "homepage": "https://github.com/roney492/wayfire-engine",
+      "license": "Apache-2.0",
+      "source": "./.claude/skills",
+      "strict": false,
+      "skills": ["./first-game", "./build-a-game", "./playtest", "./fix-a-report", "./port-a-godot-game"],
+      "mcpServers": { "wayfire": { "command": "wayfire", "args": ["mcp"] } }
+    }
+  ]
+}

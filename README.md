@@ -28,13 +28,14 @@
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
-| 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn |
+| 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
+| 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
 | 🌊 **Water** | Moving waves over a bed that shows through and fades with depth, mirrored sky, foam at the shores, rings and spray round whoever wades or whatever falls in, and wading slows them |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -344,7 +345,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `expect image "coin"`, `expect no image "coin"` | the same for a picture of that name |
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
-| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws |
+| `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
 | `hour 21.5` | set the time of day |

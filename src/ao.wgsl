@@ -1,6 +1,6 @@
 // Corners: how much of the sky each pixel can see past the things near it, from the depth picture
-// alone. `fs` writes that to a picture of its own; `fs_smooth` averages it and multiplies the
-// average over the finished frame.
+// alone. `fs` writes that to a picture of its own, beside what the pixel's depth leaves of one;
+// `fs_smooth` averages it and multiplies the average over the finished frame.
 // In the window the depth picture is many-sampled, so render.rs renames its type below.
 
 struct Frame {  // the start of shader.wgsl's
@@ -87,14 +87,18 @@ fn open_share(pixel: vec2f, size: vec2f) -> f32 {
 
 @fragment
 fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    return vec4f(vec3f(open_share(at.xy, vec2f(textureDimensions(depth)))), 1.0);
+    let left = 1.0 - textureLoad(depth, vec2i(at.xy), 0);
+    return vec4f(open_share(at.xy, vec2f(textureDimensions(depth))), left, 0.0, 1.0);
 }
 
 @fragment
 fn fs_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
-    let limit = vec2i(textureDimensions(depth)) - 1;
-    let d = textureLoad(depth, p, 0);
+    let limit = vec2i(textureDimensions(shade)) - 1;
+    let left = textureLoad(shade, p, 0).g;
+    if left <= 0.0 {
+        return vec4f(1.0);  // sky
+    }
     var sum = 0.0;
     var count = 0.0;
     for (var y = -2; y < 2; y++) {
@@ -102,8 +106,9 @@ fn fs_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
             let q = clamp(p + vec2i(x, y), vec2i(0), limit);
             // only of the same surface: what is left of the depth goes as one over the distance,
             // so this is a twenty-fifth of the distance
-            if abs(textureLoad(depth, q, 0) - d) <= 0.04 * (1.0 - d) {
-                sum += textureLoad(shade, q, 0).r;
+            let there = textureLoad(shade, q, 0).rg;
+            if abs(there.g - left) <= 0.04 * left {
+                sum += there.r;
                 count += 1.0;
             }
         }

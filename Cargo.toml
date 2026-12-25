@@ -6,6 +6,10 @@ license = "Apache-2.0"
 description = "A small 3D game engine whose runs can be scripted and checked without watching"
 repository = "https://github.com/roney492/wayfire-engine"
 
+# `wayfire mcp`, the server a coding agent plays a game through
+[workspace]
+members = ["cli"]
+
 [dependencies]
 ab_glyph = "0.2"
 bytemuck = { version = "1", features = ["derive"] }

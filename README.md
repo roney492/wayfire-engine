@@ -55,6 +55,34 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/build-a-game` | make a world with the `World` API |
 | `/measure` | memory and frame cost against the scoreboard |
 
+## A world that stays live, over MCP
+
+[`cli/`](cli) is an MCP server, with `serde_json` as its one dependency, through which an agent plays the
+game it is working on:
+
+| Tool | Does |
+|---|---|
+| `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
+| `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
+| `rewind` | goes back to a frame |
+| `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |
+
+A panic, or code that does not compile, leaves the server running. A scripted or live run gets an empty save
+folder, so it does not touch a player's saves (of a game that finds its folder with
+`wayfire_engine::data_dir`, `APPDATA` or `HOME`).
+
+This repo's `.mcp.json` starts it on the valley: run `cargo build --release -p wayfire` once, open the repo in
+Claude Code and approve the server. A game in its own folder next to the engine has this `.mcp.json`:
+
+```json
+{"mcpServers": {"wayfire": {"command": "cargo",
+  "args": ["run", "--release", "-q", "--manifest-path", "../wayfire-engine/cli/Cargo.toml", "--", "mcp"]}}}
+```
+
+Measured on the valley on one Windows PC: `walk.txt` (490 frames) as a fresh `--run` takes 3.6 s; in a live
+world one more line takes 0.03 s, and `build` after touching the game, playing all 491 frames again, 11.5 to
+11.9 s.
+
 ## Tests that answer in text
 
 ```text
@@ -109,7 +137,7 @@ git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
-cargo test --release --all-targets
+cargo test --release --workspace --all-targets
 ```
 
 | Key | Does |

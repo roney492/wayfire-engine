@@ -6,7 +6,8 @@ text script with no window and answers in text.
 ## Layout
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
-- `src/script.rs` script words and their output
+- `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
+- `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
@@ -20,7 +21,8 @@ text script with no window and answers in text.
 
 ```sh
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
-cargo test --release --all-targets
+cargo test --release --workspace --all-targets
+cargo test --release -p wayfire -- --include-ignored                    # the server, with a game through it
 cargo run --release --example valley                                    # play (opens a window)
 ```
 

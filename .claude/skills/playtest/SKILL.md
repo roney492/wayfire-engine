@@ -1,6 +1,6 @@
 ---
 name: playtest
-description: Run a Wayfire Engine game from a text script with no window and read what happened. Use to check any change to the game or engine, to reproduce or fix a bug, or to find out what is on screen.
+description: Run a Wayfire Engine game from a text script with no window, or play it live over MCP, and read what happened. Use to check any change to the game or engine, to reproduce or fix a bug, or to find out what is on screen.
 ---
 
 # Playtest
@@ -11,10 +11,27 @@ Do not judge a change by eye in the window. Write a script, run it, read the tex
 cargo run --release --example valley -- --run examples/valley/walk.txt
 ```
 
-Without `--run` a window opens.
+Without `--run` a window opens. A scripted or live run gets an empty save folder, never the player's.
 
 Exit code: 0 every `expect` held, 1 one did not, 2 the script or a `shot` could not be used.
 **A `warn` line alone still exits 0**, so put `expect clips 0` in every script.
+
+## A live world
+
+With the `wayfire` MCP server (`.mcp.json`; its source is `cli/`) the world stays loaded between calls, so try
+things a few lines at a time instead of running a whole script again.
+
+- `play`: script lines, the words below. A `shot` comes back as a picture; `640x360` is enough.
+- `build`: after an edit. Compiles, plays the same lines in a fresh world and names the first line whose
+  result differs: expected where you changed behaviour, a bug anywhere else. The old world stays while the
+  code does not compile. `resume: false` starts afresh.
+- `rewind`: to a frame, by playing the lines again up to it.
+- `status`, `stop`.
+
+The lines played are a script: `status` says where `played.txt` is. Copy it next to the game and add `expect`s
+to keep it as a test. A panic ends the world and not the server: the next `play` starts a fresh one, and
+`rewind` brings back a frame from before. A line the world refuses, such as a `put` of a name it does not
+have, keeps what was done before it. Replay leaves out `shot` lines.
 
 ## Script words
 

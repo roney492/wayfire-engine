@@ -4,3 +4,4 @@
 bench/godot/.godot/
 bench/*.txt
 *.uid
+/examples/_*/

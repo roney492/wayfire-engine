@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "wayfire": {
+      "command": "cargo",
+      "args": ["run", "--release", "-q", "--manifest-path", "cli/Cargo.toml", "--", "mcp", "--example", "valley"]
+    }
+  }
+}

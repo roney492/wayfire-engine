@@ -64,7 +64,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
 once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
 `paused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
-`camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`), and, after a `stats`, `triangles` and `draws`. A mistyped
+`camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -114,6 +114,9 @@ done frames=490 expects=6 failed=0 warnings=0 state=f82e9e443dec82f8
   game says `allow("through", name)` for what is meant, as a tool in a hand.
 - `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
+- `warn frame=N kind=upright a=anna at=x,y,z slope=NN`: a walker stands on its feet on ground steeper than 42 degrees
+  for half a second. A walker with `set_limbs` is on all fours only if one of them reaches up the face to the ground;
+  the game says `allow("upright", name)` for one that is meant to.
 - `text`: `at` is the line's left top corner on the 1280x720 screen, `size` its em.
 - `state=`: a fingerprint of where every thing is. The same script on the same build gives the same one, so
   a change that should not alter behaviour must leave it alone.

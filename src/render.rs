@@ -20,6 +20,8 @@ const NEAR_PEOPLE: f32 = 45.0;
 const LIMBS: usize = 128;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// How open each pixel's corner is, before it is smoothed.
+const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 const TEXTURE: u32 = 1024;
 const SHADOW_MAP: u32 = 2048;
 /// Half the width of the two squares round the player that shadows are drawn for, in metres:
@@ -206,7 +208,10 @@ pub struct Renderer {
     uniforms: wgpu::Buffer,
     /// The same, with the far square's view where the shadow pass looks for it.
     far_uniforms: wgpu::Buffer,
-    ao_pipeline: wgpu::RenderPipeline,
+    /// Corner shade: worked out into `shade`, then smoothed over the frame.
+    ao_pipelines: [wgpu::RenderPipeline; 2],
+    /// A picture for `ao_pipelines`, and the size it was made at.
+    shade: Option<((u32, u32), wgpu::TextureView)>,
     /// The game's text and rectangles.
     pub(crate) painter: Painter,
     /// Where the wide shadow picture was drawn from, the world's `still` count then and where the
@@ -674,27 +679,30 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let ao_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: None,
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &ao_shader,
-                entry_point: Some("vs"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &ao_shader,
-                entry_point: Some("fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format, blend: Some(darken), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let ao_pipeline = |entry: &str, format, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &ao_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &ao_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         Renderer {
             device,
@@ -711,7 +719,8 @@ impl Renderer {
             picture_layout,
             uniforms,
             far_uniforms,
-            ao_pipeline,
+            ao_pipelines,
+            shade: None,
             painter,
             far_drawn: None,
             sampler,
@@ -1110,19 +1119,27 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
-        {
-            let ao = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        if self.shade.as_ref().is_none_or(|(size, _)| *size != (width, height)) {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let view = self::target(&self.device, (width, height), SHADE, usage).create_view(&Default::default());
+            self.shade = Some(((width, height), view));
+        }
+        let Some((_, shade)) = &self.shade else { return };
+        let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
+        let inputs = [
+            [wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
+            [seen, wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+        ];
+        for ((pipeline, entries), onto) in self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]) {
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
-                layout: &self.ao_pipeline.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
-                ],
+                layout: &pipeline.get_bind_group_layout(0),
+                entries,
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: resolve.unwrap_or(color),
+                    view: onto,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
@@ -1132,8 +1149,8 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.ao_pipeline);
-            pass.set_bind_group(0, &ao, &[]);
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &group, &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);

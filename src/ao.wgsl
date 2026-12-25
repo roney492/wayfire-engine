@@ -1,5 +1,6 @@
 // Corners: how much of the sky each pixel can see past the things near it, from the depth picture
-// alone. The result is multiplied over the finished frame.
+// alone. `fs` writes that to a picture of its own; `fs_smooth` averages it and multiplies the
+// average over the finished frame.
 // In the window the depth picture is many-sampled, so render.rs renames its type below.
 
 struct Frame {  // the start of shader.wgsl's
@@ -13,6 +14,7 @@ struct Frame {  // the start of shader.wgsl's
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var depth: texture_depth_2d;
+@group(0) @binding(2) var shade: texture_2d<f32>;
 
 const PI = 3.14159265;
 
@@ -65,8 +67,9 @@ fn open_share(pixel: vec2f, size: vec2f) -> f32 {
     if radius < 2.0 {
         return 1.0;
     }
-    // each pixel turns its ring of samples differently, so that they do not band
-    let spin = fract(52.9829189 * fract(dot(pixel, vec2f(0.06711056, 0.00583715)))) * 2.0 * PI;
+    // each pixel of a 4x4 square turns its ring of samples differently, so that they do not band;
+    // `fs_smooth` averages such a square, which holds every turn once
+    let spin = f32((p.x & 3) * 4 + (p.y & 3)) / 16.0 * 2.0 * PI;
     var hidden = 0.0;
     for (var i = 0; i < TAPS; i++) {
         let t = (f32(i) + 0.5) / f32(TAPS);
@@ -78,11 +81,32 @@ fn open_share(pixel: vec2f, size: vec2f) -> f32 {
             hidden += max(dot(other, normal) - 0.015 - 0.002 * away, 0.0) / (square + 0.04);
         }
     }
-    let shade = clamp(1.0 - hidden * 0.9 / f32(TAPS), 0.4, 1.0);
-    return mix(shade, 1.0, smoothstep(30.0, 60.0, away));
+    let open = clamp(1.0 - hidden * 0.9 / f32(TAPS), 0.4, 1.0);
+    return mix(open, 1.0, smoothstep(30.0, 60.0, away));
 }
 
 @fragment
 fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
     return vec4f(vec3f(open_share(at.xy, vec2f(textureDimensions(depth)))), 1.0);
+}
+
+@fragment
+fn fs_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
+    let p = vec2i(at.xy);
+    let limit = vec2i(textureDimensions(depth)) - 1;
+    let d = textureLoad(depth, p, 0);
+    var sum = 0.0;
+    var count = 0.0;
+    for (var y = -2; y < 2; y++) {
+        for (var x = -2; x < 2; x++) {
+            let q = clamp(p + vec2i(x, y), vec2i(0), limit);
+            // only of the same surface: what is left of the depth goes as one over the distance,
+            // so this is a twenty-fifth of the distance
+            if abs(textureLoad(depth, q, 0) - d) <= 0.04 * (1.0 - d) {
+                sum += textureLoad(shade, q, 0).r;
+                count += 1.0;
+            }
+        }
+    }
+    return vec4f(vec3f(sum / max(count, 1.0)), 1.0);
 }

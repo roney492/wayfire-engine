@@ -477,7 +477,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     ("triangles", Some(c)) => Some(c.triangles as f32),
                     ("draws", Some(c)) => Some(c.draws as f32),
                     ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    ("warnings.clip" | "warnings.through" | "warnings.stuck", _) => {
+                    ("warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.upright", _) => {
                         Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32)
                     }
                     _ => world.value(name),

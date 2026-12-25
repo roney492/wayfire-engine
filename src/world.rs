@@ -21,6 +21,15 @@ const TILE: usize = 64;
 const HOVER: f32 = 0.018;
 /// Where a walker's middle is put above the floor its feet are moved to.
 const MIDDLE: f32 = 0.92;
+/// Ground this steep, in degrees, is taken on hands and feet, until it is as gentle as `STANDS`
+/// again; on what is steeper than `SHEER` there is nothing to hold.
+const HANDS: f32 = 40.0;
+const STANDS: f32 = 36.0;
+const SHEER: f32 = 79.0;
+/// Metres a second along the face on hands and feet: up it, down it and across it.
+const CLIMB: [f32; 3] = [0.75, 0.95, 0.6];
+/// How far off the face the middle of the lower end of a climber's capsule is kept.
+const CLEAR: f32 = 0.3 + HOVER + 0.01;
 /// Overlap a player would see, in metres.
 const CLIP_DEPTH: f32 = 0.03;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
@@ -327,6 +336,10 @@ struct Walker {
     limbs: Vec<ColliderHandle>,
     /// What the game said leaves give way to, measured from the middle of the body.
     soft: Vec<(Vec3, Vec3, f32)>,
+    /// For one on hands and feet: the way the face under them faces.
+    climbing: Option<Vec3>,
+    /// Seconds before one who has let go can take hold again, and the way they pushed off.
+    loose: (f32, Vec3),
 }
 
 /// A walker as the script watchers and the leaves see them.
@@ -335,7 +348,8 @@ pub(crate) struct Person<'a> {
     pub feet: Vec3,
     pub to: Option<Vec3>,
     pub held: bool,
-    /// The limbs of one held in a pose.
+    pub climbing: bool,
+    /// The limbs of one held in a pose, or on hands and feet, as the game gave them.
     pub limbs: Vec<(Vec3, Vec3, f32)>,
 }
 
@@ -691,12 +705,15 @@ impl World {
     pub(crate) fn people(&self) -> Vec<Person<'_>> {
         self.walkers
             .iter()
-            .map(|w| Person {
-                name: &w.name,
-                feet: self.physics.bodies[w.body].translation() - Vec3::Y * (0.9 + HOVER),
-                to: w.steer.to,
-                held: w.held,
-                limbs: self.held_limbs(w),
+            .map(|w| {
+                let climbing = w.climbing.is_some();
+                let middle = self.physics.bodies[w.body].translation();
+                let limbs = if climbing {
+                    w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
+                } else {
+                    self.held_limbs(w)
+                };
+                Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, limbs }
             })
             .collect()
     }
@@ -863,8 +880,30 @@ impl World {
 
     /// Upward part of the ground's direction here: 1 is level, 0 a cliff.
     pub fn level_at(&self, x: f32, z: f32) -> f32 {
+        self.normal_at(x, z).y
+    }
+
+    /// The way the ground faces here, taken a metre to each side.
+    pub(crate) fn normal_at(&self, x: f32, z: f32) -> Vec3 {
         let h = |x, z| self.height_at(x, z).unwrap_or(0.0);
-        Vec3::new(h(x - 1.0, z) - h(x + 1.0, z), 2.0, h(x, z - 1.0) - h(x, z + 1.0)).normalize().y
+        Vec3::new(h(x - 1.0, z) - h(x + 1.0, z), 2.0, h(x, z - 1.0) - h(x, z + 1.0)).normalize()
+    }
+
+    /// The way the face faces under a walker who is on hands and feet; none for one who is not. A
+    /// walker takes to them on ground of 40 degrees and up, and stands again under 36: pose them
+    /// so. `walker_motion`'s `feet` is then the point of the face they are at.
+    pub fn climbing(&self, name: &str) -> Option<Vec3> {
+        self.walker(name)?.climbing
+    }
+
+    /// Where a walker's soles are: under the body, or for one on hands and feet the point of the
+    /// face they are at.
+    fn feet_of(&self, w: &Walker) -> Vec3 {
+        let body = self.physics.bodies[w.body].translation();
+        let Some(n) = w.climbing else { return body - Vec3::Y * (0.9 + HOVER) };
+        let mut on = body - Vec3::Y * 0.6 - n * CLEAR;
+        on.y = self.height_at(on.x, on.z).unwrap_or(on.y);
+        on
     }
 
     /// A still water surface: drawn, but nothing bumps into it.
@@ -934,6 +973,8 @@ impl World {
             held: false,
             limbs: Vec::new(),
             soft: Vec::new(),
+            climbing: None,
+            loose: (0.0, Vec3::ZERO),
         });
     }
 
@@ -1013,6 +1054,7 @@ impl World {
         };
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
+        w.climbing = None;
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
         // a step is carried, so that it pushes what is loose; a jump is just made
@@ -1120,8 +1162,7 @@ impl World {
 
     pub fn walker_motion(&self, name: &str) -> Option<Motion> {
         let w = self.walker(name)?;
-        let at = self.physics.bodies[w.body].translation();
-        Some(Motion { facing: w.facing, speed: w.speed, grounded: w.grounded, feet: at - Vec3::Y * (0.9 + HOVER) })
+        Some(Motion { facing: w.facing, speed: w.speed, grounded: w.grounded, feet: self.feet_of(w) })
     }
 
     pub fn player_motion(&self) -> Option<Motion> {
@@ -1157,7 +1198,7 @@ impl World {
             body.set_position(middle, true);
             // it looks about from its collider, which otherwise follows only at the next step
             self.physics.colliders[w.collider].set_position(middle);
-            (w.fall, w.speed, w.grounded) = (0.0, 0.0, false);
+            (w.fall, w.speed, w.grounded, w.climbing) = (0.0, 0.0, false, None);
         } else if !body.is_fixed() {
             body.set_position(to, true);
             body.set_linvel(Vec3::ZERO, true);
@@ -1384,24 +1425,119 @@ impl World {
         }
     }
 
+    /// How high the middle of a walker is when they rest on the ground at `x`, `z`, coming down to
+    /// it from `from`: the lower end of the capsule is over all of it, over an edge too.
+    fn resting(&self, x: f32, z: f32, from: f32) -> f32 {
+        let ground = |_: ColliderHandle, c: &Collider| Some(c.user_data as usize) == self.ground;
+        let filter = QueryFilter::default().predicate(&ground);
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        let options = ShapeCastOptions { max_time_of_impact: 8.0, stop_at_penetration: false, ..Default::default() };
+        let start = Vec3::new(x, from + 2.0, z);
+        queries
+            .cast_shape(&Pose::from_translation(start), -Vec3::Y, &Ball::new(CLEAR), options)
+            .map_or(from, |(_, hit)| start.y - hit.time_of_impact + 0.6)
+    }
+
+    /// Take hold of a steep face, keep hold of it, or let go, before a walker moves. True if
+    /// `jump` was spent in letting go.
+    fn take_hold(&mut self, i: usize, wish: Vec3, jump: bool) -> bool {
+        let w = &self.walkers[i];
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
+        let steep = |n: Vec3, from: f32| (from..=SHEER).contains(&n.y.clamp(-1.0, 1.0).acos().to_degrees());
+        let face = |p: Vec3| self.normal_at(p.x, p.z);
+        let height = |p: Vec3| self.height_at(p.x, p.z).unwrap_or(f32::MIN);
+        let held = match w.climbing {
+            None => {
+                let body = self.physics.bodies[w.body].translation();
+                // the point of the ground that a body resting on it is at
+                let under = face(body);
+                let at = body - Vec3::Y * 0.6 - under * CLEAR;
+                let resting = body.y - height(body) < 0.6 + CLEAR / under.y.max(0.2) + 0.15;
+                // and a face that starts right in front, too steep to have been walked onto
+                let (near, ahead) = (body + wish * 0.4, body + wish * 1.0);
+                let rises = height(near) - height(at) > 0.2 && height(ahead) - height(at) > 0.6;
+                let into = rises && wish.dot(-flat(face(ahead))) > 0.6;
+                if w.loose.0 > 0.0 || w.fall > 0.0 || !resting {
+                    None
+                } else if steep(face(at), HANDS) {
+                    Some(face(at))
+                } else {
+                    (w.grounded && into && steep(face(ahead), HANDS)).then(|| face(ahead))
+                }
+            }
+            Some(n) => {
+                let at = self.feet_of(w);
+                let up = -flat(n);
+                let mut under = face(at);
+                // on the way up, the face the hands are on counts too
+                let further = face(at + up * 0.6);
+                if wish.dot(up) > 0.1 && further.y < under.y {
+                    under = further;
+                }
+                let now = n.lerp(under, 1.0 - (-10.0 * DT).exp()).normalize();
+                (!jump && steep(now, STANDS)).then_some(now)
+            }
+        };
+        let w = &mut self.walkers[i];
+        let let_go = w.climbing.filter(|_| jump);
+        if let Some(n) = let_go {
+            (w.loose, w.fall) = ((0.4, Vec3::new(n.x, 0.0, n.z) * 3.0), 1.5);
+        }
+        w.climbing = held;
+        let_go.is_some()
+    }
+
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
-        let w = &mut self.walkers[i];
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
-        let [walk, run, jump] = w.speeds;
-        if w.grounded && order.jump {
-            w.fall = jump;
-        }
-        w.fall -= 9.81 * DT;
-        let desired = wish * if order.run { run } else { walk } * DT + Vec3::Y * w.fall * DT;
-
+        let let_go = self.take_hold(i, wish, order.jump);
+        let jump = order.jump && !let_go;
+        let w = &self.walkers[i];
         let body = w.body;
+        // on hands and feet: so far over the ground, for so far along the face, and as high as a
+        // body resting on it there
+        let climbed = w.climbing.map(|n| {
+            let up = (Vec3::Y - n * n.y).normalize_or_zero();
+            let across = up.cross(n);
+            let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
+            let (u, s) = (wish.dot(-flat(n)), wish.dot(flat(across)));
+            let along = up * u * CLIMB[usize::from(u <= 0.0)] + across * s * CLIMB[2];
+            let from = self.physics.bodies[body].translation();
+            let mut next = from + Vec3::new(along.x, 0.0, along.z) * DT;
+            next.y = self.resting(next.x, next.z, from.y);
+            next - from
+        });
+
+        let w = &mut self.walkers[i];
+        let [walk, run, leap] = w.speeds;
+        if w.grounded && jump {
+            w.fall = leap;
+        }
+        w.fall = if climbed.is_some() { 0.0 } else { w.fall - 9.81 * DT };
+        let mut controller = w.controller;
+        let desired = match climbed {
+            Some(along) => {
+                let steep = 89f32.to_radians();
+                (controller.max_slope_climb_angle, controller.min_slope_slide_angle) = (steep, steep);
+                (controller.snap_to_ground, controller.autostep) = (None, None);
+                along
+            }
+            None => {
+                let mut desired = wish * if order.run { run } else { walk } * DT + Vec3::Y * w.fall * DT;
+                if w.loose.0 > 0.0 {
+                    w.loose.0 -= DT;
+                    desired += w.loose.1 * DT;
+                }
+                desired
+            }
+        };
+
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
         let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
         let queries = self.physics.query_pipeline_with_filter(filter);
-        let moved = w.controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        let moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
         let mut queries = self.physics.broad_phase.as_query_pipeline_mut(
             self.physics.narrow_phase.query_dispatcher(),
             &mut self.physics.bodies,
@@ -1412,18 +1548,19 @@ impl World {
         // a door away: it stops against them, so its swing is put back.
         let hinges = if wish == Vec3::ZERO { self.hinges.as_slice() } else { &[] };
         let swinging: Vec<_> = hinges.iter().map(|h| (h.body, queries.bodies[h.body].angvel())).collect();
-        w.controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
+        controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
         for (body, spin) in swinging {
             queries.bodies[body].set_angvel(spin, false);
         }
 
-        w.grounded = moved.grounded;
+        w.grounded = climbed.is_some() || moved.grounded;
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
         w.speed = Vec3::new(moved.translation.x, 0.0, moved.translation.z).length() / DT;
+        // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
-        if let Some(to) = order.face.or(going) {
+        if let Some(to) = w.climbing.map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {
             // turn towards where one is going, the short way round
             let turn = (to - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             w.facing += turn * (12.0 * DT).min(1.0);
@@ -1431,7 +1568,8 @@ impl World {
         let mut next = self.physics.bodies[body].translation() + moved.translation;
         // the controller's snap downward can slip through the ground mesh and there is no coming
         // back up: the ground is a height, so nobody's feet go under it
-        if let Some(ground) = self.height_at(next.x, next.z)
+        if climbed.is_none()
+            && let Some(ground) = self.height_at(next.x, next.z)
             && next.y < ground + 0.9 - CLIP_DEPTH
         {
             next.y = ground + 0.9 + HOVER;
@@ -1578,6 +1716,7 @@ impl World {
         match axis {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -1621,6 +1760,40 @@ mod tests {
         let mut world = World::new();
         world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
         world
+    }
+
+    /// Flat, then a face of so many degrees from z = 2 up to a flat top 4 m over it.
+    fn hillside(degrees: f32) -> World {
+        let mut world = World::new();
+        let rise = degrees.to_radians().tan();
+        world.set_terrain(Terrain::from_fn(64, 0.5, move |_, z| ((z - 2.0) * rise).clamp(0.0, 4.0)));
+        world.add_player(Vec3::ZERO, 0.0);
+        world
+    }
+
+    #[test]
+    fn a_steep_face_is_taken_on_hands_and_feet() {
+        for degrees in [43.0, 55.0, 70.0] {
+            let mut world = hillside(degrees);
+            // up it, resting on it part way, and over the top to stand again
+            let script = "wait 30\nexpect climbing 0\nforward 200\nexpect climbing 1\nexpect y > 1.4\n\
+                          wait 60\nexpect climbing 1\nexpect facing > -1\nexpect facing < 1\nforward 500\n\
+                          expect climbing 0\nexpect grounded true\nexpect y > 4.7\nexpect clips 0\nexpect warnings 0";
+            assert_eq!(run_script(world, script), 0, "{degrees} degrees");
+            // on it, the soles are on the face; down to the foot, and stood up there
+            world = hillside(degrees);
+            world.move_thing("player", Pose::from_translation(Vec3::new(0.0, 2.0, 2.0 + 2.0 / degrees.to_radians().tan())));
+            (0..60).for_each(|_| world.step(&Input::default()));
+            let feet = world.walker_motion("player").expect("the player").feet;
+            assert!(world.climbing("player").is_some(), "{degrees}");
+            assert!((feet.y - world.height_at(feet.x, feet.z).expect("ground")).abs() < 0.001, "{degrees}: {feet}");
+            let script = "back 600\nexpect climbing 0\nexpect grounded true\nexpect y < 1\nexpect clips 0";
+            assert_eq!(run_script(world, script), 0, "down {degrees} degrees");
+        }
+        // gentle ground is walked, and one jumps off a face to let go of it
+        assert_eq!(run_script(hillside(30.0), "wait 30\nforward 200\nexpect climbing 0\nexpect y > 1.4"), 0);
+        let script = "wait 30\nforward 200\nexpect climbing 1\njump 2\nexpect climbing 0\nexpect clips 0";
+        assert_eq!(run_script(hillside(55.0), script), 0);
     }
 
     #[test]

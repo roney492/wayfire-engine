@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+# a newer push to a branch stops the run of the one before it, but every commit on main is run
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v7
+      - name: Sound and gamepad headers, software Vulkan
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev mesa-vulkan-drivers libvulkan1
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace --all-targets --locked
+      # the test left out needs a sound output device, which the runners do not have
+      - run: cargo test --release --workspace --all-targets --locked -- --include-ignored --skip the_output_opens_and_plays
+      - name: Valley scripts
+        run: |
+          for script in examples/valley/walk.txt examples/valley/sounds.txt; do
+            cargo run --release --locked --example valley -- --run "$script"
+          done

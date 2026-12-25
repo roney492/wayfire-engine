@@ -1,10 +1,13 @@
 //! Wayfire Engine: a small 3D engine whose runs can be scripted and checked without watching.
 //! A game builds a `World` and calls `run`.
 
+use std::path::PathBuf;
+
 mod assets;
 mod day;
 mod front;
 mod hud;
+mod live;
 mod render;
 mod script;
 mod skin;
@@ -24,7 +27,33 @@ pub use skin::{Bone, Skin};
 pub use ways::Ways;
 pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Terrain, Vertex, World};
 
-/// `--run FILE` plays a script with no window; with no arguments the game opens a window.
+/// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
+/// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or
+/// changes what a person has saved.
+pub fn data_dir(name: &str) -> PathBuf {
+    let var = |v| std::env::var_os(v).map(PathBuf::from);
+    var("APPDATA")
+        .or_else(|| var("XDG_DATA_HOME"))
+        .or_else(|| var("HOME").map(|home| home.join(".local/share")))
+        .unwrap_or_else(|| ".".into())
+        .join(name)
+}
+
+/// Before the world of a script is made, point all that leads to the player's folders at an empty
+/// one, also for a game that finds its own way there by these names.
+fn sandbox() -> PathBuf {
+    let home = std::env::temp_dir().join(format!("wayfire-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    // not LOCALAPPDATA, where the graphics driver keeps the shaders it has compiled
+    for name in ["APPDATA", "HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+        // SAFETY: the game has only just called `run`, and no other thread reads the environment
+        unsafe { std::env::set_var(name, &home) };
+    }
+    home
+}
+
+/// `--run FILE` plays a script with no window, `--live` plays script lines as they are sent (see
+/// `cli/`); with no arguments the game opens a window.
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -37,6 +66,7 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     match args.as_slice() {
         [] => window::open(front, Box::new(build)),
         [flag, path] if flag == "--run" => {
+            let home = sandbox();
             let code = match std::fs::read_to_string(path) {
                 Ok(text) => run_script(build(), &text),
                 Err(e) => {
@@ -44,10 +74,17 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
                     2
                 }
             };
+            let _ = std::fs::remove_dir_all(home);
+            std::process::exit(code);
+        }
+        [flag] if flag == "--live" => {
+            let home = sandbox();
+            let code = live::run(&front, build());
+            let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [--run SCRIPT]");
+            eprintln!("usage: [--run SCRIPT | --live]");
             std::process::exit(2);
         }
     }

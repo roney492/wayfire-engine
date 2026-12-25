@@ -1,10 +1,13 @@
-//! The playable window: a splash at once, then WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
+//! The playable window: a splash at once, which keeps moving while the world is made and fades into
+//! it, then WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
 //! the left stick pressed in to run. Every key and button is handed to the world by name, with the
 //! sticks, the pointer and the wheel; `World::controls` says which move the player.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use gilrs::{Axis, EventType, Gilrs};
 use rapier3d::glamx::Vec2;
@@ -14,13 +17,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
-use crate::front::{self, Front};
-use crate::hud::{on_screen, screen_of};
+use crate::front::{self, Art, Front, Moment};
+use crate::hud::{Painter, on_screen, screen_of};
 use crate::sound::Output;
 use crate::{DT, Input, Renderer, World};
 
 /// How far from centre a stick must be pushed to count: worn sticks do not rest at zero.
 const DEAD: f32 = 0.2;
+/// Seconds the splash takes to fade into the game.
+const FADE: f32 = 0.3;
 
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
 pub(crate) fn dead_zone(x: f32, y: f32) -> Vec2 {
@@ -73,9 +78,117 @@ fn button(world: &mut World, name: &str, down: bool) {
     if down { world.hold(name) } else { world.release(name) }
 }
 
+/// The splash and all it takes to draw it, so that a thread can.
+struct Splash {
+    front: Front,
+    art: Art,
+    painter: Painter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    /// When it went up, and how far the bar has got.
+    up: Instant,
+    done: f32,
+    /// Pictures of it shown while loading, when the last was and the longest wait between two.
+    frames: u32,
+    last: Instant,
+    longest: f32,
+}
+
+impl Splash {
+    /// Paint it as it is now over a picture, on `page`, a world of its own to write on.
+    fn paint(&mut self, page: &mut World, doing: &'static str, solid: f32, on: &wgpu::Texture) {
+        page.hud.screen = screen_of(on.width(), on.height());
+        let at = Moment { t: self.up.elapsed().as_secs_f32(), done: self.done, doing, solid };
+        front::splash(page, &self.front, &self.art, at);
+        self.painter.paint(&self.device, &self.queue, &page.hud, on);
+    }
+
+    /// Show a moment of it, `stage` of loading, on the window. False if the window could not take one.
+    fn show(&mut self, page: &mut World, surface: &wgpu::Surface, stage: usize) -> bool {
+        use wgpu::CurrentSurfaceTexture as Next;
+        let (Next::Success(texture) | Next::Suboptimal(texture)) = surface.get_current_texture() else {
+            return false;
+        };
+        self.paint(page, front::STAGES[stage].0, 1.0, &texture.texture);
+        self.queue.present(texture);
+        self.waited();
+        true
+    }
+
+    fn waited(&mut self) {
+        self.longest = self.longest.max(self.last.elapsed().as_secs_f32());
+        self.last = Instant::now();
+    }
+
+    /// Keep it moving until told to stop: the work of a thread of its own, while the thread that
+    /// will hold the world, which cannot be handed over, makes it.
+    fn keep_moving(mut self, surface: &wgpu::Surface, stage: &AtomicUsize, stop: &AtomicBool) -> Splash {
+        let mut page = World::new();
+        let (mut at, mut since, mut from) = (0, Instant::now(), self.done);
+        while !stop.load(Relaxed) {
+            if stage.load(Relaxed) != at {
+                (at, since, from) = (stage.load(Relaxed), Instant::now(), self.done);
+            }
+            self.done = front::progress(at, from, since.elapsed().as_secs_f32());
+            if self.show(&mut page, surface, at) {
+                self.frames += 1;
+            } else {
+                // hidden, or a size it has not been told of yet
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        self
+    }
+}
+
+/// The splash moving on a thread of its own.
+struct Moving {
+    /// Which of `front::STAGES` loading has come to.
+    stage: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Splash>,
+}
+
+impl Moving {
+    fn start(splash: Splash, surface: Arc<wgpu::Surface<'static>>) -> Moving {
+        let stage = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (told, ended) = (stage.clone(), stop.clone());
+        let thread = std::thread::spawn(move || splash.keep_moving(&surface, &told, &ended));
+        Moving { stage, stop, thread }
+    }
+
+    /// Have it stop and give back the splash and the window. A splash that failed gives none, which
+    /// is no reason not to play.
+    fn end(self) -> Option<Splash> {
+        self.stop.store(true, Relaxed);
+        self.thread.join().ok()
+    }
+}
+
+/// The splash going, over the first pictures of the game.
+struct Fade {
+    splash: Splash,
+    page: World,
+    since: Option<Instant>,
+}
+
+impl Fade {
+    /// Lay it over a picture of the game, thinner each time. False once it is gone.
+    fn over(&mut self, on: &wgpu::Texture) -> bool {
+        let solid = 1.0 - self.since.get_or_insert_with(Instant::now).elapsed().as_secs_f32() / FADE;
+        if solid <= 0.0 {
+            return false;
+        }
+        self.splash.done = 1.0;
+        self.splash.paint(&mut self.page, "", solid, on);
+        true
+    }
+}
+
 struct Screen {
     window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    surface: Arc<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer,
     color: wgpu::TextureView,
@@ -99,9 +212,16 @@ struct App {
     world: World,
     build: Option<Box<dyn FnOnce() -> World>>,
     front: Front,
+    /// The splash while the world is made, then its fading. While it moves, the window is its
+    /// thread's: nothing else may draw to it or change its size.
+    moving: Option<Moving>,
+    fade: Option<Fade>,
     /// How many times round the splash has been, and how long it took to be up.
     waited: u32,
     splashed: f32,
+    /// Pictures of the splash shown while loading, and the longest wait between two, in seconds.
+    splash_frames: u32,
+    splash_gap: f32,
     screen: Option<Screen>,
     mouse: (f32, f32),
     /// Whether the pointer was last left free, and the window filling the screen.
@@ -115,41 +235,41 @@ struct App {
     stop_after: Option<u32>,
     drawn: u32,
     started: Instant,
-    /// How long the first frame took: that is when the world is made and goes to the card.
+    /// How long the first picture of the game took: the world is made and goes to the card by then.
     loading: f32,
 }
 
 impl App {
-    /// Put the splash on the window: all there is to see until the world is made.
-    fn splash(&mut self) {
-        let Some(screen) = &mut self.screen else { return };
-        let (width, height) = (screen.config.width, screen.config.height);
-        let mut page = World::new();
-        page.hud.screen = screen_of(width, height);
-        front::splash(&mut page, &self.front, height);
-        use wgpu::CurrentSurfaceTexture as Next;
-        if let Next::Success(texture) | Next::Suboptimal(texture) = screen.surface.get_current_texture() {
-            screen.renderer.overlay(&page, &texture.texture);
-            screen.renderer.queue.present(texture);
-        }
-    }
-
-    /// Make the world, behind the splash, and take the window for it.
+    /// Make the world, with the splash moving meanwhile, and take the window for it.
     fn begin(&mut self, build: Box<dyn FnOnce() -> World>) {
         self.world = build();
-        let Some(screen) = &self.screen else { return };
+        let moving = self.moving.take();
+        if let Some(moving) = &moving {
+            moving.stage.store(1, Relaxed);
+        }
+        let Some(screen) = &mut self.screen else { return };
         self.freed = self.world.free_mouse;
         self.filled = self.world.fullscreen;
+        let size = (screen.config.width, screen.config.height);
+        self.world.hud.screen = screen_of(size.0, size.1);
+        // after the window, which must be the first to set up COM on this thread
+        self.pads = Gilrs::new().ok();
+        // a check run is silent, as it leaves the mouse alone
+        self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
+        screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
+        self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
+        // what the window became while the splash had it
+        let now = screen.window.inner_size();
+        if (now.width, now.height) != size && now.width > 0 && now.height > 0 {
+            screen.resize(now.width, now.height);
+            self.world.hud.screen = screen_of(now.width, now.height);
+        }
+        // only now, as a window that changes size cannot be drawn to until it is told of it
         if self.stop_after.is_none() {
             // a check run leaves the mouse and the screen alone
             point(&screen.window, self.freed);
             fill(&screen.window, self.filled);
         }
-        self.world.hud.screen = screen_of(screen.config.width, screen.config.height);
-        // after the window, which must be the first to set up COM on this thread
-        self.pads = Gilrs::new().ok();
-        // a check run is silent, as it leaves the mouse alone
-        self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
         self.mouse = (0.0, 0.0);
         self.last = Instant::now();
     }
@@ -161,15 +281,16 @@ impl ApplicationHandler for App {
             return;
         }
         self.started = Instant::now();
+        // no more pixels than they are shown at, so that an icon can leave out what would only blur
         let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
         // unseen until the splash is on it, so that it does not open blank
         let attributes = Window::default_attributes()
             .with_title(self.front.title.clone())
-            .with_window_icon(icon(64))
+            .with_window_icon(icon(32))
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
             .with_visible(false);
         #[cfg(windows)]
-        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(256));
+        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(48));
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
@@ -189,11 +310,28 @@ impl ApplicationHandler for App {
         surface.configure(&renderer.device, &config);
         let depth = renderer.depth_view(config.width, config.height);
         let color = renderer.color_view(config.width, config.height);
-        self.screen = Some(Screen { window: window.clone(), surface, config, renderer, color, depth });
-        self.splash();
+        let mut splash = Splash {
+            front: self.front.clone(),
+            art: Art::new(&self.front, config.height),
+            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
+            device: renderer.device.clone(),
+            queue: renderer.queue.clone(),
+            up: Instant::now(),
+            done: 0.04,
+            frames: 0,
+            last: Instant::now(),
+            longest: 0.0,
+        };
+        let surface = Arc::new(surface);
+        splash.show(&mut World::new(), &surface, 0);
         window.set_visible(true);
-        self.splash();
+        splash.show(&mut World::new(), &surface, 0);
         self.splashed = self.started.elapsed().as_secs_f32();
+        // the waits are counted from when it can be seen
+        (splash.last, splash.longest) = (Instant::now(), 0.0);
+        self.screen = Some(Screen { window: window.clone(), surface: surface.clone(), config, renderer, color, depth });
+        // it moves from here on, also while the window system settles the new window
+        self.moving = Some(Moving::start(splash, surface));
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -206,7 +344,6 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if matches!(event, WindowEvent::RedrawRequested) && self.build.is_some() {
             // once round the event loop first, so that the system has surely shown the splash
-            self.splash();
             self.waited += 1;
             if self.waited == 2 && let Some(build) = self.build.take() {
                 self.begin(build);
@@ -216,10 +353,13 @@ impl ApplicationHandler for App {
         let Some(screen) = &mut self.screen else { return };
         match event {
             WindowEvent::CloseRequested => {
+                self.moving.take().and_then(Moving::end);
                 self.world.close();
                 events.exit();
             }
             WindowEvent::Focused(false) => self.world.keys_down.clear(),
+            // `begin` looks at the size once the window is its own again
+            WindowEvent::Resized(_) if self.moving.is_some() => {}
             WindowEvent::Resized(size) => {
                 screen.resize(size.width, size.height);
                 if size.width > 0 && size.height > 0 {
@@ -304,9 +444,19 @@ impl ApplicationHandler for App {
                         let size = (screen.config.width, screen.config.height);
                         screen.renderer.draw(&self.world, size, &screen.color, Some(&shown), None, &screen.depth);
                         screen.renderer.overlay(&self.world, &texture.texture);
+                        if let Some(fade) = &mut self.fade
+                            && !fade.over(&texture.texture)
+                        {
+                            self.fade = None;
+                        }
                         screen.renderer.queue.present(texture);
                         self.drawn += 1;
                         if self.drawn == 1 {
+                            if let Some(Fade { splash, .. }) = &mut self.fade {
+                                // the wait for the game's first picture counts too
+                                splash.waited();
+                                (self.splash_frames, self.splash_gap) = (splash.frames, splash.longest);
+                            }
                             // the frame rate is counted from here, not from the loading
                             self.loading = self.started.elapsed().as_secs_f32();
                             self.started = Instant::now();
@@ -318,8 +468,9 @@ impl ApplicationHandler for App {
                 if self.stop_after.is_some_and(|n| self.drawn >= n) {
                     let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
                     println!(
-                        "window frames={} splash_s={:.1} first_frame_s={:.1} fps={fps:.0} world_frames={} audio={} pad={}",
-                        self.drawn, self.splashed, self.loading, self.world.frame, self.audio.is_some(), pad.is_some(),
+                        "window frames={} splash_s={:.1} first_frame_s={:.1} splash_frames={} splash_gap_ms={:.0} fps={fps:.0} world_frames={} audio={} pad={}",
+                        self.drawn, self.splashed, self.loading, self.splash_frames, 1000.0 * self.splash_gap, self.world.frame,
+                        self.audio.is_some(), pad.is_some(),
                     );
                     events.exit();
                 }
@@ -342,8 +493,12 @@ pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
         world: World::new(),
         build: Some(build),
         front,
+        moving: None,
+        fade: None,
         waited: 0,
         splashed: 0.0,
+        splash_frames: 0,
+        splash_gap: 0.0,
         screen: None,
         mouse: (0.0, 0.0),
         freed: false,

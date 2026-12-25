@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.png" width="160" alt="Wayfire Engine's logo: an orange flame with a terminal prompt in it, in a ringed black disc">
+</p>
+
 <h1 align="center">Wayfire Engine</h1>
 
 <p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>
@@ -29,7 +33,7 @@
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
-| 🪟 **Title, icon, splash** | The window opens with a splash while the game loads; a game gives its own title, icon and words |
+| 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
@@ -50,6 +54,34 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/playtest` | script a run, read it, turn a bug into a failing script |
 | `/build-a-game` | make a world with the `World` API |
 | `/measure` | memory and frame cost against the scoreboard |
+
+## A world that stays live, over MCP
+
+[`cli/`](cli) is an MCP server, with `serde_json` as its one dependency, through which an agent plays the
+game it is working on:
+
+| Tool | Does |
+|---|---|
+| `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
+| `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
+| `rewind` | goes back to a frame |
+| `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |
+
+A panic, or code that does not compile, leaves the server running. A scripted or live run gets an empty save
+folder, so it does not touch a player's saves (of a game that finds its folder with
+`wayfire_engine::data_dir`, `APPDATA` or `HOME`).
+
+This repo's `.mcp.json` starts it on the valley: run `cargo build --release -p wayfire` once, open the repo in
+Claude Code and approve the server. A game in its own folder next to the engine has this `.mcp.json`:
+
+```json
+{"mcpServers": {"wayfire": {"command": "cargo",
+  "args": ["run", "--release", "-q", "--manifest-path", "../wayfire-engine/cli/Cargo.toml", "--", "mcp"]}}}
+```
+
+Measured on the valley on one Windows PC: `walk.txt` (490 frames) as a fresh `--run` takes 3.6 s; in a live
+world one more line takes 0.03 s, and `build` after touching the game, playing all 491 frames again, 11.5 to
+11.9 s.
 
 ## Tests that answer in text
 
@@ -105,7 +137,7 @@ git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
-cargo test --release --all-targets -- --include-ignored           # needs a graphics card and a sound device
+cargo test --release --workspace --all-targets -- --include-ignored  # needs a graphics card and a sound device
 ```
 
 | Key | Does |
@@ -152,7 +184,8 @@ wayfire_engine::run(world);
 ```
 
 A game that takes a while to make its world calls `run_with` instead: the window opens with its
-title, icon and splash, and the world is made behind the splash.
+title, icon and splash, and the world is made behind the splash, which keeps moving meanwhile on a
+thread of its own and then fades into the game.
 
 ```rust
 use wayfire_engine::{Front, run_with};

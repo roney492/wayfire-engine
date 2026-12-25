@@ -25,7 +25,7 @@ macro_rules! complain {
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 
-enum Step {
+pub(crate) enum Step {
     /// The keys and buttons held by name, for that many frames.
     Play(Input, Vec<String>, u32),
     Print,
@@ -51,6 +51,8 @@ enum Step {
     Mouse(Vec2),
     Stick(usize, Vec2),
     Wheel(f32),
+    /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
+    Mark(usize),
 }
 
 fn expect(line: usize, name: &str, op: &str, value: &str) -> Option<Step> {
@@ -93,7 +95,7 @@ fn picture_size(text: &str) -> Option<(u32, u32)> {
     Some((side(width)?, side(height)?))
 }
 
-fn parse(text: &str) -> Result<Vec<Step>, String> {
+pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
     // PowerShell and Notepad may start a file with a byte-order mark
     for (number, line) in text.trim_start_matches('\u{feff}').lines().enumerate() {
@@ -330,14 +332,18 @@ mod tests {
 }
 
 /// Returns the exit code: 0 all expects held, 1 one did not, 2 the script cannot be run.
-pub fn run_script(mut world: World, text: &str) -> i32 {
-    let steps = match parse(text) {
-        Ok(steps) => steps,
+pub fn run_script(world: World, text: &str) -> i32 {
+    match parse(text) {
+        Ok(steps) => play(world, steps),
         Err(e) => {
             complain!("{e}");
-            return 2;
+            2
         }
-    };
+    }
+}
+
+/// `run_script` for steps that may still be on their way, as those of `--live` are.
+pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i32 {
     // Only pictures need the graphics card, so a physics-only script stays small.
     let mut renderer: Option<Renderer> = None;
     let mut as_window: Option<Renderer> = None;
@@ -347,8 +353,10 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
     let mut watch = Watch::default();
     let mut reported = std::collections::BTreeSet::new();
     let mut cost = None;
-    for step in &steps {
+    for step in steps {
+        let step = &step;
         match step {
+            Step::Mark(line) => say!("\u{1e}{line} {} {:016x}", world.frame, world.fingerprint()),
             Step::Play(input, keys, frames) => {
                 // held from line to line if both name it, so it is not pressed again
                 world.hold_only(keys);

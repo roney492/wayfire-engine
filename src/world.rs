@@ -789,13 +789,15 @@ impl World {
     }
 
     /// A copy of `material` that takes light as it does, its pictures painted over when they are
-    /// read: `colour` is given its colours and `relief` its normal map, where it has them. For the
-    /// same mesh in another state, as a face with its eyes shut or a wall that has been scorched.
+    /// read: `colour` is given its colours, `relief` its normal map and `shine` its roughness and
+    /// metalness, where it has them. For the same mesh in another state, as a face with its
+    /// eyes shut or a wall that has been scorched.
     pub fn repainted(
         &mut self,
         material: usize,
         colour: impl Fn(&mut RgbaImage) + 'static,
         relief: impl Fn(&mut RgbaImage) + 'static,
+        shine: impl Fn(&mut RgbaImage) + 'static,
     ) -> usize {
         // both materials read the one picture the first had
         fn shared(picture: &mut Picture) -> Picture {
@@ -821,7 +823,7 @@ impl World {
             color: painted(shared(&mut of.color), colour),
             normal: of.normal.as_mut().map(|n| painted(shared(n), relief)),
             surface: of.surface,
-            shine_map: of.shine_map.as_mut().map(shared),
+            shine_map: of.shine_map.as_mut().map(|s| painted(shared(s), shine)),
             glow_map: of.glow_map.as_mut().map(shared),
         };
         self.materials.push(copy);
@@ -2661,12 +2663,17 @@ mod tests {
         let mut world = World::new();
         let first = world.add_material(RgbaImage::from_pixel(1, 1, image::Rgba([10, 20, 30, 255])));
         world.set_surface(first, Surface { rough: 0.4, ..Surface::default() });
-        let red = world.repainted(first, |p| p.pixels_mut().for_each(|p| p.0[0] = 200), |_| panic!("no normal map"));
+        let red = world.repainted(
+            first,
+            |p| p.pixels_mut().for_each(|p| p.0[0] = 200),
+            |_| panic!("no normal map"),
+            |_| panic!("no shine map"),
+        );
         let seen = |world: &World, of: usize| (world.materials[of].color)().map(|p| p.get_pixel(0, 0).0);
         assert_eq!((seen(&world, first), seen(&world, red)), (Some([10, 20, 30, 255]), Some([200, 20, 30, 255])));
         assert!(world.materials[red].normal.is_none() && world.materials[red].surface.is_some_and(|s| s.rough == 0.4));
         assert!(world.mistakes.is_empty());
-        world.repainted(99, |_| (), |_| ());
+        world.repainted(99, |_| (), |_| (), |_| ());
         assert_eq!(world.mistakes.len(), 1);
     }
 

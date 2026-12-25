@@ -301,7 +301,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
 | `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
-| `repainted(material, colour, relief)` | a copy of a material with its pictures painted over, for the same mesh in another state |
+| `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |

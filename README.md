@@ -151,11 +151,12 @@ cargo test --release --workspace --all-targets -- --include-ignored  # needs a g
 |---|---|
 | `W` `A` `S` `D` | walk |
 | `Shift` | run |
-| `Space` | jump |
+| `Space` | jump, and rise when under water |
+| `C` or left `Ctrl` | dive, when swimming |
 | mouse | look round |
 | `Esc` | leave |
 
-On a gamepad: left stick walks, right stick looks, the bottom face button jumps, and the right trigger or a
+On a gamepad: left stick walks, right stick looks, the bottom face button jumps, the right one dives, and the right trigger or a
 click of the left stick runs.
 
 A game can remap these keys and buttons or turn them off (`world.controls`).
@@ -219,10 +220,12 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 |---|---|
 | `held("KeyE")`, `pressed("PadSouth")` | is it down; did it go down this frame |
 | `add_walker("anna", feet, yaw)` | another person, who collides and is checked for clips as the player is |
-| `steer("anna", Steer { go, run, face, jump })` | where to walk until told otherwise, a yaw to turn to, and one jump |
+| `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
-| `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water: the game poses them |
+| `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
+| `bubbles(at, count, spread)` | let bubbles go at a point under water: they wobble up to the surface |
+| `move_batch("minnows", transforms)` | put the copies of a batch without shadows somewhere else, every step if need be |
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
@@ -243,7 +246,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
-| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump` |
+| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
 | `closing()` | true for one last step when the player closes the window: save then |
@@ -302,7 +305,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 
 | Line | Meaning |
 |---|---|
-| `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`) |
+| `forward 60`, `forward+run+jump 30`, `wait 10` | hold keys for that many frames of 1/60 s (also `back`, `left`, `right`, `dive`) |
 | `KeyE 1`, `forward+PadEast 30`, `MouseLeft 5` | hold keys and buttons by name; one named on two lines running stays down |
 | `turn 90` | turn right, in degrees |
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |

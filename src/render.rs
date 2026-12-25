@@ -10,10 +10,10 @@ use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::world::Pulled;
 use crate::{Lamp, Look, Vertex, World};
 
-/// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
+/// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
 /// Added to the look of what gives way to people.
-const BENDS: u32 = 8;
+const BENDS: u32 = 16;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -210,6 +210,7 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     spray_pipeline: wgpu::RenderPipeline,
+    afloat: crate::under::Afloat,
     shadow_pipeline: wgpu::RenderPipeline,
     /// The same two for skinned things.
     skinned_pipelines: [wgpu::RenderPipeline; 2],
@@ -501,7 +502,10 @@ impl Renderer {
             Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
-        let shader = device.create_shader_module(wgpu::include_wgsl!("shader.wgsl"));
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
+        });
         // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
         let views = surface.is_none()
             || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
@@ -674,6 +678,9 @@ impl Renderer {
             pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
         let spray_pipeline =
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
+        let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
+            pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
+        });
 
         let uniform_buffer = || {
             buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
@@ -778,6 +785,7 @@ impl Renderer {
             sky_pipeline,
             water_pipeline,
             spray_pipeline,
+            afloat,
             shadow_pipeline,
             skinned_pipelines,
             bones,
@@ -925,6 +933,9 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let frustum = sides(view_proj);
+        // under water nothing is seen from farther than this
+        let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
+        let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
             let mut one = vec![instance(model, i + 1, thing.look, world.gives_way(&thing.name, thing.look))];
@@ -1094,7 +1105,7 @@ impl Renderer {
             light: near_light,
             far_light,
             sun: sun.extend(world.frame as f32 * crate::DT).to_array(),
-            eye: eye.extend(1.0).to_array(),
+            eye: eye.extend(if world.eye_under() { 0.15 } else { 1.0 }).to_array(),
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
@@ -1198,6 +1209,8 @@ impl Renderer {
                 pass.set_bind_group(1, &bound.plain, &[]);
                 pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
+            pass.set_bind_group(1, &bound.plain, &[]);
+            self.afloat.draw(&self.queue, &mut pass, world);
             pass.set_pipeline(&self.glass_pipeline);
             for run in visible.iter().filter(|r| r.glass) {
                 draw(&mut pass, run);

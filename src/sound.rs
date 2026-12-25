@@ -14,6 +14,7 @@ use rodio::source::{ChannelVolume, from_iter};
 use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
 
 use crate::World;
+use crate::under::Dull;
 use crate::world::Print;
 
 /// Nearer the camera than this a sound is at its full volume; farther, it falls as one over distance.
@@ -56,6 +57,8 @@ pub(crate) struct Heard {
     pub(crate) volume: f32,
     /// -1 is hard left, 1 hard right.
     pub(crate) pan: f32,
+    /// Not anywhere, as a menu's click, and so the same under water.
+    nowhere: bool,
 }
 
 impl World {
@@ -69,7 +72,7 @@ impl World {
     /// `volume` is 0 to 1.
     pub fn play(&mut self, name: &str, at: impl Into<Option<Vec3>>, volume: f32) {
         let (at, asked) = (at.into(), volume);
-        let (distance, volume, pan) = self.hearing(at, volume);
+        let (distance, volume, pan) = if at.is_some() { self.hearing(at, volume) } else { (0.0, volume, 0.0) };
         let frame = self.frame;
         let Some(sound) = self.sounds.known.get_mut(name) else {
             return eprintln!("no sound named {name}");
@@ -82,7 +85,7 @@ impl World {
         all.add(frame);
         all.floats(&at.map_or([0.0; 3], |a| a.to_array()));
         all.floats(&[at.is_some() as u8 as f32, asked]);
-        self.sounds.new.push(Heard { frame, name: name.into(), file, distance, volume, pan });
+        self.sounds.new.push(Heard { frame, name: name.into(), file, distance, volume, pan, nowhere: at.is_none() });
     }
 
     /// Keep a sound going round at this loudness, its files one after another. Call it again to
@@ -94,8 +97,10 @@ impl World {
         self.sounds.loops.insert(name.into(), (at, volume));
     }
 
-    /// Distance from the camera, the volume that reaches it, and how far to the right it comes from.
+    /// Distance from the camera, the volume that reaches it, less through water, and how far to the
+    /// right it comes from.
     pub(crate) fn hearing(&self, at: Option<Vec3>, volume: f32) -> (f32, f32, f32) {
+        let volume = volume * self.dulled(at);
         let Some(at) = at else { return (0.0, volume, 0.0) };
         let (eye, target) = self.camera();
         let right = (target - eye).cross(Vec3::Y).normalize_or_zero();
@@ -130,6 +135,8 @@ pub(crate) struct Output {
     volume: f32,
     /// The loops that have been started, and the volume of each of their ears.
     loops: BTreeMap<String, Arc<[AtomicU32; 2]>>,
+    /// How much of each new sample gets through to an ear that may be under water.
+    clear: Arc<AtomicU32>,
 }
 
 impl Output {
@@ -137,15 +144,25 @@ impl Output {
     pub(crate) fn open(volume: f32) -> Option<Output> {
         let mut device = DeviceSinkBuilder::open_default_sink().ok()?;
         device.log_on_drop(false);
-        Some(Output { device, volume, loops: BTreeMap::new() })
+        Some(Output { device, volume, loops: BTreeMap::new(), clear: Arc::new(AtomicU32::new(1f32.to_bits())) })
     }
 
     /// Start what has been played since the last call, and keep the loops as the world has them.
     pub(crate) fn update(&mut self, world: &World, heard: &[Heard]) {
+        self.clear.store(world.clear().to_bits(), Relaxed);
+        let through = |shared: &Arc<AtomicU32>| {
+            let shared = shared.clone();
+            move || f32::from_bits(shared.load(Relaxed))
+        };
         for h in heard {
             if let Some(clip) = world.sounds.known[&h.name].files.get(h.file).and_then(|f| open(f)) {
                 let ears = ears(h.volume * self.volume, h.pan);
-                self.device.mixer().add(ChannelVolume::new(clip, ears.to_vec()));
+                let sound = ChannelVolume::new(clip, ears.to_vec());
+                if h.nowhere {
+                    self.device.mixer().add(sound);
+                } else {
+                    self.device.mixer().add(Dull::new(sound, through(&self.clear)));
+                }
             }
         }
         for (name, &(at, volume)) in &world.sounds.loops {
@@ -154,11 +171,12 @@ impl Output {
                 let gains: Arc<[AtomicU32; 2]> = Arc::default();
                 let shared = gains.clone();
                 let going = ChannelVolume::new(round_and_round(&world.sounds.known[name].files), vec![0.0; 2]);
-                self.device.mixer().add(going.periodic_access(Duration::from_millis(20), move |going| {
+                let going = going.periodic_access(Duration::from_millis(20), move |going| {
                     for (ear, gain) in shared.iter().enumerate() {
                         going.set_volume(ear, f32::from_bits(gain.load(Relaxed)));
                     }
-                }));
+                });
+                self.device.mixer().add(Dull::new(going, through(&self.clear)));
                 gains
             });
             for (gain, ear) in gains.iter().zip(ears(volume * self.volume, pan)) {

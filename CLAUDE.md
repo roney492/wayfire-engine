@@ -6,7 +6,8 @@ text script with no window and answers in text.
 ## Layout
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
-- `src/world/swim.rs` walkers out of their depth
+- `src/world/swim.rs` walkers out of their depth, and divers
+- `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad

@@ -56,8 +56,16 @@ stir it. It does not float things.
 
 Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 m under, go at 1.15 m/s and 2.2 with
 `run`, and stand again in 1.15 m. At a steep bank, a rock or a jetty up to 1.2 m over the water they climb out if there
-is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
+is room. `swimming("anna")` is `Some(Swim { going, fast, out, under, low, rise })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
+
+They dive with `controls.dive` (`Steer::dive`) held, rise with jump and drift up at 0.15 m/s left alone; the camera goes
+under with the player. `under` says the mouth is under water: there is no limit to how long, so air is the game's to
+count. A diver lies up to 0.6 m (`low`) lower over `feet` than on the surface, and `rise` is metres a second upwards.
+Under water the picture is blue-green and closes in at about 12 m, light plays on the bed, motes drift, and sounds are
+quiet and dull; all of that is by itself. `bubbles(at, count, spread)` is not: call it for breath and plunges.
+`Look::Weed` sways slowly by `uv.y` (0 root, 1 tip); `Look::Fish` wags by `uv.y` (0 nose, 1 tail) and swims along +Z.
+`move_batch(name, transforms)` moves a school every step.
 
 ## Playing it
 
@@ -80,7 +88,7 @@ world.on_step(|world| {
 - `held(key)`, `pressed(key)`: names in the `playtest` skill. The engine's controls (WASD, Shift, Space, `PadSouth`,
   `PadRightTrigger2`, `PadLeftThumb`) act too, until remapped or turned off (below). `keeps_escape = true` gives
   the game `Escape`.
-- `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
+- `steer(name, Steer { go, run, face, jump, dive })` holds until the next call. A `go` of length 1 or more is full
   pace; `steer` alone does no path finding: walkers go straight and slide round what they meet (`world.ways` finds routes). `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
@@ -118,7 +126,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
 - The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - `controls.on = false` for a menu: the player and camera take nothing, the game still reads everything.
-  `controls.forward`, `back`, `left`, `right`, `run`, `jump` are lists of key and button names: assign to remap,
+  `controls.forward`, `back`, `left`, `right`, `run`, `jump`, `dive` are lists of key and button names: assign to remap,
   empty to turn one off. The mouse and the sticks are only turned off by `on`.
 - `left_stick()`, `right_stick()` (right and up positive), `mouse()` (screen units, `None` until over the
   window), `wheel()` (notches this step, away positive), clicks as `pressed("MouseLeft")`.

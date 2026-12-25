@@ -51,7 +51,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | Line | Does |
 |---|---|
 | `forward 60` | holds keys for 60 frames of 1/60 s |
-| `forward+run+jump 30` | keys: `forward` `back` `left` `right` `run` `jump`, joined with `+`; `wait` holds none |
+| `forward+run+jump 30` | keys: `forward` `back` `left` `right` `run` `jump` `dive`, joined with `+`; `wait` holds none |
 | `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window, as the game has mapped them |
 | `turn 90` | turns right 90 degrees, and takes one frame |
 | `put player 1 0 4 90` | puts a walker's feet, or a thing, at x y z, turned so many degrees; takes no frame. To get somewhere without walking there; follow it with `wait` |
@@ -78,7 +78,7 @@ once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound ha
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

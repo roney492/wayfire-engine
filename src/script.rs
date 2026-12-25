@@ -192,6 +192,7 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                         "left" => input.right = -1.0,
                         "run" => input.run = true,
                         "jump" => input.jump = true,
+                        "dive" => input.dive = true,
                         name if is_key(name) => held.push(name.to_string()),
                         _ => return Err(bad()),
                     }

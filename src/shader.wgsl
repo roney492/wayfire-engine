@@ -47,7 +47,7 @@ struct Limb {
 @group(1) @binding(1) var relief: texture_2d<f32>;
 
 const PI = 3.14159265;
-const BENDS = 8u;    // on thing.y, over the look
+const BENDS = 16u;   // on thing.y, over the look
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -125,9 +125,18 @@ fn inside(p: vec3f) -> bool {
 
 fn placed(in: In) -> vec3f {
     var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.pos, 1.0)).xyz;
-    if (in.thing.y & 7u) == 3u {  // grass leans with the wind, more at the tip
+    let look = in.thing.y & 15u;
+    if look == 3u {  // grass leans with the wind, more at the tip
         let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
         world += vec3f(sway, 0.0, sway * 0.6);
+    }
+    if look == 7u {  // weed goes with the water: a wave runs up it
+        let t = frame.sun.w * 0.8 + in.m3.x * 0.5 + in.m3.z * 0.35;
+        let far = in.uv.y * in.uv.y * 0.3 * length(in.m1.xyz);
+        world += vec3f(sin(t - in.uv.y * 2.2) + 0.5, 0.0, cos(t * 0.7 - in.uv.y * 1.8) * 0.7) * far;
+    } else if look == 8u {  // a fish wags its tail, each in its own time
+        let wag = sin(frame.sun.w * 13.0 + (in.m3.x + in.m3.z) * 5.0 - in.uv.y * 2.5) * (0.06 + in.uv.y * in.uv.y);
+        world += normalize(in.m0.xyz) * wag * length(in.m2.xyz) * 0.12;
     }
     if (in.thing.y & BENDS) != 0u {
         world = aside(world, in.m3.xyz);
@@ -263,6 +272,9 @@ fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
 }
 
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
+    if eye_under() {
+        return color;  // the water hides what is far off
+    }
     let away = pos - frame.eye.xyz;
     let fog = 1.0 - exp(-pow(length(away) * 0.0021, 1.6));
     let flat_way = normalize(vec3f(away.x, 0.0, away.z));
@@ -273,7 +285,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
-    let sun = direct * sunlit(pos, normal) * frame.sun_color.rgb;
+    let sun = direct * sunlit(pos, normal) * dappled(pos) * frame.sun_color.rgb;
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
@@ -320,20 +332,17 @@ fn murk() -> vec3f {
 // What is seen through water fades into its colour, red first, by how far through it the eye
 // looks and how deep it lies.
 fn drowned(color: vec3f, pos: vec3f) -> vec3f {
+    if eye_under() {
+        return sunk(color, pos);
+    }
     let under = under_water(pos);
-    let eye_under = under_water(frame.eye.xyz);
-    if frame.water.y < 0.5 || (under <= 0.0 && eye_under <= 0.0) {
+    if frame.water.y < 0.5 || under <= 0.0 {
         return color;
     }
     // the share of the way from the eye that is in the water
-    var share = 1.0;
-    if under <= 0.0 || eye_under <= 0.0 {
-        share = max(under, eye_under) / max(abs(frame.eye.y - pos.y), 0.001);
-    }
+    let share = under / max(abs(frame.eye.y - pos.y), 0.001);
     let through = distance(pos, frame.eye.xyz) * share;
-    // an eye under the water sees farther through it than one looking down into it
-    let thick = select(1.0, 0.35, eye_under > 0.0);
-    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + max(under, 0.0) * vec3f(0.75, 0.4, 0.33)) * thick);
+    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + under * vec3f(0.75, 0.4, 0.33)));
     let deep = murk();
     return deep + (color - deep) * left;
 }
@@ -382,7 +391,7 @@ fn fs_ground(in: Out) -> Targets {
     var p = pos.xz;
     let under = under_water(pos);
     var ripples_of_light = 1.0;
-    if under > 0.0 {
+    if under > 0.0 && !eye_under() {
         let t = frame.sun.w;
         let sway = vec2f(noise(p * 1.6 + vec2f(t * 0.9, 0.0)), noise(p * 1.6 + vec2f(31.0, t * 0.8))) - 0.5;
         let a = noise(p * 2.1 + t * vec2f(0.55, 0.35));
@@ -454,9 +463,9 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
     if cover <= 0.0 || ((in.thing.y & BENDS) != 0u && inside(in.pos)) {
         discard;
     }
-    let look = in.thing.y & 7u;
+    let look = in.thing.y & 15u;
     var color: vec3f;
-    if look == 3u {  // grass: darker at the root, lit as the ground it stands on
+    if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
         let albedo = in.color * mix(0.45, 1.35, in.uv.y);
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0));
     } else {
@@ -597,14 +606,16 @@ fn fs_water(in: Out) -> Targets {
     foam += (1.0 - smoothstep(0.01, 0.11, lap)) * smoothstep(-0.05, 0.6, ragged + 0.3 * sin(depth * 60.0 - t * 2.6)) * 0.8;
     foam = clamp(foam, 0.0, 1.0);
 
+    // from below every ripple bends what is seen through it
+    slope *= select(1.0, 2.2, eye_under());
     let normal = normalize(vec3f(-slope.x, 1.0, -slope.y));
     let sun = sunlit(in.pos, vec3f(0.0, 1.0, 0.0));
     var color: vec3f;
     var cover: f32;
-    if frame.eye.y < frame.water.x {
-        // from below: the sky comes through overhead, and further out it is a dim mirror
-        cover = smoothstep(0.85, 0.55, abs(dot(view, normal)));
-        color = murk() * 1.4 * cover;
+    if eye_under() {
+        let seen = from_below(-view, normal, crest);
+        color = seen.rgb;
+        cover = seen.a;
     } else {
         var bounce = reflect(-view, normal);
         bounce.y = abs(bounce.y);
@@ -722,10 +733,8 @@ fn fs_sky(in: SkyOut) -> Targets {
         let cloud = smoothstep(0.52, 0.8, thick) * smoothstep(0.0, 0.2, d.y);
         color = mix(color, frame.horizon.rgb + frame.sun_color.rgb * 0.16, cloud * 0.8);
     }
-    let sunk = under_water(frame.eye.xyz);
-    if sunk > 0.0 {
-        // from under the water the sky is only a paleness overhead
-        color = mix(murk(), color, 0.7 * exp(-sunk / max(d.y, 0.05) * 0.3));
+    if eye_under() {
+        color = sunk_sky(color, d);
     }
     var out: Targets;
     out.color = vec4f(color, 1.0);

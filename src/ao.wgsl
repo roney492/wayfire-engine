@@ -9,7 +9,7 @@ struct Frame {  // the start of shader.wgsl's
     light: mat4x4f,
     far_light: mat4x4f,
     sun: vec4f,
-    eye: vec4f,
+    eye: vec4f,  // w is how much of the usual way can be seen, less than 1 under water
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -43,7 +43,8 @@ fn open_share(pixel: vec2f, size: vec2f) -> f32 {
     }
     let pos = found_at(pixel, d, size);
     let away = length(frame.eye.xyz - pos);
-    if away > 60.0 {
+    let haze = 60.0 * frame.eye.w;
+    if away > haze {
         return 1.0;  // haze hides corners far off
     }
     // the surface's direction from the neighbours, taking on each axis the one nearer in depth
@@ -82,7 +83,7 @@ fn open_share(pixel: vec2f, size: vec2f) -> f32 {
         }
     }
     let open = clamp(1.0 - hidden * 0.9 / f32(TAPS), 0.4, 1.0);
-    return mix(open, 1.0, smoothstep(30.0, 60.0, away));
+    return mix(open, 1.0, smoothstep(haze * 0.5, haze, away));
 }
 
 @fragment

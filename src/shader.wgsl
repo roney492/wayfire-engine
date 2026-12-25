@@ -301,6 +301,8 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
 
 // ---- light, sky and haze ----
 
+// the share of the sky's light that there is under a roof, having come in sideways
+const INDOORS: f32 = 0.18;
 const MATTE: f32 = 2.0;  // a roughness past 1: no glints at all
 
 // The sky at an hour: paler toward the horizon, with a glow where a low sun is.
@@ -381,6 +383,12 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
                 back += glint(normal, view, to, f0, rough) * lamp.color.rgb * fade * fade / max(far, 1.0);
             }
         }
+    }
+    // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
+    // and leaves and grass, which do not roof anything, are as open as what is over them.
+    if frame.lamp_count.y == 0u {  // not on low graphics
+        let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
+        sky_share *= mix(INDOORS, 1.0, overhead);
     }
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
@@ -552,6 +560,12 @@ fn settled(much: f32, p: vec2f, up: f32) -> f32 {
     return smoothstep(-0.1, 0.1, left - holds_out);
 }
 
+// How white snow has made a leaf or a blade: they lie every which way, and each holds some on its
+// top, the more the nearer it lies flat.
+fn laden(much: f32, up: f32, open: f32) -> f32 {
+    return much * mix(0.78, 0.95, clamp(up, 0.0, 1.0)) * open;
+}
+
 // Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
 @fragment
 fn fs_ground(in: Out) -> Targets {
@@ -714,7 +728,11 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
     var color: vec3f;
     if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
         let rained = select(0.0, 0.3 * frame.weather.y, look == 3u);
-        let albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - rained);
+        var albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - rained);
+        if look == 3u && frame.haze.w > 0.0 {  // weed is under water, where none lies
+            // the tips go first
+            albedo = mix(albedo, SNOW, laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0))));
+        }
         color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
     } else {
         var normal = normalize(in.normal);
@@ -736,6 +754,9 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
             let open = open_above(in.pos, normal);
             film = frame.weather.y * smoothstep(0.2, 0.7, normal.y) * open * 0.8;
             white = settled(frame.haze.w, in.pos.xz * 2.0, normal.y) * open;
+        }
+        if look == 4u && frame.haze.w > 0.0 {
+            white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
         }
         film *= 1.0 - white;
         let own = mix(texel.rgb * in.color * (1.0 - 0.45 * film), SNOW, white);

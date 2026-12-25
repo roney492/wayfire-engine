@@ -9,7 +9,7 @@ use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
-use crate::{Lamp, Look, Vertex, World};
+use crate::{Graphics, Lamp, Look, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -1030,7 +1030,11 @@ impl Renderer {
         &self,
         world: &World,
         eye: Vec3,
+        // what the shadow squares are round
         at: Vec3,
+        // the sun's two squares, near and far: what casts into one is what its view takes in, however
+        // far that is towards the sun
+        lit: [Mat4; 2],
         view_proj: Mat4,
         dark: f32,
         open: Option<Vec3>,
@@ -1057,6 +1061,12 @@ impl Renderer {
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
+        let lit = lit.map(sides);
+        let low = world.graphics == Graphics::Low;
+        // what casts into square `k`; low, only what is also near what the square is round
+        let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
+            seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+        };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
@@ -1094,9 +1104,8 @@ impl Renderer {
                 if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
-                    for (k, (square, reach)) in casters.iter_mut().zip(SHADOW_REACH).enumerate() {
-                        // half as far again as the square's side reaches, for its corners
-                        if (k == 0 || stays) && center.distance(at) < reach * 1.5 + radius {
+                    for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
+                        if (k == 0 || stays) && casts(side, center, radius, k) {
                             push(square, thing.mesh, false, one.clone());
                             square.last_mut().expect("just pushed").skinned = skinned;
                         }
@@ -1117,8 +1126,8 @@ impl Renderer {
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
-                for (square, reach) in casters.iter_mut().zip(SHADOW_REACH) {
-                    if thing.look != Look::Water && center.distance(at) < reach + chunk.radius {
+                for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
+                    if thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -1148,8 +1157,8 @@ impl Renderer {
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
                 }
-                for (square, reach) in shade.iter_mut().zip(SHADOW_REACH) {
-                    if batch.shadows && batch.look != Look::Glass && place.distance(at) < reach + radius {
+                for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
+                    if batch.shadows && batch.look != Look::Glass && casts(side, place, radius, k) {
                         square.push(instance(*model, id, batch.look, bends));
                     }
                 }
@@ -1213,9 +1222,20 @@ impl Renderer {
         let open_kept = self
             .open_drawn
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
-        let open_again = weather.reaches() && open_kept.is_none();
+        // what is roofed is wanted in any weather: it is what keeps the sky's light out of rooms
+        // low, rooms take the open sky's light, and the map is wanted for rain and snow alone
+        let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
+        let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
+        let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
+        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
+        if kept.is_none() {
+            self.far_drawn = Some((at, far_view, held, sun));
+        }
+        let near_view = sun_view(sun, at, SHADOW_REACH[0]);
+        let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         let (instances, visible, casters, bones) =
-            self.gather(world, eye, at, view_proj, dark, open_again.then_some(eye));
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, open_again.then_some(eye));
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
@@ -1241,14 +1261,6 @@ impl Renderer {
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
-        let sun = day.as_ref().map_or(photo.sun, |d| d.to_light);
-        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
-        if kept.is_none() {
-            self.far_drawn = Some((at, far_view, held, sun));
-        }
-        let near_light = sun_view(sun, at, SHADOW_REACH[0]).to_cols_array_2d();
-        let far_light = far_view.to_cols_array_2d();
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
         let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
@@ -1272,7 +1284,7 @@ impl Renderer {
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
-            lamp_count: [lamp_count, 0, 0, 0],
+            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), 0, 0],
             sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
@@ -1763,6 +1775,105 @@ mod tests {
         let ground = |i: &usize| before.ids[*i] == 1 && after.ids[*i] == 1;
         let lit = (0..before.ids.len()).filter(ground).filter(|&i| light(&after, i) > light(&before, i) + 40).count();
         assert!(lit > 500, "the shadow stayed: {lit} pixels of ground got lighter");
+    }
+
+    /// A low sun throws a long shadow: what casts it counts however far towards the sun it stands.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_low_sun_keeps_the_shadow_of_what_stands_far_off() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 0.0));
+        world.hour = Some(17.3);
+        let sun = crate::day::at_hour(17.3).to_light;
+        let along = Vec3::new(sun.x, 0.0, sun.z).normalize();
+        // a tall slab 110 m towards the sun from what is looked at, its shadow lying back over it
+        let tall = 110.0 * sun.y / Vec3::new(sun.x, 0.0, sun.z).length() + 6.0;
+        let across = Vec3::new(-along.z, 0.0, along.x);
+        let turn = rapier3d::glamx::Quat::from_rotation_y(along.x.atan2(along.z));
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(2.0, tall / 2.0, 0.5), [1.0; 3]));
+        let place = Mat4::from_rotation_translation(turn, along * 110.0 + Vec3::Y * tall / 2.0);
+        world.add_static("slab", mesh, place, None);
+        world.camera.fixed = Some((Vec3::Y * 30.0 + across * 2.0, Vec3::ZERO));
+        let frame = Renderer::offscreen().capture(&world, 320, 180);
+        let light = |at: Vec3| {
+            let p = projection(Vec3::Y * 30.0 + across * 2.0, Vec3::ZERO, 320.0 / 180.0).project_point3(at);
+            let (x, y) = (((p.x * 0.5 + 0.5) * 320.0) as usize, ((0.5 - p.y * 0.5) * 180.0) as usize);
+            frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| i32::from(v)).sum::<i32>()
+        };
+        let (behind, beside) = (light(Vec3::ZERO), light(across * 6.0));
+        assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
+    }
+
+    /// The sky's light does not get under a roof, by night either, when no sun's shadow says so.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn under_a_roof_it_is_darker_than_beside_it_and_a_room_is_darker_at_night() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+        world.add_box("roof", Vec3::new(0.0, 3.0, 0.0), Vec3::new(3.0, 0.1, 7.0), [1.0; 3], false);
+        let (eye, at) = (Vec3::new(0.0, 1.6, -9.0), Vec3::new(2.0, 0.0, 0.0));
+        world.camera.fixed = Some((eye, at));
+        let mut renderer = Renderer::offscreen();
+        let mut floor = |world: &mut World, hour: f32| {
+            world.hour = Some(hour);
+            let frame = renderer.capture(world, 320, 180);
+            [Vec3::ZERO, Vec3::X * 6.0].map(|on| {
+                let p = projection(eye, at, 320.0 / 180.0).project_point3(on);
+                let (x, y) = (((p.x * 0.5 + 0.5) * 320.0) as usize, ((0.5 - p.y * 0.5) * 180.0) as usize);
+                frame.rgba[4 * (y * 320 + x)..][..3].iter().map(|&v| i32::from(v)).sum::<i32>()
+            })
+        };
+        // low graphics does without: only the moon shades what is under the roof
+        world.graphics = Graphics::Low;
+        let [dim, _] = floor(&mut world, 0.0);
+        world.graphics = Graphics::High;
+        let [under, beside] = floor(&mut world, 0.0);
+        assert!(dim > under + 10, "low {dim}, high {under}");
+        assert!(under * 10 < beside * 6, "{under} under the roof by night, {beside} beside it");
+        let [noon, _] = floor(&mut world, 12.0);
+        assert!(under < noon, "{under} under the roof by night, {noon} at noon");
+    }
+
+    /// Snow lies on leaves and grass too: a green wood does not stay green through a blizzard.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn snow_greys_leaves_and_grass() {
+        let mut world = World::new();
+        world.hour = Some(12.0);
+        world.camera.fixed = Some((Vec3::new(0.0, 4.0, -6.0), Vec3::ZERO));
+        for (name, look, x) in [("leaves", Look::Foliage, 1.5), ("grass", Look::Grass, -1.5)] {
+            let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(1.0, 1.0, 1.0), [0.1, 0.4, 0.05]));
+            world.add_batch(crate::Batch {
+                name: name.into(),
+                levels: vec![(mesh, 100.0)],
+                instances: vec![Mat4::from_translation(Vec3::X * x)],
+                look,
+                shadows: false,
+            });
+        }
+        let mut renderer = Renderer::offscreen();
+        // the mean of how far from grey the pixels of each are
+        let mut coloured = |world: &World| {
+            let frame = renderer.capture(world, 320, 180);
+            [1, 2].map(|id| {
+                let of: Vec<f32> = (0..frame.ids.len())
+                    .filter(|&i| frame.ids[i] == id)
+                    .map(|i| {
+                        let p = &frame.rgba[4 * i..4 * i + 3];
+                        let (low, high) = (p.iter().min().unwrap(), p.iter().max().unwrap());
+                        f32::from(high - low) / f32::from(*high).max(1.0)
+                    })
+                    .collect();
+                assert!(of.len() > 500, "not seen: {}", of.len());
+                of.iter().sum::<f32>() / of.len() as f32
+            })
+        };
+        let green = coloured(&world);
+        world.weather.snowed = 1.0;
+        let white = coloured(&world);
+        for (i, what) in ["leaves", "grass"].into_iter().enumerate() {
+            assert!(white[i] < green[i] * 0.5, "{what}: {:.2} green, {:.2} snowed on", green[i], white[i]);
+        }
     }
 
     /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.

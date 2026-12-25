@@ -124,6 +124,8 @@ struct Hiker {
     speed: f32,
     /// How far through the stride, 0..1.
     phase: f32,
+    /// How far the legs are turned from the facing, eased.
+    turned: f32,
     /// Thigh, shin and foot bones of the left leg and the right.
     legs: [[usize; 3]; 2],
     /// The boots' soles at rest. They go with the foot bones.
@@ -271,6 +273,7 @@ impl Hiker {
             middle,
             speed: 0.0,
             phase: 0.0,
+            turned: 0.0,
             legs,
             soles,
             ground: [Vec3::ZERO; 2],
@@ -431,14 +434,21 @@ impl Hiker {
         let run = ((self.speed - 2.0) / 2.0).clamp(0.0, 1.0);
         let stride = |clip: &Clip| clip.speed * self.leg * clip.period;
         // the feet cover the ground they are on: no sliding, and no stepping in the air
+        let (turned, back) = m.legs();
+        self.turned += (turned - self.turned) * (10.0 * DT);
         if m.grounded {
             let metres = stride(&self.walk) + (stride(&self.run) - stride(&self.walk)) * run;
-            self.phase = (self.phase + DT * m.speed / metres).fract();
+            let on = DT * m.speed / metres;
+            self.phase = (self.phase + if back { -on } else { on }).rem_euclid(1.0);
         }
         let rose = m.feet.y - self.height;
         self.height = m.feet.y;
         self.follow_jump(m.grounded, rose / DT);
-        let going = self.walk.at(self.phase).mix(&self.run.at(self.phase), run);
+        let mut going = self.walk.at(self.phase).mix(&self.run.at(self.phase), run);
+        // the legs go the way the body does, which is not always the way it faces
+        let turn = Quat::from_rotation_y(self.turned);
+        going.limbs[4..].iter_mut().for_each(|limb| *limb = turn * *limb);
+        going.turns[3..].iter_mut().for_each(|foot| *foot = turn * *foot);
         let mut pose = self.stand.mix(&going, (self.speed / 1.2).clamp(0.0, 1.0)).mix(&self.leap(), self.air);
 
         // the knees give after a landing: quickly down, more slowly up, deeper the harder it was

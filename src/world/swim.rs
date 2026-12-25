@@ -196,7 +196,8 @@ impl World {
             _ => next.y + height,
         };
         w.water.eye = was + (to - was) * follow - next.y - height;
-        w.speed = Vec3::new(next.x - from.x, 0.0, next.z - from.z).length() / DT;
+        w.velocity = Vec3::new(next.x - from.x, 0.0, next.z - from.z) / DT;
+        w.speed = w.velocity.length();
         self.physics.bodies[body].set_next_kinematic_translation(next);
         true
     }

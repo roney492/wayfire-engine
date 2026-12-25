@@ -15,6 +15,7 @@ text script with no window and answers in text.
 - `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
+- `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts

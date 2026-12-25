@@ -145,6 +145,22 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - Saving is the game's: write a file. `thing_pose(name)` says where a thing or walker is, `move_thing` puts it
   back, and a thing that is gone has no pose. Under `--run`, use a folder of the run's own, not the player's.
 
+## Sound
+
+- `add_sound(name, files)` (WAV only), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
+  and over `play_varied`, which never takes the same file twice running and varies pitch and loudness.
+- `world.audio` holds what the engine plays by itself; the README's part on sound has the lines to start from, and
+  `examples/valley/sounds.rs` a whole game's. `footsteps`: a closure from a point to `Surface::outdoors(sound)` or
+  `indoors(sound)`, and the sounds for snow, wet, wading, strokes and landings. `beds` (`When::Wind` gusts, `Day`, `Night`, `Rain`,
+  `Always`), `voices` (birds: `When::Day` has a dawn chorus; owls: `Night`) from `places`, and `music`.
+- Say the weather in `audio.outside` whenever it changes, and `indoors` as 1 when the player is in a house.
+- A walker you pose needs `place_feet(name, [left, right])` in every step, or `stride(name, phase)`; otherwise its
+  steps go by distance and will not fit the feet.
+- An animation with a sound in it: keep a `Cues` beside it and call `reach` with its time in every step.
+- `audio.volumes` is for a menu's sliders. Save it with the settings.
+- `play` and `set_loop` are in `state=`, the rest is not. Check with `listen`, `expect heard.NAME`, `expect loop.NAME`. Nobody
+  hears a script: say so when a sound has only been checked by its numbers.
+
 ## Meshes and models
 
 - `Mesh::cuboid(half, color)`, `Mesh::capsule(half, radius, color)` or `Mesh::new(vertices, indices, material)`,

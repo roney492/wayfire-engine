@@ -12,7 +12,7 @@ use rapier3d::prelude::*;
 use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
 use crate::report::Recorder;
-use crate::sound::Sounds;
+use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
 mod swim;
@@ -625,6 +625,8 @@ pub struct World {
     /// How far the camera has risen for want of room behind the player, 0 to 1.
     lift: f32,
     pub(crate) sounds: Sounds,
+    /// Steps, ambience and music, which the engine plays by itself, and the volumes.
+    pub audio: Audio,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
@@ -1543,6 +1545,7 @@ impl World {
         }
         animators.append(&mut self.animators);
         self.animators = animators;
+        self.sound_around();
         if let Some(mut recorder) = self.recorder.take() {
             recorder.after_step(self);
             self.recorder = Some(recorder);
@@ -1956,8 +1959,7 @@ impl World {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
         }
         if let Some(sound) = name.strip_prefix("loop.") {
-            self.sounds.known.get(sound)?;
-            return Some(self.sounds.loops.get(sound).map_or(0.0, |&(at, volume)| self.hearing(at, volume).1));
+            return self.loop_volume(sound);
         }
         match name {
             "frame" => return Some(self.frame as f32),

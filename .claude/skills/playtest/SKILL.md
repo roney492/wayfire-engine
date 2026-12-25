@@ -73,7 +73,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel) |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
-| `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
+| `listen` | a `hear` line for each sound played since the last `listen`, a `loop` line for each loop and bed audible now and a `music` line for a piece that is on |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |
 | `shot a.png raw` | the picture as the window draws it, 4x smoothed, in place of the bigger one scaled down |
@@ -81,7 +81,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
-once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `splashes` (times water has been
+once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
@@ -141,7 +141,7 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   for half a second. A walker with `set_limbs` is on all fours only if one of them reaches up the face to the ground;
   the game says `allow("upright", name)` for one that is meant to.
 - `text`: `at` is the line's left top corner on the 1280x720 screen, `size` its em.
-- `state=`: a fingerprint of what a player would see and hear at the end, of every sound played, and of what
+- `state=`: a fingerprint of what a player would see and hear at the end, of every sound of `play`, and of what
   the game reports: where things are and how they are drawn, the game's camera, the hour, facing, text and
   rectangles, lamps, loops. The same script on the same build gives the same one, so a change that should not
   alter behaviour must leave it alone. It does not hold colours, pictures or meshes the game never changes

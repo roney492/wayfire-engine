@@ -454,6 +454,15 @@ impl Hiker {
         // poses face -Z, the engine's people +Z at a facing of zero
         let facing = Quat::from_rotation_y(m.facing + PI);
         world.place_player_model(Mat4::from_rotation_translation(facing, m.feet));
+        // each boot as low as its sole goes, so that a step sounds as it comes down
+        let moves = self.moves(&pose);
+        let soles = std::array::from_fn(|side| {
+            let carried = moves[self.legs[side][2]];
+            let low = self.soles[side].iter().map(|&p| carried.transform_point3(p).y).fold(f32::MAX, f32::min);
+            let ankle = carried.transform_point3(self.skin.bones[self.legs[side][2]].rest);
+            m.feet + facing * ankle.with_y(low)
+        });
+        world.place_feet("player", soles);
     }
 }
 

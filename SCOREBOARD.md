@@ -40,7 +40,7 @@ Godot has not been measured on this scene.
 | Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself) | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
-| Menus and saving | none | built in | Godot |
+| Menus, HUD and saving | text and rectangles; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
 | Editor | none | full | Godot |
 | Platforms | Windows only tested | desktop, mobile, web | Godot |
 
@@ -48,8 +48,7 @@ Godot has not been measured on this scene.
 
 ## Next rows to take, in order
 
-1. Open the engine to games: any key, more walking characters, moving and removing things.
-2. Text and menus on screen, and saving.
-3. Doors and other moving parts, day and night.
-4. Indirect light.
-5. Memory: bring the window back down as features arrive.
+1. Doors and other moving parts, day and night.
+2. Characters that can be posed by any action, and path finding.
+3. Indirect light.
+4. Memory: bring the window back down as features arrive.

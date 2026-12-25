@@ -12,6 +12,7 @@ use rapier3d::prelude::*;
 use crate::hud::Hud;
 use crate::render::model_of;
 use crate::sound::Sounds;
+use crate::ways::Ways;
 
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
@@ -59,6 +60,16 @@ pub struct Mesh {
     pub(crate) revision: u32,
     /// Pieces of a large mesh that can be left out on their own; none means all or nothing.
     pub(crate) chunks: Vec<Chunk>,
+    /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
+    pub(crate) pulled: Vec<Pulled>,
+}
+
+/// The four bones that pull a vertex, as the card takes them.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct Pulled {
+    pub(crate) bones: [u16; 4],
+    pub(crate) weights: [f32; 4],
 }
 
 /// A run of a mesh's indices, and the ball round what it draws.
@@ -70,7 +81,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, chunks: Vec::new(), pulled: Vec::new() }
     }
 
     /// A box; its picture repeats every two metres.
@@ -292,6 +303,8 @@ pub(crate) struct Thing {
     pub local: Mat4,
     /// A fixed thing that has been moved: it may again, so it casts no far shadow.
     pub moved: bool,
+    /// Where a skinned mesh's bones have gone, from `set_bones`; none is as the mesh stands.
+    pub bones: Vec<Mat4>,
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -307,6 +320,9 @@ struct Walker {
     /// Metres a second walking and running, and upwards as a jump leaves the ground.
     speeds: [f32; 3],
     steer: Steer,
+    /// In a pose set by `hold_walker`, solid along its limbs in place of its capsule.
+    held: bool,
+    limbs: Vec<ColliderHandle>,
 }
 
 /// What a walker is told to do, until told otherwise. For the player it adds to the controls.
@@ -503,6 +519,12 @@ pub struct World {
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
+    /// The hour of the day, 0 to 24. Set, the sun, the moon, the sky and the lamps follow it in
+    /// place of the sky photograph; none, as at the start, is the photograph's daylight.
+    pub hour: Option<f32>,
+    /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
+    pub day_seconds: f32,
+    reports: BTreeMap<String, f32>,
 }
 
 impl World {
@@ -575,7 +597,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new() });
         self.still += 1;
     }
 
@@ -584,7 +606,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -611,7 +633,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -709,7 +731,7 @@ impl World {
 
     fn cast(&self, from: Vec3, way: Vec3, reach: f32) -> Option<(ColliderHandle, f32)> {
         // people are not floors, and a hand is on what is past them
-        let not_a_walker = |c: ColliderHandle, _: &Collider| !self.walkers.iter().any(|w| w.collider == c);
+        let not_a_walker = |c: ColliderHandle, _: &Collider| !self.is_walker(c);
         let filter = QueryFilter::default().predicate(&not_a_walker);
         self.physics.cast_ray(&Ray::new(from, way), reach, true, filter)
     }
@@ -763,7 +785,7 @@ impl World {
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new() });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -784,6 +806,8 @@ impl World {
             speed: 0.0,
             speeds: [1.8, 4.8, 4.5],
             steer: Steer::default(),
+            held: false,
+            limbs: Vec::new(),
         });
     }
 
@@ -828,10 +852,136 @@ impl World {
 
     /// `at` is where the model is drawn in the world.
     pub fn place_walker_model(&mut self, name: &str, at: Mat4) {
-        let Some(body) = self.walker(name).map(|w| self.physics.bodies[w.body].translation()) else { return };
-        if let Some(thing) = self.walker_thing(name) {
-            thing.local = Mat4::from_translation(-body) * at;
+        self.place_thing(name, at);
+    }
+
+    /// Draw a thing's mesh at `at` without moving what is solid: for what has no shape, as a tool in
+    /// a hand. A scale of zero hides it.
+    pub fn place_thing(&mut self, name: &str, at: Mat4) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return };
+        let body = &self.physics.bodies[thing.body];
+        thing.local = Mat4::from_rotation_translation(*body.rotation(), body.translation()).inverse() * at;
+        if body.is_fixed() && !thing.moved {
+            thing.moved = true;
+            self.still += 1;
         }
+    }
+
+    /// Bend a skinned thing's mesh on the card: `bones[i]` takes what hangs on bone `i` from where it
+    /// is in the mesh to where it is now. Things that share a mesh each have their own. `Skin::bend`
+    /// does this from the moves `Skin::pose` takes.
+    pub fn set_bones(&mut self, name: &str, bones: Vec<Mat4>) {
+        if let Some(thing) = self.things.iter_mut().find(|t| t.name == name) {
+            thing.bones = bones;
+        }
+    }
+
+    /// Hold a walker in a pose, as sitting or lying: it no longer walks or falls, its feet are put at
+    /// `feet`, and in place of the capsule it is solid along `limbs`, each two ends and a radius in
+    /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
+    pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
+        let id = self.name_id(name) as u128;
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
+            eprintln!("no walker named {name}");
+            return;
+        };
+        let at = feet + Vec3::Y * (0.9 + HOVER);
+        (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
+        self.physics.colliders[w.collider].set_enabled(false);
+        let body = &mut self.physics.bodies[w.body];
+        // a step is carried, so that it pushes what is loose; a jump is just made
+        if body.translation().distance(at) < 0.5 {
+            body.set_next_kinematic_translation(at);
+        } else {
+            body.set_translation(at, true);
+        }
+        while w.limbs.len() > limbs.len() {
+            let extra = w.limbs.pop().expect("more than none");
+            self.physics.remove_collider(extra);
+        }
+        for (i, &(a, b, radius)) in limbs.iter().enumerate() {
+            let shape = SharedShape::capsule(a - at, b - at, radius);
+            match w.limbs.get(i) {
+                Some(&limb) => self.physics.colliders[limb].set_shape(shape),
+                None => {
+                    let limb = ColliderBuilder::new(shape).active_collision_types(ActiveCollisionTypes::all()).user_data(id);
+                    w.limbs.push(self.physics.insert_collider(limb, Some(w.body)));
+                }
+            }
+        }
+    }
+
+    /// Let a held walker stand and walk again, from where it is.
+    pub fn release_walker(&mut self, name: &str) {
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == name && w.held) else { return };
+        w.held = false;
+        for limb in w.limbs.drain(..) {
+            self.physics.remove_collider(limb);
+        }
+        let capsule = &mut self.physics.colliders[w.collider];
+        capsule.set_enabled(true);
+        capsule.set_position(*self.physics.bodies[w.body].position());
+    }
+
+    /// Hold a loose thing where it is, or let it go. Held, it moves only when `move_thing` moves it,
+    /// and is checked for clips against what never moves too: a chair while it is drawn out.
+    pub fn pin(&mut self, name: &str, held: bool) -> bool {
+        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return false };
+        if self.physics.bodies[body].is_fixed() || self.walkers.iter().any(|w| w.body == body) {
+            return false;
+        }
+        let (kind, checked) = if held {
+            (RigidBodyType::KinematicPositionBased, ActiveCollisionTypes::all())
+        } else {
+            (RigidBodyType::Dynamic, ActiveCollisionTypes::default())
+        };
+        self.physics.bodies[body].set_body_type(kind, true);
+        for &c in self.physics.bodies[body].colliders() {
+            self.physics.colliders[c].set_active_collision_types(checked);
+        }
+        true
+    }
+
+    /// Whether the thing of this name stands in the way. False lets everything through it until told
+    /// otherwise: a tool taken up from where it leant.
+    pub fn set_solid(&mut self, name: &str, solid: bool) {
+        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return };
+        for &c in self.physics.bodies[body].colliders() {
+            self.physics.colliders[c].set_enabled(solid);
+        }
+    }
+
+    /// Whether a person `radius` wide could stand with their feet at `feet`: nothing solid from knee
+    /// to head. People and hinged things are not counted. Nothing is found before the first step.
+    pub fn room_at(&self, feet: Vec3, radius: f32) -> bool {
+        let solid = |c: ColliderHandle, collider: &Collider| {
+            let swings = collider.parent().is_some_and(|b| self.hinges.iter().any(|h| h.body == b));
+            !swings && !self.is_walker(c)
+        };
+        let filter = QueryFilter::default().predicate(&solid);
+        let person = Capsule::new(Vec3::Y * (0.35 + radius), Vec3::Y * (1.7 - radius), radius);
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        queries.intersect_shape(Pose::from_translation(feet), &person).next().is_none()
+    }
+
+    /// The ground from `low` to `high` (x, z) in squares `cell` wide, open where `floor` gives a
+    /// height and there is `room_at` it for someone `radius` wide. Ask after the first step.
+    pub fn ways(&self, low: Vec2, high: Vec2, cell: f32, radius: f32, floor: impl Fn(Vec2) -> Option<f32>) -> Ways {
+        Ways::new(low, high, cell, |p| floor(p).is_some_and(|y| self.room_at(Vec3::new(p.x, y, p.y), radius)))
+    }
+
+    /// A value of the game's own, for a script to `print` or `expect` by this name.
+    pub fn report(&mut self, name: &str, value: f32) {
+        match self.reports.get_mut(name) {
+            Some(held) => *held = value,
+            None => {
+                self.reports.insert(name.into(), value);
+            }
+        }
+    }
+
+    fn is_walker(&self, c: ColliderHandle) -> bool {
+        self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
     }
 
     pub fn set_player_model(&mut self, mesh: usize) {
@@ -882,7 +1032,7 @@ impl World {
             // it looks about from its collider, which otherwise follows only at the next step
             self.physics.colliders[w.collider].set_position(middle);
             (w.fall, w.speed, w.grounded) = (0.0, 0.0, false);
-        } else if body.is_dynamic() {
+        } else if !body.is_fixed() {
             body.set_position(to, true);
             body.set_linvel(Vec3::ZERO, true);
             body.set_angvel(Vec3::ZERO, true);
@@ -906,6 +1056,7 @@ impl World {
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
         }
+        // its limbs go with its body
         self.walkers.retain(|w| w.body != thing.body);
         self.hinges.retain(|h| h.body != thing.body);
         self.physics.remove_body(thing.body);
@@ -1011,6 +1162,11 @@ impl World {
             // what was struck has been told, and is not struck again
             self.hits.clear();
         } else {
+            if let Some(hour) = &mut self.hour {
+                if self.day_seconds > 0.0 {
+                    *hour = (*hour + 24.0 * DT / self.day_seconds).rem_euclid(24.0);
+                }
+            }
             let input = self.controlled(*input);
             self.walk(&input);
             self.physics.step();
@@ -1088,6 +1244,9 @@ impl World {
         let right = Vec3::new(-forward.z, 0.0, forward.x);
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
+            if w.held {
+                continue;
+            }
             let mut order = w.steer;
             w.steer.jump = false;
             if w.name == "player" {
@@ -1143,8 +1302,15 @@ impl World {
             let turn = (to - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             w.facing += turn * (12.0 * DT).min(1.0);
         }
-        let body = &mut self.physics.bodies[body];
-        body.set_next_kinematic_translation(body.translation() + moved.translation);
+        let mut next = self.physics.bodies[body].translation() + moved.translation;
+        // the controller's snap downward can slip through the ground mesh and there is no coming
+        // back up: the ground is a height, so nobody's feet go under it
+        if let Some(ground) = self.height_at(next.x, next.z)
+            && next.y < ground + 0.9 - CLIP_DEPTH
+        {
+            next.y = ground + 0.9 + HOVER;
+        }
+        self.physics.bodies[body].set_next_kinematic_translation(next);
     }
 
     fn check_clips(&mut self) {
@@ -1239,6 +1405,9 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen` ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
+        if let Some(&reported) = self.reports.get(name) {
+            return Some(reported);
+        }
         if let Some(sound) = name.strip_prefix("heard.") {
             return self.sounds.known.get(sound).map(|s| s.played as f32);
         }
@@ -1248,6 +1417,7 @@ impl World {
         }
         match name {
             "frame" => return Some(self.frame as f32),
+            "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
@@ -1681,6 +1851,103 @@ mod tests {
         assert!(world.first_hit(Vec3::new(0.0, 1.0, 1.0), Vec3::Z, 3.0).is_none());
         let (eye, target) = world.camera();
         assert!(eye.y - target.y > 1.0 && eye.z > -0.5, "above, not in or past the wall: {eye} {target}");
+    }
+
+    #[test]
+    fn a_walker_that_has_slipped_under_the_ground_comes_up_onto_it() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+        world.add_walker("anna", Vec3::ZERO, 0.0);
+        world.move_thing("anna", Pose::from_translation(Vec3::new(0.0, -0.2, 0.0)));
+        assert_eq!(crate::run_script(world, "wait 30\nexpect anna.y > 0.89\nexpect clips 0"), 0);
+    }
+
+    #[test]
+    fn a_held_walker_is_solid_along_its_limbs() {
+        let mut world = flat();
+        // a wall as a mesh, as furniture is, whose near face is at z = 1.9
+        let points = vec![Vec3::new(-2.0, 0.0, 1.9), Vec3::new(2.0, 0.0, 1.9), Vec3::new(2.0, 3.0, 1.9), Vec3::new(-2.0, 3.0, 1.9)];
+        let wall = SharedShape::trimesh(points, vec![[0, 1, 2], [0, 2, 3]]).expect("two triangles");
+        world.add_solid("wall", wall, Pose::IDENTITY);
+        world.add_player(Vec3::new(5.0, 0.0, 0.0), 0.0);
+        world.add_walker("anna", Vec3::ZERO, 0.0);
+        world.on_step(|w| {
+            let z = w.value("reach").unwrap_or(1.0);
+            // lying along z at the height of a bed, the head at its far end
+            if w.frame >= 10 && w.frame < 100 {
+                w.hold_walker("anna", Vec3::ZERO, 1.0, &[(Vec3::new(0.0, 0.6, 0.0), Vec3::new(0.0, 0.6, z), 0.15)]);
+            }
+            if w.frame == 40 {
+                w.report("reach", 1.85);
+            }
+            if w.frame == 100 {
+                w.release_walker("anna");
+            }
+        });
+        // she does not walk or fall while held; the limb short of the wall is clear of it
+        let script = "wait 30\nexpect anna.facing > 57\nexpect anna.facing < 58\nexpect anna.y >= 0.9\nexpect clips 0\n\
+                      wait 30\nexpect clips 1\nwait 60\nexpect anna.grounded true\nexpect anna.y < 0.95";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_pinned_thing_stays_put_and_is_checked() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.0, 1.0, 3.0), Vec3::new(2.0, 1.0, 0.2), [1.0; 3], false);
+        world.add_box("crate", Vec3::new(0.0, 0.52, 1.0), Vec3::splat(0.5), [1.0; 3], true);
+        for _ in 0..60 {
+            world.step(&Input::default());
+        }
+        assert!(world.pin("crate", true) && !world.pin("wall", true));
+        assert!(world.move_thing("crate", Pose::from_translation(Vec3::new(0.0, 2.0, 1.0))));
+        for _ in 0..60 {
+            world.step(&Input::default());
+        }
+        assert!((world.value("crate.y").unwrap() - 2.0).abs() < 1e-4 && world.clips.is_empty(), "held in the air");
+        world.move_thing("crate", Pose::from_translation(Vec3::new(0.0, 1.0, 2.5)));
+        for _ in 0..10 {
+            world.step(&Input::default());
+        }
+        assert_eq!(world.clips.len(), 1, "drawn into the wall");
+        world.move_thing("crate", Pose::from_translation(Vec3::new(0.0, 2.0, 0.0)));
+        assert!(world.pin("crate", false));
+        for _ in 0..90 {
+            world.step(&Input::default());
+        }
+        assert!(world.value("crate.y").unwrap() < 0.6, "let go, it falls");
+    }
+
+    #[test]
+    fn ways_go_round_what_stands_on_the_floor() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.0, 1.0, 2.0), Vec3::new(2.0, 1.0, 0.2), [1.0; 3], false);
+        world.add_box("step", Vec3::new(-4.0, 0.1, 2.0), Vec3::new(1.0, 0.1, 1.0), [1.0; 3], false);
+        world.add_walker("anna", Vec3::new(3.0, 0.0, 2.0), 0.0);
+        world.step(&Input::default());
+        let ways = world.ways(Vec2::splat(-6.0), Vec2::splat(6.0), 0.2, 0.3, |p| (p.x < 5.0).then_some(0.0));
+        assert!(!ways.open_at(Vec2::new(0.0, 2.0)) && !ways.open_at(Vec2::new(5.5, 0.0)), "the wall, and no floor");
+        assert!(ways.open_at(Vec2::new(-4.0, 2.0)), "a low step is walked onto");
+        assert!(ways.open_at(Vec2::new(3.0, 2.0)), "a person is not part of the ground");
+        let route = ways.route(Vec2::ZERO, Vec2::new(0.0, 4.0));
+        assert!(route.iter().any(|p| p.x.abs() > 2.2), "{route:?}");
+        world.set_solid("wall", false);
+        world.step(&Input::default());
+        assert!(world.room_at(Vec3::new(0.0, 0.0, 2.0), 0.3), "nothing in the way of it now");
+    }
+
+    #[test]
+    fn the_hour_passes_and_stands_while_paused() {
+        let mut world = flat();
+        (world.hour, world.day_seconds) = (Some(23.0), 24.0);
+        world.on_step(|w| {
+            if w.pressed("KeyP") {
+                w.paused = !w.paused;
+            }
+        });
+        // an hour a second, and round past midnight
+        let script = "wait 90\nexpect hour > 0.45\nexpect hour < 0.55\nKeyP 1\nwait 120\nexpect hour < 0.56\n\
+                      hour 12\nwait 1\nexpect hour 12\nKeyP 1\nwait 60\nexpect hour > 12.9\nexpect hour < 13.1";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

@@ -38,6 +38,7 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 | `stats` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, and a `loop` line for each loop audible now |
+| `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `expect z > 149` | `==` `!=` `<` `<=` `>` `>=`; `==` may be left out: `expect grounded true` |
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any

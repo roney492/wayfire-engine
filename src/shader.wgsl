@@ -16,6 +16,11 @@ struct Frame {
     ground_light: vec4f,  // and coming back off the ground
     lamps: array<Lamp, 8>,
     lamp_count: vec4u,
+    sun_color: vec4f,     // the sun's light, or the moon's
+    zenith: vec4f,        // w is 1 when the sky is worked out from the hour
+    horizon: vec4f,       // w is how far into the night it is
+    glow: vec4f,          // toward a low sun
+    real_sun: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -25,6 +30,7 @@ struct Frame {
 @group(0) @binding(4) var sky: texture_2d<f32>;                 // already toned for the screen
 @group(0) @binding(5) var shadow_map: texture_depth_2d_array;
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
+@group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 
@@ -60,8 +66,25 @@ fn placed(in: In) -> vec3f {
     return world;
 }
 
-@vertex
-fn vs(in: In) -> Out {
+// What a skinned vertex has besides.
+struct Pull {
+    @location(9) first: u32,    // where its thing's bones begin
+    @location(10) bones: vec4u,
+    @location(11) weights: vec4f,
+}
+
+// The vertex carried by the weighted mix of its bones.
+fn bent(in: In, pull: Pull) -> In {
+    let at = pull.first + pull.bones;
+    let blend = bones[at.x] * pull.weights.x + bones[at.y] * pull.weights.y
+        + bones[at.z] * pull.weights.z + bones[at.w] * pull.weights.w;
+    var out = in;
+    out.pos = (blend * vec4f(in.pos, 1.0)).xyz;
+    out.normal = (blend * vec4f(in.normal, 0.0)).xyz;
+    return out;
+}
+
+fn stood(in: In) -> Out {
     let world = placed(in);
     var out: Out;
     out.clip = frame.view_proj * vec4f(world, 1.0);
@@ -73,6 +96,16 @@ fn vs(in: In) -> Out {
     return out;
 }
 
+@vertex
+fn vs(in: In) -> Out {
+    return stood(in);
+}
+
+@vertex
+fn vs_skinned(in: In, pull: Pull) -> Out {
+    return stood(bent(in, pull));
+}
+
 // ---- shadows ----
 
 struct ShadowOut {
@@ -80,12 +113,21 @@ struct ShadowOut {
     @location(0) uv: vec2f,
 }
 
-@vertex
-fn vs_shadow(in: In) -> ShadowOut {
+fn cast_from(in: In) -> ShadowOut {
     var out: ShadowOut;
     out.clip = frame.light * vec4f(placed(in), 1.0);
     out.uv = in.uv;
     return out;
+}
+
+@vertex
+fn vs_shadow(in: In) -> ShadowOut {
+    return cast_from(in);
+}
+
+@vertex
+fn vs_shadow_skinned(in: In, pull: Pull) -> ShadowOut {
+    return cast_from(bent(in, pull));
 }
 
 @fragment
@@ -131,7 +173,18 @@ fn sunlit(pos: vec3f, normal: vec3f) -> f32 {
 
 // ---- light, sky and haze ----
 
+// The sky at an hour: paler toward the horizon, with a glow where a low sun is.
+fn worked_sky(d: vec3f) -> vec3f {
+    let up = clamp(d.y, 0.0, 1.0);
+    let base = mix(frame.horizon.rgb, frame.zenith.rgb, pow(up, 0.45));
+    let toward = max(dot(normalize(d.xz + vec2f(1e-5)), normalize(frame.real_sun.xz + vec2f(1e-5))), 0.0);
+    return base + frame.glow.rgb * pow(toward, 3.0) * pow(1.0 - up, 3.0);
+}
+
 fn sky_at(d: vec3f) -> vec3f {
+    if frame.zenith.w > 0.5 {
+        return worked_sky(d);
+    }
     let uv = vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, -1.0, 1.0)) / PI);
     return textureSampleLevel(sky, smp, uv, 0.0).rgb;
 }
@@ -151,7 +204,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
-    let sun = direct * sunlit(pos, normal) * vec3f(2.5, 2.25, 1.9);
+    let sun = direct * sunlit(pos, normal) * frame.sun_color.rgb;
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
@@ -305,9 +358,15 @@ fn fs_glass(in: Out) -> Targets {
     let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
     var bounce = reflect(-view, normal);
     bounce.y = abs(bounce.y);
-    let color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
+    var color = mix(toned(lit(in.color, normal, in.pos, 0.0)), sky_at(bounce), mirror);
+    var cover = mix(0.25, 1.0, mirror);
+    if in.thing.y == 6u {  // a lamp behind it
+        let glow = smoothstep(0.25, 1.0, frame.horizon.w);
+        color = mix(color, vec3f(1.0, 0.62, 0.28), 0.85 * glow);
+        cover = max(cover, 0.8 * glow);
+    }
     var out: Targets;
-    out.color = vec4f(hazed(color, in.pos), mix(0.25, 1.0, mirror));
+    out.color = vec4f(hazed(color, in.pos), cover);
     out.id = in.thing.x;
     return out;
 }
@@ -331,8 +390,27 @@ fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
 @fragment
 fn fs_sky(in: SkyOut) -> Targets {
     let far = frame.inverse * vec4f(in.ndc, 1.0, 1.0);
+    let d = normalize(far.xyz / far.w - frame.eye.xyz);
+    var color = sky_at(d);
+    if frame.zenith.w > 0.5 {
+        let night = frame.horizon.w;
+        // the sun, or at night the moon, where the light comes from
+        color += smoothstep(0.9995, 0.9998, dot(d, frame.real_sun.xyz)) * vec3f(4.0, 3.2, 2.2);
+        color = mix(color, vec3f(0.75, 0.8, 0.9), smoothstep(0.9996, 0.9998, dot(d, frame.sun.xyz)) * night);
+        let cell = floor(d * 220.0);
+        // one in a few hundred cells of the sky holds a star, round about the cell's middle
+        let off = d * 220.0 - cell - 0.5;
+        let dot_of = 1.0 - smoothstep(0.2, 0.45, length(off - d * dot(off, d)));
+        let star = step(0.9975, hash(vec2f(cell.x + cell.z * 449.0, cell.y))) * dot_of;
+        color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4);
+        // drifting cloud
+        let p = d.xz / (max(d.y, 0.0) + 0.12) * 1.3 + vec2f(frame.sun.w * 0.012, 0.0);
+        let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
+        let cloud = smoothstep(0.52, 0.8, thick) * smoothstep(0.0, 0.2, d.y);
+        color = mix(color, frame.horizon.rgb + frame.sun_color.rgb * 0.16, cloud * 0.8);
+    }
     var out: Targets;
-    out.color = vec4f(sky_at(normalize(far.xyz / far.w - frame.eye.xyz)), 1.0);
+    out.color = vec4f(color, 1.0);
     out.id = 0u;
     return out;
 }

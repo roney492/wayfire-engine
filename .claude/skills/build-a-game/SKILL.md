@@ -35,6 +35,10 @@ fn main() {
 | `add_static(name, mesh, transform, shape)` | a fixed thing; `shape` is `Option<(SharedShape, Pose)>`, `None` is not solid |
 | `add_solid(name, shape, pose)` | something solid and unseen, such as a tree trunk |
 | `add_hinged(name, mesh, hung, shape, kg, range)` | a door or lid on an upright hinge (below) |
+| `hour`, `day_seconds` | time of day: sun, moon, sky and lamps follow it |
+| `ways(low, high, cell, radius, floor)` | a grid to find the way on: `route`, `route_round`, `block`, `clear` |
+| `Skin::bend`, `hold_walker`, `release_walker` | many posed characters sharing a mesh; held poses are solid along the limbs |
+| `pin`, `set_solid`, `place_thing`, `room_at`, `report` | see `src/world.rs` for each |
 | `add_player(feet, yaw)` | a 1.8 m person with a camera behind; yaw 0 looks along +Z |
 | `add_walker(name, feet, yaw)` | another such person, steered by the game |
 

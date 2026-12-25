@@ -1,0 +1,112 @@
+//! Where the sun and the moon stand at an hour of the day, and the colour of their light and of
+//! the sky. The sun rises in the +X at 6, stands toward -Z at noon and sets at 18; midsummer in
+//! the north, but with days and nights of a length.
+
+use std::f32::consts::TAU;
+
+use rapier3d::glamx::Vec3;
+
+pub(crate) struct Day {
+    /// Toward whatever lights the world, the sun or the moon, and never so low that shadows run
+    /// past the shadow map.
+    pub(crate) to_light: Vec3,
+    /// Its colour times its strength.
+    pub(crate) light: Vec3,
+    /// What falls from above besides.
+    pub(crate) sky_light: Vec3,
+    pub(crate) zenith: Vec3,
+    pub(crate) horizon: Vec3,
+    /// The glow along the horizon toward a sun that is rising or setting.
+    pub(crate) glow: Vec3,
+    pub(crate) sun: Vec3,
+    /// 0 by day, 1 at night.
+    pub(crate) night: f32,
+}
+
+/// Heights of the sun (the sine of its angle up) at which the sky's colours are given: night, first
+/// light, sunrise, morning and noon. Colours as seen on a screen.
+const HEIGHTS: [f32; 5] = [-0.3, -0.1, 0.02, 0.2, 0.5];
+const ZENITH: [[f32; 3]; 5] =
+    [[0.012, 0.02, 0.05], [0.08, 0.12, 0.26], [0.22, 0.33, 0.55], [0.27, 0.45, 0.72], [0.22, 0.42, 0.75]];
+const HORIZON: [[f32; 3]; 5] =
+    [[0.04, 0.055, 0.1], [0.2, 0.19, 0.31], [0.62, 0.5, 0.48], [0.72, 0.71, 0.7], [0.63, 0.74, 0.86]];
+const SUNLIGHT: [[f32; 3]; 5] = [[1.0, 0.4, 0.15], [1.0, 0.4, 0.15], [1.0, 0.5, 0.22], [1.0, 0.77, 0.52], [1.0, 0.94, 0.86]];
+
+fn smooth(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A screen's colour as an amount of light.
+fn linear(c: [f32; 3]) -> Vec3 {
+    Vec3::from_array(c.map(|c| c.powf(2.2)))
+}
+
+/// The colour in a table at this height of the sun.
+fn at(table: &[[f32; 3]; 5], up: f32) -> Vec3 {
+    let i = HEIGHTS.iter().position(|&h| up < h).unwrap_or(HEIGHTS.len());
+    if i == 0 || i == HEIGHTS.len() {
+        return linear(table[i.saturating_sub(1)]);
+    }
+    let t = (up - HEIGHTS[i - 1]) / (HEIGHTS[i] - HEIGHTS[i - 1]);
+    linear(table[i - 1]).lerp(linear(table[i]), t)
+}
+
+fn arc(hour: f32) -> Vec3 {
+    let turn = (hour - 6.0) / 24.0 * TAU;
+    Vec3::new(turn.cos(), turn.sin() * 0.766, -turn.sin() * 0.643)
+}
+
+pub(crate) fn at_hour(hour: f32) -> Day {
+    let sun = arc(hour).normalize();
+    let up = sun.y;
+    let night = 1.0 - smooth(-0.12, 0.08, up);
+    let dusk = smooth(-0.18, -0.02, up) * (1.0 - smooth(0.08, 0.35, up));
+    // the sky goes on lighting the ground well after the sun has set, while the moon comes up
+    let by_day = smooth(-0.45, 0.1, up);
+    // what lights the world moves in steps of a third of a degree, so that shadows do not shimmer
+    let stepped = arc((hour * 50.0).round() / 50.0).normalize();
+    let (mut to_light, light) = if stepped.y < -0.03 {
+        let moon = Vec3::new(-stepped.x, -stepped.y * 0.81, stepped.y * 1.01).normalize();
+        (moon, linear([0.55, 0.67, 0.96]) * 0.75 * smooth(0.03, 0.16, -up))
+    } else {
+        (stepped, at(&SUNLIGHT, up) * 2.5 * smooth(-0.03, 0.14, up))
+    };
+    to_light.y = to_light.y.max(0.2);
+    Day {
+        to_light: to_light.normalize(),
+        light,
+        // night is dim and blue, and still bright enough to find one's way by
+        sky_light: Vec3::new(0.17, 0.25, 0.45).lerp(Vec3::new(0.50, 0.57, 0.70), by_day),
+        zenith: at(&ZENITH, up),
+        horizon: at(&HORIZON, up),
+        glow: at(&SUNLIGHT, up) * 0.55 * dusk,
+        sun,
+        night,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_sun_goes_round_and_the_night_is_dim_but_lit() {
+        let [night, dawn, noon, dusk] = [0.0, 6.5, 12.0, 17.5].map(at_hour);
+        assert!(dawn.sun.x > 0.9 && dusk.sun.x < -0.9 && noon.sun.y > 0.7 && night.sun.y < -0.7);
+        assert!(noon.night == 0.0 && night.night == 1.0);
+        assert!(noon.light.length() > 3.0 && night.light.length() > 0.4 && night.light.length() < noon.light.length() / 4.0);
+        assert!(night.light.z > night.light.x, "moonlight is blue");
+        // what reaches level ground, as the eye weighs it
+        let ground = |hour| {
+            let d = at_hour(hour);
+            (d.sky_light + d.light * d.to_light.y).dot(Vec3::new(0.21, 0.72, 0.07))
+        };
+        assert!(ground(18.4) > ground(23.0), "dusk is darker than the night after it");
+        assert!(dawn.light.x > dawn.light.z * 4.0, "a low sun is red");
+        assert!(dawn.glow.x > 0.1 && noon.glow.x == 0.0);
+        for day in [night, dawn, noon, dusk] {
+            assert!(day.to_light.y >= 0.19 && day.to_light.is_normalized());
+        }
+    }
+}

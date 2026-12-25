@@ -29,7 +29,7 @@
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
-| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, lamps that light their own room, glass, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
+| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, water that mirrors the sky, anti-aliasing |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
@@ -171,6 +171,12 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `paused = true` | walkers, physics and clip checks stop; keys are read, `on_step` runs and the picture still moves |
 | `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
 | `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
+| `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
+| `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
+| `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card |
+| `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
+| `pin`, `set_solid`, `place_thing`, `room_at` | hold a loose thing, let things through one, move only what is drawn, ask if someone fits |
+| `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
@@ -246,6 +252,7 @@ The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it 
 | `stats` | draw calls, instances, triangles and milliseconds per frame |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given |
 | `listen` | each sound played since the last `listen`, and each loop that can be heard |
+| `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `free_mouse`, `quit`, `paused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
@@ -283,7 +290,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Games can read any key, drive more walking characters, and move and remove things
 - [x] Text and rectangles on screen for menus and a health bar
 - [x] Doors on hinges, lamps indoors and glass
-- [ ] Other moving parts, and day and night
+- [x] Day and night, routes round walls, and many posed characters on the graphics card
+- [ ] Indirect light, ragdolls and other joints
 
 ## License
 

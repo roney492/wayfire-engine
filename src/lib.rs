@@ -2,11 +2,13 @@
 //! A game builds a `World` and calls `run`.
 
 mod assets;
+mod day;
 mod hud;
 mod render;
 mod script;
 mod skin;
 mod sound;
+mod ways;
 mod window;
 mod world;
 
@@ -16,6 +18,7 @@ pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use render::{Renderer, Stats};
 pub use script::run_script;
 pub use skin::{Bone, Skin};
+pub use ways::Ways;
 pub use world::{Batch, Camera, Controls, DT, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Terrain, Vertex, World};
 
 /// `--run FILE` plays a script with no window; with no arguments the game opens a window.

@@ -6,6 +6,7 @@ use std::path::Path;
 use rapier3d::glamx::{Mat4, Vec3};
 
 use crate::assets::{material_of, open};
+use crate::world::Pulled;
 use crate::{Mesh, Vertex, World};
 
 pub struct Bone {
@@ -25,6 +26,8 @@ pub struct Skin {
     pub bones: Vec<Bone>,
     rest: Vec<Vertex>,
     pulls: Vec<Pull>,
+    /// All that `transform` has done, which the mesh on the card has not.
+    by: Mat4,
 }
 
 impl Skin {
@@ -78,8 +81,10 @@ impl Skin {
         let rest = skinned(&rest, &as_bound, &carry);
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();
         let material = material_of(world, path, &buffers, &part.material());
-        let mesh = world.add_mesh(Mesh::new(rest.clone(), indices, material));
-        Ok(Skin { mesh, bones, rest, pulls })
+        let mut mesh = Mesh::new(rest.clone(), indices, material);
+        mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights }).collect();
+        let mesh = world.add_mesh(mesh);
+        Ok(Skin { mesh, bones, rest, pulls, by: Mat4::IDENTITY })
     }
 
     /// Turn, size or move the whole model at rest, bones and skin. The mesh shows it from the next `pose`.
@@ -88,11 +93,19 @@ impl Skin {
             bone.rest = by.transform_point3(bone.rest);
         }
         self.rest = skinned(&self.rest, &self.pulls, &vec![by; self.bones.len()]);
+        self.by = by * self.by;
     }
 
     /// Bend the mesh. `moves[i]` takes what hangs on bone `i` from where it is at rest to where it is now.
     pub fn pose(&self, world: &mut World, moves: &[Mat4]) {
         world.set_vertices(self.mesh, skinned(&self.rest, &self.pulls, moves));
+    }
+
+    /// The same for one thing drawn with this mesh, bent by the graphics card as it is drawn: many
+    /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
+    /// `pose` for a mesh, not both.
+    pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
+        world.set_bones(name, moves.iter().map(|&m| m * self.by).collect());
     }
 }
 

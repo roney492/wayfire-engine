@@ -23,6 +23,8 @@ enum Step {
     Expect { line: usize, name: String, op: String, value: f32 },
     /// A thing put somewhere, turned so many degrees about the upright.
     Put { line: usize, name: String, at: Vec3, degrees: f32 },
+    /// The hour of the day, from now on.
+    Hour(f32),
     /// The lines of text on screen.
     Read,
     /// Whether some line of text on screen holds these words.
@@ -122,6 +124,7 @@ fn parse(text: &str) -> Result<Vec<Step>, String> {
                 let degrees = turn.first().map_or(Ok(0.0), |d| number(d))?;
                 Step::Put { line: line_number, name: name.to_string(), at, degrees }
             }
+            ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
             ["shot", file] => Step::Shot(file.to_string(), (WIDTH, HEIGHT)),
             ["shot", file, size] => Step::Shot(file.to_string(), picture_size(size).ok_or_else(bad)?),
             ["turn", degrees] => {
@@ -363,6 +366,7 @@ pub fn run_script(mut world: World, text: &str) -> i32 {
                     world.camera.yaw = degrees.to_radians();
                 }
             }
+            Step::Hour(hour) => world.hour = Some(*hour),
             Step::Mouse(at) => world.mouse = Some(*at),
             Step::Stick(side, at) => world.sticks[*side] = *at,
             Step::Wheel(notches) => world.wheel_new += notches,

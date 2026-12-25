@@ -36,8 +36,8 @@ Godot has not been measured on this scene.
 | Scripted test that reports what is on screen and what a frame costs, in text | built in, sound included | written by hand for each test | Wayfire |
 | Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames) | written by hand | Wayfire |
 | Code change to running game | about 11 s for game code, 45 s for engine code | scripts need no compile | Godot |
-| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass | global illumination and more | Godot |
-| Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself) | blend trees, IK, ragdolls | Godot |
+| Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass, day and night | global illumination and more | Godot |
+| Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself), posed on the graphics card | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
 | Menus, HUD and saving | text and rectangles; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
@@ -48,7 +48,7 @@ Godot has not been measured on this scene.
 
 ## Next rows to take, in order
 
-1. Day and night, and more moving parts.
-2. Characters that can be posed by any action, and path finding.
-3. Indirect light.
+1. Indirect light.
+2. Ragdolls and other joints, blending between animations.
+3. More model formats and platforms.
 4. Memory: bring the window back down as features arrive.

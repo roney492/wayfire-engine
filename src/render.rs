@@ -6,8 +6,11 @@ use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
 use crate::hud::Painter;
+use crate::world::Pulled;
 use crate::{Lamp, Look, Vertex, World};
 
+/// A pane with a lamp behind it, as the shader is told: one past the last `Look`.
+const LIT_PANE: u32 = Look::Glass as u32 + 1;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 const TEXTURE: u32 = 1024;
@@ -22,6 +25,11 @@ const FAR_STEP: f32 = 10.0;
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
 const LAMP_FADE: [f32; 2] = [28.0, 36.0];
+/// Bones of all the skinned things drawn in a frame, after a first run of unmoved ones for those
+/// not in a pose.
+// ponytail: a fixed store, about 60 posed people; grow it and its bindings if a game has more
+const BONES: usize = 4096;
+const UNMOVED: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -38,17 +46,35 @@ struct Uniforms {
     lamps: [[[f32; 4]; 4]; LAMPS],
     /// How many of those there are.
     lamp_count: [u32; 4],
+    /// The colour and strength of the sun's light, or the moon's.
+    sun_color: [f32; 4],
+    /// The sky at an hour: overhead (w is 1 when it is worked out and not the photograph), along the
+    /// horizon (w is how far into the night it is), the glow toward a low sun and where that is.
+    zenith: [f32; 4],
+    horizon: [f32; 4],
+    glow: [f32; 4],
+    real_sun: [f32; 4],
 }
 
-/// The lamps nearest the eye, as the shader takes them.
-fn lamps_near(lamps: &[Lamp], eye: Vec3) -> ([[[f32; 4]; 4]; LAMPS], u32) {
+/// Whether a pane at `at` shows a lamp's light: it does in the wall of a room with a lamp,
+/// but to an eye indoors beside it, in that room or in the next, it is only glass.
+fn pane_lit(lamps: &[Lamp], at: Vec3, eye: Vec3) -> bool {
+    let holds = |l: &Lamp, p: Vec3, by: f32| p.cmpge(l.room[0] - by).all() && p.cmple(l.room[1] + by).all();
+    // ponytail: "beside" is a room within this of the pane's origin, so one mesh can hold all
+    // of a small building's panes; a large hall would want its panes told which rooms are theirs
+    let beside = |l: &Lamp| at.distance(at.clamp(l.room[0], l.room[1])) < 6.0;
+    lamps.iter().any(|l| holds(l, at, 0.4)) && !lamps.iter().any(|l| holds(l, eye, 0.0) && beside(l))
+}
+
+/// The lamps nearest the eye, as the shader takes them, each as strong as `strength` makes it.
+fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32) -> ([[[f32; 4]; 4]; LAMPS], u32) {
     let mut near: Vec<(f32, &Lamp)> =
         lamps.iter().map(|l| (l.at.distance(eye), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = [[[0.0; 4]; 4]; LAMPS];
     for (to, &(d, lamp)) in out.iter_mut().zip(&near) {
         let share = ((LAMP_FADE[1] - d) / (LAMP_FADE[1] - LAMP_FADE[0])).min(1.0);
-        let [r, g, b] = lamp.color.map(|c| c * share);
+        let [r, g, b] = lamp.color.map(|c| c * share * strength);
         *to = [
             lamp.at.extend(lamp.reach).to_array(),
             [r, g, b, 1.0 + (lamp.sky - 1.0) * share],
@@ -65,11 +91,14 @@ struct Instance {
     model: [[f32; 4]; 4],
     id: u32,
     look: u32,
+    /// Where a skinned thing's bones begin in the store.
+    bones: u32,
 }
 
 struct Uploaded {
-    /// Vertices and indices on the card, from the first time the mesh is drawn.
-    buffers: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// Vertices and indices on the card, from the first time the mesh is drawn, and the bones that
+    /// pull each vertex of a skinned one.
+    buffers: Option<(wgpu::Buffer, wgpu::Buffer, Option<wgpu::Buffer>)>,
     count: u32,
     /// Distance of the farthest vertex from the mesh's origin.
     radius: f32,
@@ -86,6 +115,8 @@ struct Run {
     glass: bool,
     /// Which of the mesh's indices, when not all of them.
     part: Option<std::ops::Range<u32>>,
+    /// Bent by its bones as it is drawn.
+    skinned: bool,
 }
 
 /// What the sky photograph says about the light.
@@ -126,6 +157,9 @@ pub struct Renderer {
     glass_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    /// The same two for skinned things.
+    skinned_pipelines: [wgpu::RenderPipeline; 2],
+    bones: wgpu::Buffer,
     frame_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
@@ -134,8 +168,9 @@ pub struct Renderer {
     ao_pipeline: wgpu::RenderPipeline,
     /// The game's text and rectangles.
     pub(crate) painter: Painter,
-    /// Where the wide shadow picture was drawn from, and the world's `still` count then.
-    far_drawn: Option<(Vec3, Mat4, u64)>,
+    /// Where the wide shadow picture was drawn from, the world's `still` count then and where the
+    /// light came from.
+    far_drawn: Option<(Vec3, Mat4, u64, Vec3)>,
     sampler: wgpu::Sampler,
     shadow_binding: [wgpu::BindGroup; 2],
     /// Each square's depth picture to draw into, and both together to read.
@@ -401,6 +436,12 @@ impl Renderer {
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries })
         };
+        let storage = wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let bone_entry = wgpu::BindGroupLayoutEntry { visibility: wgpu::ShaderStages::VERTEX, ..entry(7, storage) };
         let frame_layout = layout(&[
             entry(0, uniform),
             entry(1, filtering),
@@ -409,16 +450,18 @@ impl Renderer {
             entry(4, picture(float, wgpu::TextureViewDimension::D2)),
             entry(5, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2Array)),
             entry(6, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
+            bone_entry,
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
-        let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering)]);
+        let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
         let flat_picture = picture(float, wgpu::TextureViewDimension::D2);
         let picture_layout = layout(&[entry(0, flat_picture), entry(1, flat_picture)]);
 
         let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let per_thing = wgpu::vertex_attr_array![
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
         ];
+        let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4];
         let buffers = [
             Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<Vertex>() as u64,
@@ -479,6 +522,16 @@ impl Renderer {
                 cache: None,
             })
         };
+        let [vertex_layout, instance_layout] = buffers.clone();
+        let pulled = [
+            vertex_layout,
+            instance_layout,
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Pulled>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &per_pull,
+            }),
+        ];
         // ids cannot be drawn with more than one sample, so a smoothed picture goes without
         let colour = [Some(format.into()), Some(IDS.into())];
         let colour = &colour[..if samples == 1 { 2 } else { 1 }];
@@ -492,6 +545,13 @@ impl Renderer {
         let slope = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
         let shadow_pipeline =
             pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
+        let skinned_pipelines = [
+            pipeline(&frame_layout, "vs_skinned", "fs_mesh", &pulled, colour, true, less, flat, samples, true),
+            pipeline(&shadow_layout, "vs_shadow_skinned", "fs_shadow", &pulled, &[], true, less, slope, 1, false),
+        ];
+        let bones = buffer(&device, (BONES * size_of::<Mat4>()) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
+        let unmoved = [Mat4::IDENTITY.to_cols_array_2d(); UNMOVED];
+        queue.write_buffer(&bones, 0, bytemuck::cast_slice(&unmoved));
         // panes are mixed over what is behind them, and leave its depth and its id alone
         let see_through = [
             Some(wgpu::ColorTargetState {
@@ -525,6 +585,7 @@ impl Renderer {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry { binding: 7, resource: bones.as_entire_binding() },
                 ],
             })
         });
@@ -603,6 +664,8 @@ impl Renderer {
             glass_pipeline,
             sky_pipeline,
             shadow_pipeline,
+            skinned_pipelines,
+            bones,
             frame_layout,
             picture_layout,
             uniforms,
@@ -676,6 +739,7 @@ impl Renderer {
                 view(4, &sky),
                 view(5, &self.shadow_map),
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
+                wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
         });
         Bound { frame, daylight, plain: self.picture(None, None) }
@@ -705,7 +769,7 @@ impl Renderer {
                 });
             } else if self.meshes[i].revision != mesh.revision {
                 // ponytail: only the vertices may change, and not their number
-                if let Some((on_card, _)) = &self.meshes[i].buffers {
+                if let Some((on_card, ..)) = &self.meshes[i].buffers {
                     self.queue.write_buffer(on_card, 0, vertices);
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
@@ -714,31 +778,52 @@ impl Renderer {
         }
     }
 
-    /// What to draw from the camera, and what casts a shadow, as runs over one list of instances.
-    fn gather(&self, world: &World, eye: Vec3, at: Vec3, view_proj: Mat4) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 2]) {
+    /// What to draw from the camera, and what casts a shadow, as runs over one list of instances,
+    /// with the bones of those in a pose. `night` lights the panes of rooms with a lamp.
+    #[allow(clippy::type_complexity)]
+    fn gather(
+        &self,
+        world: &World,
+        eye: Vec3,
+        at: Vec3,
+        view_proj: Mat4,
+        night: f32,
+    ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 2], Vec<[[f32; 4]; 4]>) {
         let mut all = Vec::new();
+        let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
         let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new()]);
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, part: None });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, part: None, skinned: false });
             }
         };
-        let instance = |model: Mat4, id: usize, look: Look| Instance {
-            model: model.to_cols_array_2d(),
-            id: id as u32,
-            look: look as u32,
+        let instance = |model: Mat4, id: usize, look: Look| {
+            let at = model.w_axis.truncate();
+            let lit = look == Look::Glass && night > 0.0 && pane_lit(&world.lamps, at, eye);
+            let look = if lit { LIT_PANE } else { look as u32 };
+            Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let frustum = sides(view_proj);
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
-            let one = vec![instance(model, i + 1, thing.look)];
+            let mut one = vec![instance(model, i + 1, thing.look)];
+            let skinned = !world.meshes[thing.mesh].pulled.is_empty();
+            if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
+                one[0].bones = (UNMOVED + bones.len()) as u32;
+                bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
+            }
             let ground = thing.look == Look::Ground;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
                 let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
-                let radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
+                let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
+                if skinned {
+                    // its bones may size it, and a pose may reach past where it stood at rest
+                    let size = thing.bones.first().map_or(1.0, |b| b.x_axis.truncate().length());
+                    radius = (radius * size * 1.5).max(2.5);
+                }
                 let center = model.w_axis.truncate();
                 if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
@@ -747,11 +832,13 @@ impl Renderer {
                         // half as far again as the square's side reaches, for its corners
                         if (k == 0 || stays) && center.distance(at) < reach * 1.5 + radius {
                             push(square, thing.mesh, false, one.clone());
+                            square.last_mut().expect("just pushed").skinned = skinned;
                         }
                     }
                 }
                 if seen(&frustum, center, radius) {
                     push(&mut visible, thing.mesh, ground, one);
+                    visible.last_mut().expect("just pushed").skinned = skinned;
                     if thing.look == Look::Glass {
                         visible.last_mut().expect("just pushed").glass = true;
                     }
@@ -815,7 +902,7 @@ impl Renderer {
             }
             push(&mut visible, grass.mesh, false, found);
         }
-        (all, visible, casters)
+        (all, visible, casters, bones)
     }
 
     pub(crate) fn draw(
@@ -833,15 +920,22 @@ impl Renderer {
         let view_proj = projection(eye, target, width as f32 / height as f32);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
-        let (instances, visible, casters) = self.gather(world, eye, at, view_proj);
+        let day = world.hour.map(crate::day::at_hour);
+        let night = day.as_ref().map_or(0.0, |d| d.night);
+        let (instances, visible, casters, bones) = self.gather(world, eye, at, view_proj, night);
+        let past = (UNMOVED * size_of::<Mat4>()) as u64;
+        self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         for run in visible.iter().chain(casters.iter().flatten()) {
             if self.meshes[run.mesh].buffers.is_none() {
                 let mesh = &world.meshes[run.mesh];
                 let vertices = bytemuck::cast_slice(&mesh.vertices);
                 let indices = bytemuck::cast_slice(&mesh.indices);
+                let pulled = (!mesh.pulled.is_empty())
+                    .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
                 self.meshes[run.mesh].buffers = Some((
                     filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
                     filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
+                    pulled,
                 ));
             }
         }
@@ -853,27 +947,38 @@ impl Renderer {
         self.queue.write_buffer(&self.instances, 0, bytes);
 
         let Some(bound) = &self.bound else { return };
-        let day = &bound.daylight;
+        let photo = &bound.daylight;
+        let sun = day.as_ref().map_or(photo.sun, |d| d.to_light);
         let held = world.still;
-        let kept = self.far_drawn.filter(|&(from, _, then)| then == held && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(day.sun, at, SHADOW_REACH[1]), |(_, view, _)| view);
+        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
         if kept.is_none() {
-            self.far_drawn = Some((at, far_view, held));
+            self.far_drawn = Some((at, far_view, held, sun));
         }
-        let near_light = sun_view(day.sun, at, SHADOW_REACH[0]).to_cols_array_2d();
+        let near_light = sun_view(sun, at, SHADOW_REACH[0]).to_cols_array_2d();
         let far_light = far_view.to_cols_array_2d();
-        let (lamps, lamp_count) = lamps_near(&world.lamps, eye);
+        // lamps are faint by day and come into their own after dark
+        let strength = day.as_ref().map_or(1.0, |d| 0.3 + 1.05 * d.night);
+        let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
+        let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
+        let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
+        let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
             light: near_light,
             far_light,
-            sun: day.sun.extend(world.frame as f32 * crate::DT).to_array(),
+            sun: sun.extend(world.frame as f32 * crate::DT).to_array(),
             eye: eye.extend(1.0).to_array(),
-            sky_light: day.sky.extend(1.0).to_array(),
-            ground_light: day.ground.extend(1.0).to_array(),
+            sky_light: sky_light.extend(1.0).to_array(),
+            ground_light: ground_light.extend(1.0).to_array(),
             lamps,
             lamp_count: [lamp_count, 0, 0, 0],
+            sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9), |d| d.light).extend(1.0).to_array(),
+            zenith: hourly(|d| d.zenith, 1.0),
+            horizon: hourly(|d| d.horizon, night),
+            glow: hourly(|d| d.glow, 0.0),
+            real_sun: hourly(|d| d.sun, 0.0),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         uniforms.light = far_light;
@@ -882,7 +987,10 @@ impl Renderer {
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
             let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m]);
-            let Some((vertices, indices)) = &mesh.buffers else { return };
+            let Some((vertices, indices, pulled)) = &mesh.buffers else { return };
+            if let Some(pulled) = pulled.as_ref().filter(|_| run.skinned) {
+                pass.set_vertex_buffer(2, pulled.slice(..));
+            }
             pass.set_bind_group(1, picture, &[]);
             pass.set_vertex_buffer(0, vertices.slice(..));
             pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -906,10 +1014,10 @@ impl Renderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, binding, &[]);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for run in casting {
+                pass.set_pipeline(if run.skinned { &self.skinned_pipelines[1] } else { &self.shadow_pipeline });
                 draw(&mut pass, run);
             }
         }
@@ -942,7 +1050,11 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             for run in visible.iter().filter(|r| !r.glass) {
-                pass.set_pipeline(if run.ground { &self.ground_pipeline } else { &self.mesh_pipeline });
+                pass.set_pipeline(match (run.ground, run.skinned) {
+                    (true, _) => &self.ground_pipeline,
+                    (false, true) => &self.skinned_pipelines[0],
+                    (false, false) => &self.mesh_pipeline,
+                });
                 draw(&mut pass, run);
             }
             pass.set_pipeline(&self.glass_pipeline);
@@ -1111,13 +1223,26 @@ mod tests {
     use crate::{Pose, Terrain};
 
     #[test]
+    fn a_pane_glows_to_one_outside_and_not_to_one_in_the_house() {
+        let room = |from: f32, to: f32| [Vec3::new(from, 0.0, -2.0), Vec3::new(to, 3.0, 2.0)];
+        let lamp = |room| Lamp { at: Vec3::ZERO, color: [1.0; 3], reach: 5.0, room, sky: 1.0 };
+        // two rooms side by side, the panes of both in one mesh whose origin is in the first
+        let house = [lamp(room(-4.0, 1.0)), lamp(room(1.0, 4.0))];
+        let lit = |eye: Vec3| pane_lit(&house, Vec3::Y, eye);
+        assert!(lit(Vec3::new(0.0, 1.5, 9.0)), "from the yard");
+        assert!(!lit(Vec3::new(-2.0, 1.5, 0.0)), "from the room");
+        assert!(!lit(Vec3::new(3.0, 1.5, 0.0)), "from the next room");
+        assert!(!pane_lit(&house, Vec3::new(60.0, 1.0, 0.0), Vec3::ZERO), "no lamp by it");
+    }
+
+    #[test]
     fn the_nearest_lamps_are_lit_and_fade_with_distance() {
         let lamp = |x| Lamp { at: Vec3::X * x, color: [2.0; 3], reach: 5.0, room: [Vec3::ZERO; 2], sky: 0.5 };
         let many: Vec<Lamp> = (0..12).rev().map(|i| lamp(i as f32)).chain([lamp(32.0), lamp(100.0)]).collect();
-        let (out, count) = lamps_near(&many, Vec3::ZERO);
+        let (out, count) = lamps_near(&many, Vec3::ZERO, 1.0);
         assert_eq!(count, LAMPS as u32);
         assert_eq!(out.map(|l| l[0][0]), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-        let (out, count) = lamps_near(&many[12..], Vec3::ZERO);
+        let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0);
         // half way through the fade: half the light, and half way back to the whole sky
         assert_eq!((count, out[0][1]), (1, [1.0, 1.0, 1.0, 0.75]));
     }
@@ -1182,6 +1307,25 @@ mod tests {
         let ground = |i: &usize| before.ids[*i] == 1 && after.ids[*i] == 1;
         let lit = (0..before.ids.len()).filter(ground).filter(|&i| light(&after, i) > light(&before, i) + 40).count();
         assert!(lit > 500, "the shadow stayed: {lit} pixels of ground got lighter");
+    }
+
+    /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn bones_carry_what_is_drawn() {
+        let mut world = World::new();
+        let mut mesh = crate::Mesh::cuboid(Vec3::splat(0.5), [1.0; 3]);
+        mesh.pulled = vec![Pulled { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0] }; mesh.vertices.len()];
+        let mesh = world.add_mesh(mesh);
+        for name in ["one", "two"] {
+            world.add_static(name, mesh, Mat4::from_translation(Vec3::Z * 5.0), None);
+        }
+        // the second bone goes off to the side; the camera looks along +Z, so +x is to the left
+        world.set_bones("one", vec![Mat4::IDENTITY, Mat4::from_translation(Vec3::X * 2.0)]);
+        world.camera.fixed = Some((Vec3::ZERO, Vec3::Z));
+        let frame = Renderer::offscreen().capture(&world, 320, 180);
+        let seen = |x: usize| frame.ids[90 * 320 + x];
+        assert_eq!((seen(160), seen(98)), (2, 1), "the unposed one in the middle, the posed one aside");
     }
 
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.

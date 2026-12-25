@@ -452,7 +452,8 @@ impl World {
                 }
                 let w = &mut self.walkers[i];
                 w.facing = face;
-                w.speed = Vec3::new(next.x - now.x, 0.0, next.z - now.z).length() / DT;
+                w.velocity = Vec3::new(next.x - now.x, 0.0, next.z - now.z) / DT;
+                w.speed = w.velocity.length();
                 self.physics.bodies[holder].set_next_kinematic_translation(next);
             }
             h.face = face;

@@ -51,14 +51,40 @@ Wayfire works best with an AI coding agent. A game runs from a text script with 
 text: what is on screen and why something is not, what goes into what, whether expected values hold, and a
 fingerprint of the final state. So an agent can build and test a game without watching it.
 
-Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `CLAUDE.md` and four skills:
+Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `CLAUDE.md` and these skills:
 
 | Skill | For |
 |---|---|
+| `/first-game` | go from nothing to a running game |
 | `/playtest` | script a run, read it, turn a bug into a failing script |
 | `/build-a-game` | make a world with the `World` API |
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
+| `/port-a-godot-game` | bring a Godot game over to Wayfire |
 | `/measure` | memory and frame cost against the scoreboard |
+
+## As a Claude Code plugin
+
+No clone needed. With [Rust](https://rustup.rs) 1.96 or newer, install the `wayfire` program:
+
+```sh
+cargo install --git https://github.com/roney492/wayfire-engine wayfire
+```
+
+Then start `claude` in an empty folder named for your game, and in it:
+
+```text
+/plugin marketplace add roney492/wayfire-engine
+/plugin install wayfire@wayfire-engine
+```
+
+Run `/reload-plugins` if asked to, and ask for your game. The plugin brings the MCP server below, which plays the
+game of the folder Claude Code was started in, and these skills:
+
+- `/wayfire:first-game`: from nothing to a running game
+- `/wayfire:build-a-game`: make a world with the `World` API
+- `/wayfire:playtest`: script a run and read what happened
+- `/wayfire:fix-a-report`: fix a bug a player saved with F8
+- `/wayfire:port-a-godot-game`: bring a Godot game over to Wayfire
 
 ## A world that stays live, over MCP
 
@@ -70,6 +96,7 @@ game it is working on:
 | `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
 | `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
 | `rewind` | goes back to a frame |
+| `soak` | random play that looks for bugs, and a short script for each one found |
 | `open_report` | brings back a bug report saved with F8: its picture, and the world played again to that moment |
 | `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |
 

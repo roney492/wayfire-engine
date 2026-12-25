@@ -8,7 +8,8 @@ description: Run a Wayfire Engine game from a text script with no window, or pla
 Do not judge a change by eye in the window. Write a script, run it, read the text.
 
 ```sh
-cargo run --release --example valley -- --run examples/valley/walk.txt
+cargo run --release -- --run test.txt                                    # a game in its own folder
+cargo run --release --example valley -- --run examples/valley/walk.txt  # in the engine's folder
 ```
 
 Without `--run` a window opens. A scripted or live run gets an empty save folder, never the player's.
@@ -29,14 +30,15 @@ A mistake is something the engine names and goes round: an `error:` line on stde
 
 ## A live world
 
-With the `wayfire` MCP server (`.mcp.json`; its source is `cli/`) the world stays loaded between calls, so try
-things a few lines at a time instead of running a whole script again.
+With the `wayfire` MCP server (from the game's `.mcp.json` or the Wayfire plugin) the world stays loaded between
+calls, so try things a few lines at a time instead of running a whole script again.
 
 - `play`: script lines, the words below. A `shot` comes back as a picture; `640x360` is enough.
 - `build`: after an edit. Compiles, plays the same lines in a fresh world and names the first line whose
   result differs: expected where you changed behaviour, a bug anywhere else. The old world stays while the
   code does not compile. `resume: false` starts afresh.
 - `rewind`: to a frame, by playing the lines again up to it.
+- `soak`: random play that looks for bugs: see the skill `hunt-bugs`.
 - `open_report`: a bug a player saved with F8, played again: see the skill `fix-a-report`.
 - `status`, `stop`.
 
@@ -47,7 +49,7 @@ have, keeps what was done before it. Replay leaves out `shot` lines.
 
 ## Script words
 
-One per line; `#` starts a comment. The parser is `src/script.rs`.
+One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 
 | Line | Does |
 |---|---|
@@ -89,7 +91,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 (how wet their clothes are and up to where, and the snow on them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.trapped`, `warnings.fell`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -159,6 +161,10 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
 - `warn frame=N kind=posed bones=4000 limit=3840`: more bones are posed (`Skin::bend`) than the card takes, and
   the characters past that are drawn at rest. Told once.
+- `warn frame=N kind=trapped a=player at=x,y,z`: the player has tried all four ways for a second each and is
+  still within 0.6 m of the spot. Not while held or climbing.
+- `warn frame=N kind=fell a=crate0 at=x,y,z`: something that moves is a metre under the ground, or nowhere at
+  all. `allow("fell", name)` for what the game keeps down there.
 - `warn frame=N kind=upright a=anna at=x,y,z slope=NN`: a walker stands on its feet on ground steeper than 42 degrees
   for half a second. A walker with `set_limbs` is on all fours only if one of them reaches up the face to the ground;
   the game says `allow("upright", name)` for one that is meant to.
@@ -180,4 +186,5 @@ for what it does. `look`, `shot` and `stats` load the graphics card. PNG files i
 1. Write the shortest script that reaches it, with an `expect` that the bug breaks.
 2. Run it and get exit code 1. If it passes, it does not reach the bug yet: add `print` and `look`.
 3. Fix, run again: exit code 0 and `warnings=0`.
-4. Run `examples/valley/walk.txt` as well, and keep the new script next to the game.
+4. Run the game's other scripts as well (`test.txt`; in the engine, `examples/valley/walk.txt`), and keep the new
+   script next to the game.

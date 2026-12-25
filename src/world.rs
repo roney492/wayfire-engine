@@ -369,6 +369,7 @@ struct Walker {
     grounded: bool,
     facing: f32,
     speed: f32,
+    velocity: Vec3,
     /// Metres a second walking and running, and upwards as a jump leaves the ground.
     speeds: [f32; 3],
     steer: Steer,
@@ -467,9 +468,29 @@ pub struct Motion {
     pub facing: f32,
     /// Metres a second over the ground.
     pub speed: f32,
+    /// The same with its direction, which is not always the way they face: pushed, or keeping
+    /// their eyes on something as they back away.
+    pub velocity: Vec3,
     pub grounded: bool,
     /// Where the soles are.
     pub feet: Vec3,
+}
+
+impl Motion {
+    /// How a walk cycle that only goes forwards is made to go the way the body does: how far to
+    /// turn the legs from the facing (radians about +Y, a quarter turn at most), and whether to
+    /// run the cycle backwards.
+    pub fn legs(&self) -> (f32, bool) {
+        use std::f32::consts::{PI, TAU};
+        if self.velocity.x.hypot(self.velocity.z) < 0.05 {
+            return (0.0, false);
+        }
+        let off = (self.velocity.x.atan2(self.velocity.z) - self.facing + PI).rem_euclid(TAU) - PI;
+        // a little past sideways still goes forwards, so that a strafe does not flicker
+        let back = off.abs() > 100f32.to_radians();
+        let turn = if back { off - PI.copysign(off) } else { off };
+        (turn.clamp(-PI / 2.0, PI / 2.0), back)
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -719,6 +740,8 @@ pub struct World {
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
+    /// The way the player was last asked to go, over the ground; none while they are held.
+    pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
@@ -933,6 +956,17 @@ impl World {
                 Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, swimming, limbs }
             })
             .collect()
+    }
+
+    /// The names of what turns on a hinge.
+    pub(crate) fn hinged(&self) -> Vec<&str> {
+        let hinged = |t: &&Thing| self.hinges.iter().any(|h| h.body == t.body);
+        self.things.iter().filter(hinged).map(|t| t.name.as_str()).collect()
+    }
+
+    /// How far the ground goes from the middle.
+    pub(crate) fn ground_half(&self) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
     }
 
     pub(crate) fn is_person(&self, body: RigidBodyHandle) -> bool {
@@ -1217,6 +1251,7 @@ impl World {
             grounded: false,
             facing: yaw,
             speed: 0.0,
+            velocity: Vec3::ZERO,
             speeds: [1.8, 4.8, 4.5],
             steer: Steer::default(),
             held: false,
@@ -1322,6 +1357,7 @@ impl World {
         };
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
+        w.velocity = Vec3::ZERO;
         (w.climbing, w.loose) = (None, (0.0, Vec3::ZERO));
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
@@ -1442,7 +1478,7 @@ impl World {
 
     pub fn walker_motion(&self, name: &str) -> Option<Motion> {
         let w = self.walker(name)?;
-        Some(Motion { facing: w.facing, speed: w.speed, grounded: w.grounded, feet: self.feet_of(w) })
+        Some(Motion { facing: w.facing, speed: w.speed, velocity: w.velocity, grounded: w.grounded, feet: self.feet_of(w) })
     }
 
     pub fn player_motion(&self) -> Option<Motion> {
@@ -1765,6 +1801,7 @@ impl World {
         camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
         let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
+        self.wish = Vec3::ZERO;
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
             if w.held {
@@ -1777,6 +1814,7 @@ impl World {
                 order.run |= input.run;
                 order.jump |= input.jump;
                 order.dive |= input.dive;
+                self.wish = order.go;
             }
             self.advance(i, order);
         }
@@ -2015,7 +2053,8 @@ impl World {
                 next.y = floor + 0.9 + HOVER;
             }
         }
-        w.speed = Vec3::new(went.x, 0.0, went.z).length() / DT;
+        w.velocity = Vec3::new(went.x, 0.0, went.z) / DT;
+        w.speed = w.velocity.length();
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
         if let Some(to) = w.climbing.map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {

@@ -1691,8 +1691,9 @@ impl World {
     /// The people right beside a walker, and what is left of a step along the ground with them there.
     /// To the controller they would be moving platforms, which carry along whoever is near, and it
     /// holds one who is in something by a hair fast, whichever way they go. So these are not its
-    /// business, and here only the part of the step that goes into them is lost.
-    fn beside(&self, i: usize, step: Vec3) -> (Vec<ColliderHandle>, Vec3) {
+    /// business, and here only the part of the step that goes into them is lost. Of each: which way
+    /// they are and how far one may go that way.
+    fn beside(&self, i: usize, step: Vec3) -> (Vec<(ColliderHandle, Vec3, f32)>, Vec3) {
         // a walker's shape is a capsule: the line through its middle, and how far it reaches from that
         let body = |w: &Walker| {
             let collider = &self.physics.colliders[w.collider];
@@ -1703,7 +1704,7 @@ impl World {
             let [a, b] = at.barycentric_coordinates();
             line.a * a + line.b * b
         };
-        let (mut near, mut sides, mut left) = (Vec::new(), Vec::new(), step);
+        let (mut near, mut left) = (Vec::new(), step);
         let Some((me, wide)) = body(&self.walkers[i]) else { return (near, left) };
         for (_, w) in self.walkers.iter().enumerate().filter(|(j, _)| *j != i) {
             let Some((other, width)) = body(w).filter(|(o, _)| o.a.distance(me.a) < 4.0) else { continue };
@@ -1716,12 +1717,11 @@ impl World {
                 let side = Vec3::new(between.x, 0.0, between.z).normalize_or_zero();
                 let room = ((gap - 0.01) * 0.5).max(0.0);
                 left -= side * (left.dot(side) - room).max(0.0);
-                near.push(w.collider);
-                sides.push((side, room));
+                near.push((w.collider, side, room));
             }
         }
         // between two of them, past one may be into the other
-        if sides.iter().any(|(side, room)| left.dot(*side) > room + 1e-4) {
+        if near.iter().any(|(_, side, room)| left.dot(*side) > room + 1e-4) {
             left = Vec3::ZERO;
         }
         (near, left)
@@ -1794,9 +1794,17 @@ impl World {
         let pose = *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
-        let others = |c: ColliderHandle, _: &Collider| !beside.contains(&c);
+        let others = |c: ColliderHandle, _: &Collider| beside.iter().all(|(other, ..)| *other != c);
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
-        let moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        // what turned them aside, a wall or an edge, may have turned them into somebody
+        for (_, side, room) in &beside {
+            let into = moved.translation.dot(*side);
+            if into > room + 1e-4 {
+                let part = room / into;
+                (moved.translation.x, moved.translation.z) = (moved.translation.x * part, moved.translation.z * part);
+            }
+        }
         let mut queries = self.physics.broad_phase.as_query_pipeline_mut(
             self.physics.narrow_phase.query_dispatcher(),
             &mut self.physics.bodies,
@@ -2505,6 +2513,16 @@ mod tests {
         world.add_walker("anna", Vec3::new(0.0, 0.0, 3.0), 0.0);
         let script = "wait 10\nput anna 0 0 0.62\nput player 0 0 0 0\nback 60\nexpect z < -1\nexpect anna.z > 0.61\nexpect anna.z < 0.63";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_wall_does_not_turn_anybody_into_who_stands_by_it() {
+        let mut world = flat();
+        world.add_box("wall", Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.15, 1.0, 6.0), [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        // just off the player's way along the wall, with no room to pass
+        world.add_walker("anna", Vec3::new(-0.35, 0.0, 2.0), 0.0);
+        assert_eq!(run_script(world, "wait 5\nput player 0 0 0 10\nforward 200\nexpect clips 0\nexpect z < 1.7\nexpect anna.z > 1.99"), 0);
     }
 
     #[test]

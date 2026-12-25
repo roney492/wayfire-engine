@@ -176,8 +176,8 @@ pub(crate) fn limb(parts: &[Part], i: usize, vertices: usize) -> Vec<bool> {
 /// How deep `points` of one part are in a skin: the triangles of `skin`, whose corners are at `at`,
 /// less those with a corner `left_out`. Only points near the axis of the capsule `near` are asked.
 /// It is the third deepest point inside, so that one stray vertex says nothing, and each is as deep
-/// as it is far from the nearest vertex.
-pub(crate) fn deep(points: &[Vec3], near: (Vec3, Vec3, f32), at: &[Vec3], skin: &[u32], left_out: &[bool]) -> f32 {
+/// as it is far from the nearest vertex. None if that is not more than `least`.
+pub(crate) fn deep(points: &[Vec3], near: (Vec3, Vec3, f32), at: &[Vec3], skin: &[u32], left_out: &[bool], least: f32) -> f32 {
     let (from, to, radius) = near;
     let off = |p: Vec3| {
         let along = ((p - from).dot(to - from) / (to - from).length_squared().max(1e-9)).clamp(0.0, 1.0);
@@ -189,8 +189,22 @@ pub(crate) fn deep(points: &[Vec3], near: (Vec3, Vec3, f32), at: &[Vec3], skin: 
     }
     asked.sort_by(|a, b| a.0.total_cmp(&b.0));
     let left = |v: u32| left_out.get(v as usize).copied().unwrap_or(false);
-    let mut depths = Vec::new();
-    for &(_, p) in asked.iter().take(ASKED) {
+    // how deep each would be if inside, which is far quicker to find than whether it is
+    let mut by_depth: Vec<(f32, Vec3)> = asked
+        .iter()
+        .take(ASKED)
+        .map(|&(_, p)| {
+            let nearest = at.iter().enumerate().filter(|&(v, _)| !left(v as u32));
+            (nearest.map(|(_, v)| v.distance_squared(p)).fold(f32::MAX, f32::min).sqrt(), p)
+        })
+        .filter(|&(depth, _)| depth > least)
+        .collect();
+    if by_depth.len() < 3 {
+        return 0.0;
+    }
+    by_depth.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut inside = 0;
+    for (depth, p) in by_depth {
         // how many times the skin is wound round the point: about once inside it, not at all outside
         let mut turn = 0.0;
         for face in skin.chunks_exact(3).filter(|face| !face.iter().any(|&v| left(v))) {
@@ -199,12 +213,13 @@ pub(crate) fn deep(points: &[Vec3], near: (Vec3, Vec3, f32), at: &[Vec3], skin: 
             turn += 2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb);
         }
         if f32::abs(turn) > std::f32::consts::TAU {
-            let nearest = at.iter().enumerate().filter(|&(v, _)| !left(v as u32));
-            depths.push(nearest.map(|(_, v)| v.distance_squared(p)).fold(f32::MAX, f32::min).sqrt());
+            inside += 1;
+            if inside == 3 {
+                return depth;
+            }
         }
     }
-    depths.sort_by(|a, b| b.total_cmp(a));
-    depths.get(2).copied().unwrap_or(0.0)
+    0.0
 }
 
 /// How far two capsules, each two ends and a radius, are into each other.
@@ -301,9 +316,9 @@ pub(crate) mod tests {
         let near = (Vec3::new(0.0, 0.9, 0.0), Vec3::new(0.0, 1.5, 0.0), 0.12);
         // three points so far from the middle of a trunk 0.12 thick
         let points = |x: f32| [1.18, 1.2, 1.22].map(|y| Vec3::new(x, y, 0.0));
-        let found = deep(&points(0.06), near, &at[..trunk as usize], &faces, &[]);
+        let found = deep(&points(0.06), near, &at[..trunk as usize], &faces, &[], 0.0);
         assert!((found - 0.06).abs() < 0.015, "{found}");
-        assert_eq!(deep(&points(0.14), near, &at[..trunk as usize], &faces, &[]), 0.0);
+        assert_eq!(deep(&points(0.14), near, &at[..trunk as usize], &faces, &[], 0.0), 0.0);
     }
 
     #[test]

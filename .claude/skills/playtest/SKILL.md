@@ -143,6 +143,8 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   is loaded and posed as `Skin::bend` poses it, to say where to look; the posed skin itself then says whether.
   The game does nothing; hands and heads are known by the bones' names. It says `allow("hand", name)` for what a
   hand holds or lies on (what it allows `through` counts too), and `allow("head", name)` for what is worn.
+  Looked at ten times a second, so a touch shorter than that may go by. On a day with two dozen characters
+  it took about a third of a scripted run's time; nothing when the game is played.
 - `warn frame=N kind=pop a=crate how=jumped at=x,y,z`: within 15 m and in view, a thing moved more than 0.4 m in
   one frame (`jumped`), or `appeared` or `vanished` further than 1.2 m from everybody (nearer is taken up or put
   down). Nothing is said for a second after a `put`, a change of hour or a leap of the player's, nor of what comes

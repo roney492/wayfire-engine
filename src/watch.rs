@@ -35,6 +35,8 @@ const FURTHER: f32 = 0.01;
 const AGAIN: u64 = 60;
 /// Frames between looks for what is through somebody.
 const EVERY: u64 = 3;
+/// And between looks at posed hands and heads, which cost more: ten a second.
+const POSED_EVERY: u64 = 6;
 /// A walker with somewhere to go has so many seconds to get so much nearer to it, unless they are
 /// on their way round something, going so far from where they were; but not for longer than `LOST`.
 const PATIENCE: f32 = 8.0;
@@ -102,6 +104,9 @@ impl Watch {
         self.upright(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
+        }
+        // after `through`, which files the scenery
+        if world.frame % POSED_EVERY == 0 {
             self.body(world, &mut out);
         }
         self.notice(world, &mut out);
@@ -349,10 +354,10 @@ fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceC
         bent(their_mesh, all, model_of(world, other.thing), &theirs.bones)
     });
     let Some(met) = own else {
-        return deep(&points, there, at, &their_mesh.indices, &[]);
+        return deep(&points, there, at, &their_mesh.indices, &[], SUNK);
     };
     let left_out = limb(me.parts, i, mesh.vertices.len());
-    let depth = deep(&points, there, at, &mesh.indices, &left_out);
+    let depth = deep(&points, there, at, &mesh.indices, &left_out, SUNK);
     if depth <= SUNK {
         return depth;
     }
@@ -360,7 +365,7 @@ fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceC
     let made = |v: u32| Vec3::from_array(mesh.vertices[v as usize].pos);
     let all: Vec<Vec3> = (0..mesh.vertices.len() as u32).map(made).collect();
     let mine: Vec<Vec3> = me.parts[i].vertices.iter().map(|&v| made(v)).collect();
-    let as_made = deep(&mine, (met.a, met.b, met.radius), &all, &mesh.indices, &left_out);
+    let as_made = deep(&mine, (met.a, met.b, met.radius), &all, &mesh.indices, &left_out, 0.0);
     if as_made > 0.0 { 0.0 } else { depth }
 }
 
@@ -399,6 +404,12 @@ impl Watch {
         // where each body's vertices are, worked out once if asked at all
         let skins: Vec<OnceCell<Vec<Vec3>>> = bodies.iter().map(|_| OnceCell::new()).collect();
         for (mine, me) in bodies.iter().enumerate() {
+            // what is anywhere near this character, found once for all their parts
+            let (low, high) = me.at.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |(low, high), &(a, b, r)| {
+                (low.min(a.min(b) - r), high.max(a.max(b) + r))
+            });
+            let nearby: Vec<&Drawn> =
+                things.iter().filter(|t| low.cmple(t.takes_up.1).all() && high.cmpge(t.takes_up.0).all()).collect();
             for (i, part) in me.parts.iter().enumerate() {
                 let Some((a, b, radius)) = me.at[i] else { continue };
                 if part.kind == Kind::Other {
@@ -443,7 +454,7 @@ impl Watch {
                 }
                 // a hand's fingers go round what they hold: of a hand only the palm counts
                 let end = if part.kind == Kind::Hand { a.lerp(b, 0.5) } else { b };
-                self.into_things(world, out, &things, &name, part.kind, (a, end, radius));
+                self.into_things(world, out, &nearby, &name, part.kind, (a, end, radius));
             }
         }
     }
@@ -466,7 +477,7 @@ impl Watch {
         drawn
     }
 
-    fn into_things(&mut self, world: &World, out: &mut Vec<Warning>, things: &[Drawn], name: &str, kind: Kind, (a, b, radius): (Vec3, Vec3, f32)) {
+    fn into_things(&mut self, world: &World, out: &mut Vec<Warning>, things: &[&Drawn], name: &str, kind: Kind, (a, b, radius): (Vec3, Vec3, f32)) {
         let allowed = |what: &str| match kind {
             Kind::Head => world.allowed("head", what),
             _ => world.allowed("hand", what) || world.allowed("through", what),

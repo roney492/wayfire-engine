@@ -14,6 +14,9 @@ use crate::render::model_of;
 use crate::sound::Sounds;
 use crate::ways::Ways;
 
+mod swim;
+pub use swim::Swim;
+
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
 const TILE: usize = 64;
@@ -345,6 +348,8 @@ struct Walker {
     climbing: Option<Vec3>,
     /// Seconds before one who has let go can take hold again, and the way they pushed off.
     loose: (f32, Vec3),
+    /// For one out of their depth, how they are swimming.
+    water: swim::Afloat,
 }
 
 /// A walker as the script watchers and the leaves see them.
@@ -354,7 +359,8 @@ pub(crate) struct Person<'a> {
     pub to: Option<Vec3>,
     pub held: bool,
     pub climbing: bool,
-    /// The limbs of one held in a pose, or on hands and feet, as the game gave them.
+    pub swimming: bool,
+    /// The limbs of one held in a pose, on hands and feet or swimming, as the game gave them.
     pub limbs: Vec<(Vec3, Vec3, f32)>,
 }
 
@@ -778,14 +784,14 @@ impl World {
         self.walkers
             .iter()
             .map(|w| {
-                let climbing = w.climbing.is_some();
+                let (climbing, swimming) = (w.climbing.is_some(), self.swimming(&w.name).is_some());
                 let middle = self.physics.bodies[w.body].translation();
-                let limbs = if climbing {
+                let limbs = if climbing || swimming {
                     w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
                 } else {
                     self.held_limbs(w)
                 };
-                Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, limbs }
+                Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, swimming, limbs }
             })
             .collect()
     }
@@ -1049,6 +1055,7 @@ impl World {
             soft: Vec::new(),
             climbing: None,
             loose: (0.0, Vec3::ZERO),
+            water: Default::default(),
         });
     }
 
@@ -1137,6 +1144,7 @@ impl World {
     /// `feet`, and in place of the capsule it is solid along `limbs`, each two ends and a radius in
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
     pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
+        self.leave_water(name);
         let id = self.name_id(name) as u128;
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
             eprintln!("no walker named {name}");
@@ -1288,6 +1296,7 @@ impl World {
     /// Put the thing of this name somewhere else: the origin of its mesh goes to `to`, turned as
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
+        self.leave_water(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1616,6 +1625,9 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
+        if self.swim(i, &order) {
+            return;
+        }
         // water drags at whoever wades: under half their pace with it up to the chest
         let feet = self.physics.bodies[self.walkers[i].body].translation() - Vec3::Y * (0.9 + HOVER);
         let under = ((self.water_depth(feet) - 0.1) / 1.1).clamp(0.0, 1.0);
@@ -1773,7 +1785,7 @@ impl World {
     /// What the camera looks at, as it follows the player.
     fn camera_target(&self) -> Option<Vec3> {
         let player = self.walker("player")?;
-        Some(self.physics.bodies[player.body].translation() + Vec3::Y * self.camera.height)
+        Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
     /// How far a camera can go that way from `from`, up to `far`: walls, hills and doors stop it;
@@ -1883,6 +1895,7 @@ impl World {
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
+            "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),

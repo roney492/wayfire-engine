@@ -59,6 +59,17 @@ Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 
 is room. `swimming("anna")` is `Some(Swim { going, fast, out })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
+## Weather
+
+`world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again
+whenever it changes: the engine draws it and decides nothing, so what follows what, how fast, and the sounds are the game's.
+Rain and snow fall round the camera on whatever is topmost and fixed there: not under a roof, nor on the ground below one.
+Leaves let them through. It costs nothing while it is all 0. `wet` darkens ground and what faces up, with puddles
+where it is level; `snowed` is how much snow lies; let both change slowly. `flash` is lightning, from
+`flash_from`. `set_worn(name, Worn { line, soak, top, legs })` shows a `Skin` character wet up to a height or all
+over, and snowy on top and on the legs. Whether somebody is under a roof is the game's to say.
+For tests, let the game take its weather from a script: `world.told("weather")` gives what `tell weather rain` said, once.
+
 ## Playing it
 
 Game logic goes in `on_step(|world| ...)`.

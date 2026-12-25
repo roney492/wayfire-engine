@@ -74,7 +74,8 @@ One per line; `#` starts a comment. The parser is `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
-once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `free_mouse`,
+once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (a loop's volume now), `splashes` (times water has been
+broken), `anna.depth` or `player.depth` (metres of water over their feet), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
 `warnings.upright`), `climbing` (and `anna.climbing`: 1 while on hands and feet), and, after a `stats`, `triangles` and `draws`. A mistyped

@@ -6,6 +6,7 @@ use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
 use crate::hud::Painter;
+use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::world::Pulled;
 use crate::{Lamp, Look, Vertex, World};
 
@@ -71,6 +72,10 @@ struct Uniforms {
     balls: [[f32; 4]; PEOPLE],
     spans: [[u32; 4]; PEOPLE],
     limbs: [[[f32; 4]; 2]; LIMBS],
+    /// The water, as `World::water_told` gives it.
+    water: [f32; 4],
+    rings: [[f32; 4]; RINGS],
+    contacts: [[f32; 4]; CONTACTS],
 }
 
 /// Those nearest the eye, as `Uniforms` takes them.
@@ -158,6 +163,8 @@ struct Run {
     ground: bool,
     /// Drawn after the rest, over it.
     glass: bool,
+    /// Drawn after all that is solid, over it, and before the glass.
+    water: bool,
     /// Which of the mesh's indices, when not all of them.
     part: Option<std::ops::Range<u32>>,
     /// Bent by its bones as it is drawn.
@@ -201,6 +208,8 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
+    water_pipeline: wgpu::RenderPipeline,
+    spray_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     /// The same two for skinned things.
     skinned_pipelines: [wgpu::RenderPipeline; 2],
@@ -647,6 +656,24 @@ impl Renderer {
         let see_through = &see_through[..colour.len()];
         let glass_pipeline =
             pipeline(&frame_layout, "vs", "fs_glass", &buffers, see_through, false, less, flat, samples, false);
+        // water and its spray give their colour already weighted by how much they cover, so that a
+        // glint can add light and hide nothing
+        let over = |ids: wgpu::ColorWrites| {
+            [
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: ids }),
+            ]
+        };
+        let (wet, spray) = (over(wgpu::ColorWrites::ALL), over(wgpu::ColorWrites::empty()));
+        let (wet, spray) = (&wet[..colour.len()], &spray[..colour.len()]);
+        let water_pipeline =
+            pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
+        let spray_pipeline =
+            pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
 
         let uniform_buffer = || {
             buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
@@ -749,6 +776,8 @@ impl Renderer {
             mesh_pipeline,
             glass_pipeline,
             sky_pipeline,
+            water_pipeline,
+            spray_pipeline,
             shadow_pipeline,
             skinned_pipelines,
             bones,
@@ -885,7 +914,7 @@ impl Renderer {
             if !found.is_empty() {
                 let from = all.len() as u32;
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, part: None, skinned: false });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, part: None, skinned: false });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -932,13 +961,14 @@ impl Renderer {
                     if thing.look == Look::Glass {
                         visible.last_mut().expect("just pushed").glass = true;
                     }
+                    visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
                 }
                 continue;
             }
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
                 for (square, reach) in casters.iter_mut().zip(SHADOW_REACH) {
-                    if center.distance(at) < reach + chunk.radius {
+                    if thing.look != Look::Water && center.distance(at) < reach + chunk.radius {
                         push(square, thing.mesh, false, one.clone());
                         square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
                     }
@@ -946,6 +976,7 @@ impl Renderer {
                 if seen(&frustum, center, chunk.radius) {
                     push(&mut visible, thing.mesh, ground, one.clone());
                     visible.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                    visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
                 }
             }
         }
@@ -974,6 +1005,7 @@ impl Renderer {
                 }
                 push(&mut visible, mesh, false, found);
                 visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
+                visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
             }
             // shadows are soft, so a middle level of detail will do close by, and the coarsest far off
             let casting = [batch.levels.len().min(2) - 1, batch.levels.len() - 1];
@@ -1054,6 +1086,7 @@ impl Renderer {
         let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
         let (people, balls, spans, limbs) = people_near(world.bodies(), eye);
+        let (water, rings, contacts) = world.water_told(eye);
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1075,6 +1108,9 @@ impl Renderer {
             balls,
             spans,
             limbs,
+            water,
+            rings,
+            contacts,
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         uniforms.light = far_light;
@@ -1145,13 +1181,22 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            for run in visible.iter().filter(|r| !r.glass) {
+            for run in visible.iter().filter(|r| !r.glass && !r.water) {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
                     (false, true) => &self.skinned_pipelines[0],
                     (false, false) => &self.mesh_pipeline,
                 });
                 draw(&mut pass, run);
+            }
+            pass.set_pipeline(&self.water_pipeline);
+            for run in visible.iter().filter(|r| r.water) {
+                draw(&mut pass, run);
+            }
+            if water[2] > 0.0 {
+                pass.set_pipeline(&self.spray_pipeline);
+                pass.set_bind_group(1, &bound.plain, &[]);
+                pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
             pass.set_pipeline(&self.glass_pipeline);
             for run in visible.iter().filter(|r| r.glass) {

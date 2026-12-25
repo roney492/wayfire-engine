@@ -3,8 +3,10 @@
 //! window size, and letters are cut at the number of pixels they are shown at.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use ab_glyph::{Font, FontRef, Glyph, ScaleFont, point};
+use image::RgbaImage;
 use rapier3d::glamx::Vec2;
 
 use crate::World;
@@ -36,6 +38,8 @@ pub(crate) struct Draw {
     edge: f32,
     /// The words and their size; none is a flat rectangle.
     text: Option<(String, f32)>,
+    /// Drawn over the box in its own colours, for the engine's splash.
+    picture: Option<Arc<RgbaImage>>,
 }
 
 /// The screen of a window of this shape.
@@ -121,20 +125,27 @@ impl World {
     /// A rectangle with its corners rounded by `radius`; half its height or more makes a pill, and
     /// a square that round a disc.
     pub fn draw_round_rect(&mut self, at: Vec2, size: Vec2, radius: f32, color: [f32; 4]) {
-        self.hud.draws.push(Draw { at, size, color, radius, edge: 0.0, text: None });
+        self.hud.draws.push(Draw { at, size, color, radius, edge: 0.0, text: None, picture: None });
     }
 
     /// Just the edge of such a rectangle, `width` wide and inside it.
     pub fn draw_border(&mut self, at: Vec2, size: Vec2, radius: f32, width: f32, color: [f32; 4]) {
         if width > 0.0 {
-            self.hud.draws.push(Draw { at, size, color, radius, edge: width, text: None });
+            self.hud.draws.push(Draw { at, size, color, radius, edge: width, text: None, picture: None });
         }
     }
 
     /// A line of text, its left top corner at `at` and `size` units to the em, until the next step.
     pub fn draw_text(&mut self, text: &str, at: Vec2, size: f32, color: [f32; 4]) {
         let taken = self.text_size(text, size);
-        self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text: Some((text.into(), size)) });
+        let text = Some((text.into(), size));
+        self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text, picture: None });
+    }
+
+    /// A picture stretched over the box, until the next step.
+    pub(crate) fn draw_picture(&mut self, picture: Arc<RgbaImage>, at: Vec2, size: Vec2) {
+        let picture = Some(picture);
+        self.hud.draws.push(Draw { at, size, color: [1.0; 4], radius: 0.0, edge: 0.0, text: None, picture });
     }
 
     /// The width and height a line of text takes, to centre it or to draw a box round it.
@@ -169,16 +180,20 @@ pub(crate) struct Painter {
     solid: wgpu::BindGroup,
     /// The lines of the last picture, by their words and pixels to the em.
     lines: HashMap<(String, u32), Line>,
+    /// Its pictures, by where they are kept, which holding them keeps as theirs.
+    pictures: HashMap<usize, (Arc<RgbaImage>, wgpu::BindGroup)>,
+    smp: wgpu::Sampler,
 }
 
-/// A coverage picture, ready to draw with.
-fn covering(
+/// Texels ready to draw with: one byte each of how much is covered, or a picture's colours.
+fn sheet(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     pipeline: &wgpu::RenderPipeline,
-    cover: &[u8],
-    width: u32,
-    height: u32,
+    smp: &wgpu::Sampler,
+    format: wgpu::TextureFormat,
+    texels: &[u8],
+    (width, height): (u32, u32),
 ) -> wgpu::BindGroup {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -187,18 +202,22 @@ fn covering(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
+        format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width), rows_per_image: None };
-    queue.write_texture(texture.as_image_copy(), cover, layout, size);
+    let row = texels.len() as u32 / height;
+    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
+    queue.write_texture(texture.as_image_copy(), texels, layout, size);
     let view = texture.create_view(&Default::default());
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(smp) },
+        ],
     })
 }
 
@@ -239,8 +258,13 @@ impl Painter {
             multiview_mask: None,
             cache: None,
         });
-        let solid = covering(device, queue, &pipeline, &[255], 1, 1);
-        Painter { format, pipeline, solid, lines: HashMap::new() }
+        let smp = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let solid = sheet(device, queue, &pipeline, &smp, wgpu::TextureFormat::R8Unorm, &[255], (1, 1));
+        Painter { format, pipeline, solid, lines: HashMap::new(), pictures: HashMap::new(), smp }
     }
 
     /// Draw what the game asked for over a finished picture, which must allow a view as `format`.
@@ -249,6 +273,13 @@ impl Painter {
         let (scale, corner) = fit(hud.screen, size);
         let pixels = Vec2::new(size.0 as f32, size.1 as f32);
         let mut before = std::mem::take(&mut self.lines);
+        let mut shown = std::mem::take(&mut self.pictures);
+        // painting without sRGB takes a picture's bytes as they are
+        let colours = if self.format.remove_srgb_suffix() != self.format {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         let (mut boxes, mut covers) = (Vec::<[f32; 12]>::new(), Vec::new());
         for draw in &hud.draws {
             let at = corner + draw.at * scale;
@@ -259,7 +290,21 @@ impl Painter {
                         continue;
                     }
                     let extent = ((at + draw.size * scale).round() - at.round()).max(Vec2::ONE);
-                    (at.round(), extent, self.solid.clone())
+                    let bound = match &draw.picture {
+                        None => self.solid.clone(),
+                        Some(picture) => {
+                            let key = Arc::as_ptr(picture) as usize;
+                            let held = self.pictures.entry(key).or_insert_with(|| {
+                                shown.remove(&key).unwrap_or_else(|| {
+                                    let size = picture.dimensions();
+                                    let bound = sheet(device, queue, &self.pipeline, &self.smp, colours, picture, size);
+                                    (picture.clone(), bound)
+                                })
+                            });
+                            held.1.clone()
+                        }
+                    };
+                    (at.round(), extent, bound)
                 }
                 Some((text, em)) => {
                     let px = (em * scale).min(512.0);
@@ -270,7 +315,8 @@ impl Painter {
                     let line = self.lines.entry(key.clone()).or_insert_with(|| {
                         before.remove(&key).unwrap_or_else(|| {
                             let (cover, width, height, pad) = cut(text, px);
-                            let cover = covering(device, queue, &self.pipeline, &cover, width, height);
+                            let r8 = wgpu::TextureFormat::R8Unorm;
+                            let cover = sheet(device, queue, &self.pipeline, &self.smp, r8, &cover, (width, height));
                             Line { cover, size: Vec2::new(width as f32, height as f32), pad: pad as f32 }
                         })
                     });
@@ -283,7 +329,12 @@ impl Painter {
             let span = extent / pixels * 2.0;
             // the corners and the edge in pixels, for the shader; letters have neither
             let radius = (draw.radius * scale).min(extent.min_element() * 0.5).max(0.0);
-            let edge = if draw.edge > 0.0 { (draw.edge * scale).max(1.0) } else { 0.0 };
+            // an edge below 0 tells the shader it is a picture
+            let edge = match draw.edge {
+                _ if draw.picture.is_some() => -1.0,
+                e if e > 0.0 => (e * scale).max(1.0),
+                _ => 0.0,
+            };
             boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a, extent.x, extent.y, radius, edge]);
             covers.push(cover);
         }

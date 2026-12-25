@@ -23,9 +23,13 @@ fn vs(
 }
 
 @group(0) @binding(0) var cover: texture_2d<f32>;
+@group(0) @binding(1) var smp: sampler;
 
 @fragment
 fn fs(in: Out) -> @location(0) vec4f {
+    if in.shape.w < 0.0 {  // a picture, in its own colours
+        return textureSampleLevel(cover, smp, in.uv, 0.0);
+    }
     // letters are cut at the box's size in pixels, so this is one texel to a pixel
     let texel = vec2u(in.uv * vec2f(textureDimensions(cover)));
     var alpha = in.color.a * textureLoad(cover, texel, 0).r;

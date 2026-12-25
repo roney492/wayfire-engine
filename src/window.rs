@@ -1,4 +1,4 @@
-//! The playable window: WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
+//! The playable window: a splash at once, then WASD, Shift, Space, mouse to look, Esc to leave. A gamepad works as well:
 //! left stick to move, right stick to look, the bottom face button to jump, the right trigger or
 //! the left stick pressed in to run. Every key and button is handed to the world by name, with the
 //! sticks, the pointer and the wheel; `World::controls` says which move the player.
@@ -12,8 +12,9 @@ use winit::application::ApplicationHandler;
 use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
+use crate::front::{self, Front};
 use crate::hud::{on_screen, screen_of};
 use crate::sound::Output;
 use crate::{DT, Input, Renderer, World};
@@ -94,7 +95,13 @@ impl Screen {
 }
 
 struct App {
+    /// Empty until the game's own has been made, behind the splash.
     world: World,
+    build: Option<Box<dyn FnOnce() -> World>>,
+    front: Front,
+    /// How many times round the splash has been, and how long it took to be up.
+    waited: u32,
+    splashed: f32,
     screen: Option<Screen>,
     mouse: (f32, f32),
     /// Whether the pointer was last left free, and the window filling the screen.
@@ -108,8 +115,44 @@ struct App {
     stop_after: Option<u32>,
     drawn: u32,
     started: Instant,
-    /// How long the first frame took: that is when meshes and pictures go to the card.
+    /// How long the first frame took: that is when the world is made and goes to the card.
     loading: f32,
+}
+
+impl App {
+    /// Put the splash on the window: all there is to see until the world is made.
+    fn splash(&mut self) {
+        let Some(screen) = &mut self.screen else { return };
+        let (width, height) = (screen.config.width, screen.config.height);
+        let mut page = World::new();
+        page.hud.screen = screen_of(width, height);
+        front::splash(&mut page, &self.front, height);
+        use wgpu::CurrentSurfaceTexture as Next;
+        if let Next::Success(texture) | Next::Suboptimal(texture) = screen.surface.get_current_texture() {
+            screen.renderer.overlay(&page, &texture.texture);
+            screen.renderer.queue.present(texture);
+        }
+    }
+
+    /// Make the world, behind the splash, and take the window for it.
+    fn begin(&mut self, build: Box<dyn FnOnce() -> World>) {
+        self.world = build();
+        let Some(screen) = &self.screen else { return };
+        self.freed = self.world.free_mouse;
+        self.filled = self.world.fullscreen;
+        if self.stop_after.is_none() {
+            // a check run leaves the mouse and the screen alone
+            point(&screen.window, self.freed);
+            fill(&screen.window, self.filled);
+        }
+        self.world.hud.screen = screen_of(screen.config.width, screen.config.height);
+        // after the window, which must be the first to set up COM on this thread
+        self.pads = Gilrs::new().ok();
+        // a check run is silent, as it leaves the mouse alone
+        self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
+        self.mouse = (0.0, 0.0);
+        self.last = Instant::now();
+    }
 }
 
 impl ApplicationHandler for App {
@@ -117,9 +160,16 @@ impl ApplicationHandler for App {
         if self.screen.is_some() {
             return;
         }
+        self.started = Instant::now();
+        let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
+        // unseen until the splash is on it, so that it does not open blank
         let attributes = Window::default_attributes()
-            .with_title("Wayfire Engine")
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720));
+            .with_title(self.front.title.clone())
+            .with_window_icon(icon(64))
+            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
+            .with_visible(false);
+        #[cfg(windows)]
+        let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(256));
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
@@ -139,21 +189,11 @@ impl ApplicationHandler for App {
         surface.configure(&renderer.device, &config);
         let depth = renderer.depth_view(config.width, config.height);
         let color = renderer.color_view(config.width, config.height);
-        self.freed = self.world.free_mouse;
-        self.filled = self.world.fullscreen;
-        if self.stop_after.is_none() {
-            // a check run leaves the mouse and the screen alone
-            point(&window, self.freed);
-            fill(&window, self.filled);
-        }
-        self.world.hud.screen = screen_of(config.width, config.height);
-        self.screen = Some(Screen { window, surface, config, renderer, color, depth });
-        // after the window, which must be the first to set up COM on this thread
-        self.pads = Gilrs::new().ok();
-        // a check run is silent, as it leaves the mouse alone
-        self.audio = Output::open(if self.stop_after.is_some() { 0.0 } else { 1.0 });
-        self.last = Instant::now();
-        self.started = Instant::now();
+        self.screen = Some(Screen { window: window.clone(), surface, config, renderer, color, depth });
+        self.splash();
+        window.set_visible(true);
+        self.splash();
+        self.splashed = self.started.elapsed().as_secs_f32();
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
@@ -164,6 +204,15 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, events: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if matches!(event, WindowEvent::RedrawRequested) && self.build.is_some() {
+            // once round the event loop first, so that the system has surely shown the splash
+            self.splash();
+            self.waited += 1;
+            if self.waited == 2 && let Some(build) = self.build.take() {
+                self.begin(build);
+            }
+            return;
+        }
         let Some(screen) = &mut self.screen else { return };
         match event {
             WindowEvent::CloseRequested => {
@@ -269,8 +318,8 @@ impl ApplicationHandler for App {
                 if self.stop_after.is_some_and(|n| self.drawn >= n) {
                     let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
                     println!(
-                        "window frames={} first_frame_s={:.1} fps={fps:.0} world_frames={} audio={} pad={}",
-                        self.drawn, self.loading, self.world.frame, self.audio.is_some(), pad.is_some(),
+                        "window frames={} splash_s={:.1} first_frame_s={:.1} fps={fps:.0} world_frames={} audio={} pad={}",
+                        self.drawn, self.splashed, self.loading, self.world.frame, self.audio.is_some(), pad.is_some(),
                     );
                     events.exit();
                 }
@@ -286,11 +335,15 @@ impl ApplicationHandler for App {
     }
 }
 
-pub(crate) fn open(world: World) {
+pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
     let events = EventLoop::new().expect("cannot start the window system");
     events.set_control_flow(ControlFlow::Poll);
     let mut app = App {
-        world,
+        world: World::new(),
+        build: Some(build),
+        front,
+        waited: 0,
+        splashed: 0.0,
         screen: None,
         mouse: (0.0, 0.0),
         freed: false,

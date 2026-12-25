@@ -23,6 +23,11 @@ fn main() {
 }
 ```
 
+A game to be played rather than tried: `run_with(Front { title, icon, name, note }, build)` shows its splash
+while `build` makes the world, and `#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]` keeps
+a console window from opening with it (`use_terminal()` first if it prints before `run`). Never open a window
+to look at the splash: save `front.splash_picture(1280, 720)` and read the picture.
+
 ## Things
 
 | Call on `World` | Adds |

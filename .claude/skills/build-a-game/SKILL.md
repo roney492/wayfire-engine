@@ -32,7 +32,7 @@ to look at the splash: save `front.splash_picture(1280, 720)` and read the pictu
 
 | Call on `World` | Adds |
 |---|---|
-| `set_terrain(Terrain::from_fn(cells, cell, height))` | square ground round the origin, `cells * cell` metres a side |
+| `set_terrain(Terrain::from_fn(cells, cell, height))` | square ground round the origin, `cells * cell` metres a side; its edge is a wall to walkers |
 | `add_water(level, half)` | still water, not solid |
 | `add_box(name, centre, half, color, loose)` | a box; `loose` means it can be pushed |
 | `add_ball(name, centre, radius, color)` | a loose ball |

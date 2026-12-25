@@ -250,7 +250,7 @@ buttons `MouseLeft`, `MouseRight` and `MouseMiddle`, and gamepad buttons `Pad` a
 `Escape` closes the window unless the game sets `world.keeps_escape = true`.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
-moved or removed.
+moved or removed. Its edge is a wall to walkers; one put past it falls.
 
 ### Text, a health bar, a menu
 

@@ -227,6 +227,11 @@ impl Terrain {
         self.cells as f32 * self.cell * 0.5
     }
 
+    /// Whether a point is over the ground, not past its edge, where `height_at` only repeats it.
+    fn covers(&self, x: f32, z: f32) -> bool {
+        x.abs() <= self.half() && z.abs() <= self.half()
+    }
+
     fn grid(&self, i: isize, j: isize) -> f32 {
         let n = self.cells as isize;
         self.heights[(j.clamp(0, n) * (n + 1) + i.clamp(0, n)) as usize]
@@ -1458,20 +1463,33 @@ impl World {
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
-        w.speed = Vec3::new(moved.translation.x, 0.0, moved.translation.z).length() / DT;
+        // a head that meets something stops rising, and does not hang there
+        if w.fall > 0.0 && moved.translation.y < desired.y - 0.001 {
+            w.fall = 0.0;
+        }
+        let from = self.physics.bodies[body].translation();
+        let (mut next, mut went) = (from + moved.translation, moved.translation);
+        if let Some(ground) = self.terrain.as_ref().filter(|g| g.covers(from.x, from.z)) {
+            // the ground's edge is a wall, a walker's width in
+            let edge = (ground.half() - 0.3).max(0.0);
+            let (x, z) = (next.x.clamp(-edge, edge), next.z.clamp(-edge, edge));
+            if (x, z) != (next.x, next.z) {
+                (next.x, next.z) = (x, z);
+                went = next - from;
+            }
+            // the controller's snap downward can slip through the ground mesh and there is no coming
+            // back up: the ground is a height, so nobody's feet go under it
+            let floor = ground.height_at(next.x, next.z);
+            if next.y < floor + 0.9 - CLIP_DEPTH {
+                next.y = floor + 0.9 + HOVER;
+            }
+        }
+        w.speed = Vec3::new(went.x, 0.0, went.z).length() / DT;
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
         if let Some(to) = order.face.or(going) {
             // turn towards where one is going, the short way round
             let turn = (to - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             w.facing += turn * (12.0 * DT).min(1.0);
-        }
-        let mut next = self.physics.bodies[body].translation() + moved.translation;
-        // the controller's snap downward can slip through the ground mesh and there is no coming
-        // back up: the ground is a height, so nobody's feet go under it
-        if let Some(ground) = self.height_at(next.x, next.z)
-            && next.y < ground + 0.9 - CLIP_DEPTH
-        {
-            next.y = ground + 0.9 + HOVER;
         }
         self.physics.bodies[body].set_next_kinematic_translation(next);
     }
@@ -1491,15 +1509,15 @@ impl World {
             }
         }
         // The ground is a skin with no inside, so what is wholly under it touches nothing.
-        if let Some(ground) = self.ground {
+        if let (Some(ground), Some(terrain)) = (self.ground, &self.terrain) {
             for (_, collider) in self.physics.colliders.iter() {
                 let Some(body) = collider.parent() else { continue };
                 if self.physics.bodies[body].is_fixed() {
                     continue;
                 }
                 let p = self.physics.bodies[body].translation();
-                let under = self.height_at(p.x, p.z).unwrap_or(f32::MIN) - p.y;
-                if under > CLIP_DEPTH {
+                let under = terrain.height_at(p.x, p.z) - p.y;
+                if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     note(ground, collider.user_data as usize, under);
                 }
             }
@@ -2081,6 +2099,27 @@ mod tests {
         world.add_walker("anna", Vec3::ZERO, 0.0);
         world.move_thing("anna", Pose::from_translation(Vec3::new(0.0, -0.2, 0.0)));
         assert_eq!(crate::run_script(world, "wait 30\nexpect anna.y > 0.89\nexpect clips 0"), 0);
+    }
+
+    #[test]
+    fn a_walker_stops_at_the_grounds_edge_and_one_put_past_it_falls() {
+        // 32 m of ground, so 16 m from the middle to an edge
+        let mut world = flat();
+        world.add_box("crate", Vec3::new(30.0, 1.0, 0.0), Vec3::splat(0.25), [1.0; 3], true);
+        world.add_player(Vec3::ZERO, 0.0);
+        let script = "forward+run 300\nexpect z > 15\nexpect z < 16\nexpect grounded true\nexpect y < 1\n\
+                      put player 40 0 0\nwait 90\nexpect y < -3\nexpect grounded false\nexpect crate.y < -3\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_head_that_meets_a_ceiling_comes_straight_down() {
+        let mut world = flat();
+        // its underside is at 2 m, a hand's width over a head that could rise a metre
+        world.add_box("ceiling", Vec3::new(0.0, 2.2, 0.0), Vec3::new(1.0, 0.2, 1.0), [1.0; 3], false);
+        world.add_player(Vec3::ZERO, 0.0);
+        let script = "wait 30\njump 1\nwait 20\nexpect grounded true\nexpect y < 0.95\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

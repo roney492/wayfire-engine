@@ -1235,7 +1235,9 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
-            for run in visible.iter().filter(|r| !r.glass && !r.water) {
+            // the ground last: it costs the most to colour, and most of it is behind something
+            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && r.ground == ground);
+            for run in solid(false).chain(solid(true)) {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
                     (false, true) => &self.skinned_pipelines[0],
@@ -1412,7 +1414,7 @@ impl Renderer {
         let ms = started.elapsed().as_secs_f32() * 1000.0 / frames as f32;
         let mut parts = vec![("cpu", cpu)];
         if let Some(far) = far {
-            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("shade", passes[3] + passes[4])]);
+            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4])]);
         }
         (self.stats, ms, parts)
     }

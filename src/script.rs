@@ -30,7 +30,8 @@ const HEIGHT: u32 = 540;
 pub(crate) enum Step {
     /// The keys and buttons held by name, for that many frames.
     Play(Input, Vec<String>, u32),
-    Print,
+    /// The state line, or one value by name.
+    Print(Option<String>),
     Look,
     /// What a frame of this size costs, drawn as the window draws it.
     Stats((u32, u32)),
@@ -70,6 +71,8 @@ pub(crate) enum Step {
     Focus(bool),
     /// Random play for so many seconds, from a seed, with these keys; and the lines before it.
     Soak { seconds: u32, seed: u64, keys: Vec<String>, before: String },
+    /// Frames with nothing held until the value compares so, `left` of them at most.
+    Until { line: usize, name: String, op: String, value: f32, left: u32 },
     /// `--live` only: say where the world is, after this line of what was sent (0: after it all).
     Mark(usize),
 }
@@ -152,7 +155,15 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
         let number = |word: &str| word.parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(bad);
         let step = match words.as_slice() {
             [] => continue,
-            ["print"] => Step::Print,
+            ["print"] => Step::Print(None),
+            ["print", name] => Step::Print(Some(name.to_string())),
+            ["wait", "until", name, op, value, most @ ..] if most.len() <= 1 => {
+                let Some(Step::Expect { line, name, op, value }) = expect(line_number, name, op, value) else {
+                    return Err(bad());
+                };
+                let left = most.first().map_or(Ok(3600), |n| n.parse().map_err(|_| bad()))?;
+                Step::Until { line, name, op, value, left }
+            }
             ["look"] => Step::Look,
             ["stats"] => Step::Stats((1280, 720)),
             ["stats", size] => Step::Stats(picture_size(size).ok_or_else(bad)?),
@@ -321,6 +332,20 @@ mod tests {
         let line = super::state(&world);
         assert!(line.ends_with("clips=0.000 score=3.000"), "{line}");
         assert_eq!((world.value("score"), world.value("clips")), (Some(3.0), Some(0.0)));
+    }
+
+    #[test]
+    fn a_script_waits_until_a_value_is_so_and_prints_any() {
+        let world = || {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(8, 1.0, |_, _| 0.0));
+            world
+        };
+        let run = |text: &str| super::run_script(world(), text);
+        assert_eq!(run("wait until frame >= 20\nprint frame\nexpect frame 20"), 0);
+        assert_eq!(run("wait until frame > 100 5\nexpect frame 5"), 1, "given up after five frames");
+        assert_eq!(run("print nothing"), 2);
+        assert_eq!(run("wait until frame 5"), 2, "the comparison is wanted");
     }
 
     #[test]
@@ -529,7 +554,33 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     }
                 }
             }
-            Step::Print => say!("{}", state(&world)),
+            Step::Print(None) => say!("{}", state(&world)),
+            Step::Print(Some(name)) => {
+                let Some(got) = value_of(&world, &cost, &warned, name) else {
+                    complain!("no value named {name}");
+                    return 2;
+                };
+                say!("value frame={} {name}={got:.3}", world.frame);
+            }
+            // a frame at a time, looking again after each
+            Step::Until { line, name, op, value, left } => {
+                let Some(got) = value_of(&world, &cost, &warned, name) else {
+                    complain!("line {line}: no value named {name}");
+                    return 2;
+                };
+                if holds(got, op, *value) {
+                    expects += 1;
+                    say!("until frame={} line={line} {name}={got:.3}", world.frame);
+                } else if *left == 0 || world.quitting {
+                    expects += 1;
+                    failed += 1;
+                    say!("fail frame={} line={line} expect=\"until {name} {op} {value}\" got={got:.3}", world.frame);
+                } else {
+                    let (line, name, op, value, left) = (*line, name.clone(), op.clone(), *value, left - 1);
+                    thought.push_front(Step::Until { line, name, op, value, left });
+                    thought.push_front(Step::Play(Input::default(), Vec::new(), 1));
+                }
+            }
             Step::Look => {
                 let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
@@ -641,33 +692,13 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                 world.eye = eye.clone();
             }
             Step::Expect { line, name, op, value } => {
-                // what the last `stats` found can be expected too
-                let found = match (name.as_str(), &cost) {
-                    ("triangles", Some(c)) => Some(c.triangles as f32),
-                    ("draws", Some(c)) => Some(c.draws as f32),
-                    ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
-                    (
-                        "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
-                        | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
-                        | "warnings.trapped" | "warnings.fell",
-                        _,
-                    ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
-                    _ => world.value(name),
-                };
+                let found = value_of(&world, &cost, &warned, name);
                 let Some(got) = found else {
                     complain!("line {line}: no value named {name}");
                     return 2;
                 };
-                let held = match op.as_str() {
-                    "==" => (got - value).abs() < 0.001,
-                    "!=" => (got - value).abs() >= 0.001,
-                    "<" => got < *value,
-                    "<=" => got <= *value,
-                    ">" => got > *value,
-                    _ => got >= *value,
-                };
                 expects += 1;
-                if !held {
+                if !holds(got, op, *value) {
                     failed += 1;
                     say!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
                 }
@@ -684,6 +715,34 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
         world.fingerprint()
     );
     i32::from(failed > 0 || mistakes > 0)
+}
+
+/// What `expect`, `print` and `wait until` read: what the last `stats` found, the warnings so far,
+/// or a value of the world.
+fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, name: &str) -> Option<f32> {
+    match (name, cost) {
+        ("triangles", Some(c)) => Some(c.triangles as f32),
+        ("draws", Some(c)) => Some(c.draws as f32),
+        ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
+        (
+            "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
+            | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
+            | "warnings.trapped" | "warnings.fell",
+            _,
+        ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
+        _ => world.value(name),
+    }
+}
+
+fn holds(got: f32, op: &str, value: f32) -> bool {
+    match op {
+        "==" => (got - value).abs() < 0.001,
+        "!=" => (got - value).abs() >= 0.001,
+        "<" => got < value,
+        "<=" => got <= value,
+        ">" => got > value,
+        _ => got >= value,
+    }
 }
 
 /// The renderer for pictures, made when first asked for; none, said why, with nothing to draw

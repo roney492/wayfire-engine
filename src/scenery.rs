@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
 
-use crate::world::{Batch, FIXED, Look, Mesh, Print, Thing, UNSEEN, World};
+use crate::world::{Batch, FIXED, Grass, Look, Mesh, Print, Thing, UNSEEN, World};
 
 /// Something solid from `add_solid` or `add_thicket`, to take away or put back.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -18,6 +18,8 @@ pub struct Solid(pub(crate) ColliderHandle);
 pub(crate) struct Scenery {
     /// The copies that are not as they were made, by batch and number, and how they were.
     changed: BTreeMap<(usize, usize), Mat4>,
+    /// Patches of grass that were grown again.
+    regrown: BTreeSet<(i32, i32)>,
     /// Those only swayed since they were last put anywhere.
     swayed: BTreeSet<(usize, usize)>,
     /// Counts the changes to where copies are, for whoever files them by place.
@@ -32,11 +34,17 @@ pub(crate) struct Scenery {
 
 impl Scenery {
     /// Only what differs from how it was made: scenery put back as it was prints as if never touched.
-    pub(crate) fn print(&self, batches: &[Batch], print: &mut Print) {
+    pub(crate) fn print(&self, batches: &[Batch], grass: Option<&Grass>, print: &mut Print) {
         for &(batch, index) in self.changed.keys() {
             print.add(batch as u64);
             print.add(index as u64);
             print.floats(&batches[batch].instances[index].to_cols_array());
+        }
+        for patch in &self.regrown {
+            print.add(patch.0 as u64);
+            print.add(patch.1 as u64);
+            let tufts = grass.and_then(|g| g.patches.get(patch));
+            tufts.into_iter().flatten().for_each(|tuft| print.floats(&tuft.to_cols_array()));
         }
         self.off.iter().for_each(|&(a, _)| print.add(a as u64));
         if self.solids != 0 {
@@ -49,6 +57,34 @@ impl World {
     /// Where a copy in a batch stands; `Mat4::ZERO` for one that has been taken out.
     pub fn instance(&self, batch: usize, index: usize) -> Option<Mat4> {
         self.batches.get(batch)?.instances.get(index).copied()
+    }
+
+    /// One more copy in a batch, for good; gives its number. One not wanted for now can be `Mat4::ZERO`.
+    pub fn add_instance(&mut self, batch: usize, at: Mat4) -> usize {
+        let Some(held) = self.batches.get_mut(batch) else {
+            self.mistake(format!("add_instance: there is no batch {batch}"));
+            return 0;
+        };
+        held.instances.push(Mat4::ZERO);
+        let index = held.instances.len() - 1;
+        self.set_instance(batch, index, at);
+        index
+    }
+
+    /// Where the tufts of a patch of grass stand; none, if it is too far from the player to be there.
+    pub fn tufts(&self, patch: (i32, i32)) -> &[Mat4] {
+        self.grass.as_ref().and_then(|g| g.patches.get(&patch)).map_or(&[], Vec::as_slice)
+    }
+
+    /// Ask `Grass::place` for a patch again, now that its answer is another: grass that has been cut.
+    pub fn regrow(&mut self, patch: (i32, i32)) {
+        self.scenery.regrown.insert(patch);
+        let Some(mut grass) = self.grass.take() else { return };
+        if grass.patches.contains_key(&patch) {
+            let tufts = (grass.place)(self, patch.0, patch.1);
+            grass.patches.insert(patch, tufts);
+        }
+        self.grass = Some(grass);
     }
 
     /// Put one copy of a batch (the number `add_batch` gave) somewhere else, at every level of
@@ -365,6 +401,39 @@ mod tests {
         }
         steps(&mut world, 2);
         assert!(world.clips.is_empty() && world.mistakes.is_empty());
+    }
+
+    #[test]
+    fn a_batch_grows_and_grass_is_grown_again_when_it_has_been_cut() {
+        use std::{cell::Cell, rc::Rc};
+        let mut world = flat();
+        let (batch, _) = posts(&mut world);
+        let at = Mat4::from_translation(Vec3::X * 5.0);
+        let print = world.fingerprint();
+        let index = world.add_instance(batch, at);
+        assert_eq!((index, world.instance(batch, index)), (2, Some(at)));
+        assert_ne!(world.fingerprint(), print);
+
+        let tall = Rc::new(Cell::new(1.0));
+        let (mesh, now) = (world.add_mesh(Mesh::cuboid(Vec3::ONE, [1.0; 3])), tall.clone());
+        world.grass = Some(Grass::new(mesh, 4.0, 1, move |_, x, z| {
+            vec![Mat4::from_translation(Vec3::new(x as f32, 0.0, z as f32)) * Mat4::from_scale(Vec3::splat(now.get()))]
+        }));
+        world.add_player(Vec3::ZERO, 0.0);
+        steps(&mut world, 1);
+        let (whole, print) = (world.tufts((0, 0)).to_vec(), world.fingerprint());
+        assert!(whole.len() == 1 && world.tufts((9, 9)).is_empty());
+        tall.set(0.5);
+        assert_eq!(world.tufts((0, 0)), whole);
+        world.regrow((0, 0));
+        world.regrow((9, 9));
+        assert_eq!(world.tufts((0, 0))[0].y_axis.y, 0.5);
+        assert!(world.tufts((1, 0))[0].y_axis.y == 1.0 && world.tufts((9, 9)).is_empty());
+        let cut = world.fingerprint();
+        assert_ne!(cut, print);
+        tall.set(0.4);
+        world.regrow((0, 0));
+        assert_ne!(world.fingerprint(), cut, "how far it is cut counts");
     }
 
     #[test]

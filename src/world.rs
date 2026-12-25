@@ -1910,7 +1910,7 @@ impl World {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }
         self.batches.iter().for_each(|b| print.add(b.instances.len() as u64));
-        self.scenery.print(&self.batches, &mut print);
+        self.scenery.print(&self.batches, self.grass.as_ref(), &mut print);
         self.walkers.iter().for_each(|w| print.floats(&[w.facing]));
         let (eye, target) = self.games_camera();
         print.floats(&eye.to_array());

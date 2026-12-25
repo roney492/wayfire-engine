@@ -91,7 +91,7 @@ fn names(listed: &Value) -> Vec<&str> {
     listed["result"]["tools"].as_array().expect("tools").iter().filter_map(|t| t["name"].as_str()).collect()
 }
 
-const TOOLS: [&str; 5] = ["play", "build", "rewind", "status", "stop"];
+const TOOLS: [&str; 6] = ["play", "build", "rewind", "open_report", "status", "stop"];
 
 #[test]
 fn it_speaks_both_handshakes() {
@@ -149,7 +149,9 @@ fn build() -> World {
             world.move_thing("crate", Pose::from_translation(Vec3::new(NUDGE, 0.5, 6.0)));
         }
         if world.pressed("F8") {
-            println!("saves={}", wayfire_engine::data_dir("mcp-test").display());
+            let saves = wayfire_engine::data_dir("mcp-test");
+            println!("saves={}", saves.display());
+            println!("saved={}", std::fs::read_to_string(saves.join("one.sav")).unwrap_or_default());
         }
         if world.pressed("F9") {
             panic!("boom");
@@ -274,6 +276,34 @@ fn it_plays_a_game_through_a_crash_and_a_rebuild() {
     assert!(server.play("F9 1").error);
     let fresh = server.play("wait 1");
     assert_eq!(at(&fresh, "frame"), "1");
+
+    // a player's report: what was saved is there again, and the same keys come to the same state
+    let report = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("report-{}", std::process::id()));
+    std::fs::create_dir_all(report.join("data/mcp-test")).expect("a folder for the report");
+    std::fs::write(report.join("data/mcp-test/one.sav"), "as it was").expect("written");
+    std::fs::write(report.join("says.txt"), "fps=60\n").expect("written");
+    std::fs::write(report.join("replay.txt"), format!("forward 90\nF8 1\nexpect state {state}\nwait 60\n")).expect("written");
+    std::fs::write(report.join("scene.txt"), "put \"crate\" 1 5 6 0 0 0 1\nput \"player\" -2 0 4 90\n").expect("written");
+    let name = report.to_string_lossy().into_owned();
+    let opened = server.tool("open_report", json!({"name": name}));
+    assert!(!opened.error && opened.text.contains("fps=60"), "{}", opened.text);
+    assert!(opened.text.contains("goes as the recording did") && at(&opened, "frame") == "151");
+    assert!(server.play("F8 1").text.contains("saved=as it was"), "the game finds what it had saved");
+    let earlier = server.tool("open_report", json!({"name": name, "before": 1.5}));
+    assert_eq!(at(&earlier, "frame"), "61");
+    std::fs::write(report.join("replay.txt"), "forward 80\nexpect state 0123\nwait 9\nexpect state 0123\n").expect("written");
+    let parted = server.tool("open_report", json!({"name": name}));
+    assert!(!parted.error && parted.text.contains("parts from the recording at frame 80"), "{}", parted.text);
+    let scene = server.tool("open_report", json!({"name": name, "how": "scene"}));
+    assert!(!scene.error);
+    assert_eq!(at(&server.play("expect x -2\nexpect z 4\nexpect crate.y 5"), "failed"), "0");
+    std::fs::write(report.join("replay.txt"), "wait 5\nF9 1\n").expect("written");
+    let crash = server.tool("open_report", json!({"name": name}));
+    assert!(crash.error && crash.text.contains("boom"), "{}", crash.text);
+    let short = server.tool("open_report", json!({"name": name, "before": 0.05}));
+    assert!(!short.error && at(&short, "frame") == "3", "{}", short.text);
+    assert!(server.tool("open_report", json!({"name": "nowhere"})).error);
+    let _ = std::fs::remove_dir_all(report);
 
     server.close();
     assert!(!program.exists(), "the copy of the game is removed: {}", program.display());

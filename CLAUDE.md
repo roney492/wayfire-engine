@@ -6,8 +6,10 @@ text script with no window and answers in text.
 ## Layout
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
+- `src/world/swim.rs` walkers out of their depth
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
+- `src/report.rs` the F8 bug report: what a player did, written down as a script
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text and rectangles; `src/font/` the font and its licence
 - `src/weather.rs` rain, snow, cloud, wet ground and wet clothes; `src/water.rs` water, its rings and spray
@@ -33,4 +35,4 @@ cargo run --release --example valley                                    # play (
 - Release builds only.
 - Report measured numbers only, including the ones where this engine loses.
 
-Skills: `playtest`, `build-a-game`, `measure` (in `.claude/skills/`).
+Skills: `playtest`, `build-a-game`, `fix-a-report`, `measure` (in `.claude/skills/`).

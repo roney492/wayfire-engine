@@ -37,6 +37,9 @@ const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
 const FAR_STEP: f32 = 10.0;
 /// How far past a square's side its shadows are looked for, toward the light and away.
 const SHADOW_DEEP: f32 = 150.0;
+/// A kept shadow picture still serves while the sun is within this angle, in radians, of where it
+/// was when the picture was drawn: a running day moves it a little every step.
+const SUN_STEP: f32 = 0.00175;
 /// As many lamps as are lit at once, the nearest to the camera: fully to the first of these
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
@@ -1268,7 +1271,7 @@ impl Renderer {
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
         let bodies = people_near(world.bodies(), eye);
-        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit == sun && from.distance(at) < FAR_STEP);
+        let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
         if kept.is_none() {
             self.far_drawn = Some((at, far_view, held, sun));

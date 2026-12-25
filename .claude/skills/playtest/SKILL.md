@@ -26,7 +26,7 @@ Exit code: 0 every `expect` held, 1 one did not or the game made a mistake, 2 th
 be used, as with `look`, `shot` or `stats` and no graphics adapter at all.
 A mistake is something the engine names and goes round: an `error:` line on stderr and `errors=N` on the
 `done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
-**A `warn` line alone still exits 0**, so put `expect clips 0` or `expect warnings 0` in every script.
+**A warning fails a run of a script file** unless the script has an `expect warnings` of its own, or the warning is listed in the file beside it ending `.warnings` (`--run walk.txt --accept` writes that list; read what it accepts). `wayfire test` runs `test.txt` and every `scripts/*.txt`.
 
 ## A live world
 

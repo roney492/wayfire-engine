@@ -91,15 +91,9 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     };
     match args {
         [] if data.is_none() => window::open(front, Box::new(build)),
-        [flag, path] if flag == "--run" => {
+        [flag, path, rest @ ..] if flag == "--run" && (rest.is_empty() || *rest == ["--accept"]) => {
             let home = sandbox(data);
-            let code = match std::fs::read_to_string(path) {
-                Ok(text) => run_script(build(), &text),
-                Err(e) => {
-                    eprintln!("cannot read {path}: {e}");
-                    2
-                }
-            };
+            let code = script::run_file(build(), Path::new(path), !rest.is_empty());
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
@@ -116,7 +110,7 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

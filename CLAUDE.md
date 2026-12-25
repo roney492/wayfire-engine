@@ -9,6 +9,7 @@ text script with no window and answers in text.
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
+- `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/report.rs` the F8 bug report: what a player did, written down as a script

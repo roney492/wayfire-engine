@@ -23,7 +23,7 @@ Godot has not been measured on this scene.
 | What | Wayfire |
 |---|---|
 | Game in a 1280x720 window | 60 fps (vsync), 871-932 MB |
-| First frame, when meshes and pictures are loaded | 1.3-1.4 s |
+| First frame, when meshes and pictures are loaded | 1.3-1.4 s, before the splash screen; the clock now starts as the window is made, not yet re-measured |
 | A frame drawn with no window (`stats`), graphics card otherwise idle | 6-7 ms |
 | Memory, physics-only test with no window | 94 MB |
 | Memory, test with `look` or `shot` | 591 MB |
@@ -37,7 +37,7 @@ Godot has not been measured on this scene.
 | Reports the player or a loose thing going into something | built in (over 3 cm for 3 frames) | written by hand | Wayfire |
 | Code change to running game | about 11 s for game code, 45 s for engine code | scripts need no compile | Godot |
 | Lighting and effects | sun and sky light, normal maps, shadows to 220 m, ambient occlusion, haze, anti-aliasing, lamps indoors, glass, day and night | global illumination and more | Godot |
-| Characters and animation | skinned characters, recorded walk and run (the example game fits the legs to slopes itself), posed on the graphics card | blend trees, IK, ragdolls | Godot |
+| Characters and animation | skinned characters posed by the game on the graphics card (the example game retargets a recorded walk and run that are not in the repo, and fits the legs to slopes); no glTF animation playback | blend trees, IK, ragdolls | Godot |
 | Model files | glTF | glTF, FBX and others | Godot |
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
 | Menus, HUD and saving | text and rectangles; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |

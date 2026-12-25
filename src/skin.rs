@@ -1,4 +1,4 @@
-//! Characters whose skin follows a skeleton, bent on the processor.
+//! Characters whose skin follows a skeleton, bent on the graphics card.
 
 use std::error::Error;
 use std::path::Path;

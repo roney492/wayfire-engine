@@ -69,7 +69,7 @@ world.on_step(|world| {
   `PadRightTrigger2`, `PadLeftThumb`) act too, until remapped or turned off (below). `keeps_escape = true` gives
   the game `Escape`.
 - `steer(name, Steer { go, run, face, jump })` holds until the next call. A `go` of length 1 or more is full
-  pace; walkers go straight and slide round what they meet, with no path finding. `jump` is taken once, and
+  pace; `steer` alone does no path finding: walkers go straight and slide round what they meet (`world.ways` finds routes). `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
   and say whether there was one. A walker's feet go to `pose` and it faces the way `pose` is turned.

@@ -12,7 +12,7 @@ text script with no window and answers in text.
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/assets.rs` glTF models and lighter copies
-- `src/skin.rs` rigged characters, bent on the processor
+- `src/skin.rs` rigged characters, bent on the graphics card
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
 
@@ -20,7 +20,7 @@ text script with no window and answers in text.
 
 ```sh
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
-cargo test --release --all-targets
+cargo test --release --all-targets -- --include-ignored           # includes the graphics and sound tests
 cargo run --release --example valley                                    # play (opens a window)
 ```
 

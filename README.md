@@ -23,7 +23,7 @@
 |---|---|
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
-| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models with recorded walking and running |
+| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step |
 | 📦 **Models** | glTF with their colour and normal maps, loaded only when first drawn |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera, and loops such as wind and water |
@@ -105,7 +105,7 @@ git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release --example valley                                    # play
 cargo run --release --example valley -- --run examples/valley/walk.txt  # scripted test
-cargo test --release --all-targets
+cargo test --release --all-targets -- --include-ignored           # needs a graphics card and a sound device
 ```
 
 | Key | Does |

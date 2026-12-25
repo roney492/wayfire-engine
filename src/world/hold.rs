@@ -437,9 +437,12 @@ impl World {
             let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.at(to - down, face, NEAR, high), false);
             if blocked(self, next, face) {
                 if !blocked(self, now, h.face) {
-                    // the load stops them short of walls and people: they slide along if they can
-                    let slides = [(Vec3::new(next.x, next.y, now.z), face), (Vec3::new(now.x, next.y, next.z), face), (next, h.face), (now, face)];
-                    (next, face) = slides.into_iter().find(|&(to, f)| !blocked(self, to, f)).unwrap_or((now, h.face));
+                    // the load stops them short of walls and people: they slide along if they can, or
+                    // turn it aside, as little as will do, to get it by a post or a door frame
+                    let slides = [(Vec3::new(next.x, next.y, now.z), face), (Vec3::new(now.x, next.y, next.z), face), (next, h.face)];
+                    let aside = [0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7].map(|turn| (next, h.face + turn));
+                    let mut ways = slides.into_iter().chain(aside).chain([(now, face)]);
+                    (next, face) = ways.find(|&(to, f)| !blocked(self, to, f)).unwrap_or((now, h.face));
                 } else {
                     // it came up into something: they give ground
                     let back = now - ahead(face) * 0.04;
@@ -632,6 +635,14 @@ mod tests {
         world.add_walker("anna", Vec3::new(0.0, 0.0, 4.0), std::f32::consts::PI);
         world.on_step(|w| w.steer("anna", Steer { go: -Vec3::Z, ..Default::default() }));
         let script = "wait 60\nKeyF 1\nwait 200\nexpect anna.z > 0.9\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_load_caught_on_a_post_is_turned_aside_to_get_by() {
+        let mut world = yard();
+        world.add_box("post", Vec3::new(-0.5, 1.0, -0.5), Vec3::new(0.08, 1.0, 0.08), [1.0; 3], false);
+        let script = "wait 60\nKeyF 1\nwait 45\nturn 180\nforward 120\nexpect z < -1.5\nexpect warnings 0";
         assert_eq!(run_script(world, script), 0);
     }
 }

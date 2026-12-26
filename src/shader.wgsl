@@ -596,7 +596,9 @@ fn fs_ground(in: Out) -> Targets {
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
-    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4);
+    // the sand reaches far up in places and hardly at all in others
+    let reach = (noise(p * 0.07) - 0.5) * 1.8 + (noise(p * 0.9) - 0.5) * 0.35;
+    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4 + reach);
     let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
     // each picture is only read where some of it shows
     let covered = sandy >= 1.0 || snowy >= 1.0;
@@ -641,7 +643,8 @@ fn fs_ground(in: Out) -> Targets {
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
     var color = mix(moss, stone, rocky);
     if sandy > 0.0 {
-        color = mix(color, layer(top, 4.0, 2) * 0.8, sandy);
+        // darker and lighter drifts of it
+        color = mix(color, layer(top, 4.0, 2) * mix(0.55, 0.9, noise(p * 0.33)), sandy);
     }
     if snowy > 0.0 {
         color = mix(color, layer(top, 8.0, 3), snowy);
@@ -677,7 +680,8 @@ fn fs_ground(in: Out) -> Targets {
         normal = normalize(mix(normal, base, fresh * 0.8));
     }
 
-    var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light;  // wet at the waterline
+    // wet at the waterline; a crag is dim in its hollows
+    var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light * in.color.r;
     // rain darkens the ground and makes it shine; water stands in the level hollows
     var wet = 0.0;
     var puddle = 0.0;
@@ -859,6 +863,10 @@ fn swell(p: vec2f) -> vec3f {
         + wave(p, vec2f(0.96, -0.28), 1.9, 0.006);
 }
 
+// The scene as the water mirrors it, left and right swapped (`render::mirrored`), when
+// `lamp_count.z` says it was drawn.
+@group(1) @binding(5) var mirrored_scene: texture_2d<f32>;
+
 // The surface rises and falls with the long waves; `color.r` is how deep the water is here.
 @vertex
 fn vs_water(in: In) -> Out {
@@ -948,14 +956,24 @@ fn fs_water(in: Out) -> Targets {
         bounce.y = abs(bounce.y);
         // low in the mirror are the dark of banks and trees, over them the sky
         let banks = toned(vec3f(0.03, 0.055, 0.04) * (frame.sky_light.rgb * 1.4 + frame.sun_color.rgb * 0.3));
-        let mirrored = mix(banks, sky_at(bounce), smoothstep(0.02, 0.2, bounce.y));
+        var mirrored = mix(banks, sky_at(bounce), smoothstep(0.02, 0.2, bounce.y));
+        if frame.lamp_count.z != 0u {
+            // ripples break the picture up, less far off where they are too small to see
+            let at = in.clip.xy / (vec2f(textureDimensions(mirrored_scene)) * 3.0);
+            let uv = vec2f(1.0 - at.x, at.y) + vec2f(-slope.x, slope.y * 2.0) * 0.16 * calm;
+            // a face of a ripple that leans away mirrors lower, where it is darker
+            let lean = mix(0.62, 0.95, smoothstep(0.02, 0.3, bounce.y));
+            mirrored = textureSampleLevel(mirrored_scene, smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0).rgb * lean;
+        }
         let mirror = 0.09 + 0.91 * pow(1.0 - max(dot(view, normal), 0.0), 4.0);
         let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 250.0) * sun;
         // the lit and shaded sides of each ripple, which show looking down, where it mirrors little
         let skylight = toned(frame.sky_light.rgb + frame.sun_color.rgb * 0.15 * sun);
-        let shade = clamp(-crest, 0.0, 1.0) * 0.28;
+        // (over a true picture of the banks the ripples need more of their own to show)
+        let stronger = select(1.0, 4.0, frame.lamp_count.z != 0u);
+        let shade = clamp(-crest * stronger, 0.0, 1.0) * 0.28;
         cover = mirror + (1.0 - mirror) * shade;
-        color = mirrored * mirror + skylight * clamp(crest, 0.0, 1.0) * 0.27 + frame.sun_color.rgb * glint * 0.5;
+        color = mirrored * mirror + skylight * clamp(crest * stronger, 0.0, 1.0) * 0.27 + frame.sun_color.rgb * glint * 0.5;
     }
     let white = toned(vec3f(0.55, 0.58, 0.6) * (frame.sky_light.rgb + frame.sun_color.rgb * 0.4 * sun));
     color = mix(color, white, foam * 0.8);

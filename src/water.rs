@@ -279,7 +279,7 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
                 high = high.max(Vec3::from_array(v.pos));
             }
             let indices = from as u32..mesh.indices.len() as u32;
-            mesh.chunks.push(Chunk { indices, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
+            mesh.chunks.push(Chunk { coarse: indices.clone(), indices, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
         }
     }
     mesh
@@ -372,6 +372,26 @@ mod tests {
             a.rgba.chunks(4).zip(b.rgba.chunks(4)).filter(|(a, b)| a[0].abs_diff(b[0]) > 4).count()
         };
         assert!(changed(&wet, &later) > 2000, "the water stood still: {}", changed(&wet, &later));
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn still_water_mirrors_what_stands_over_it_but_not_on_low() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| -1.5));
+        world.add_water(0.0, 32.0);
+        // wholly over the water, so that only its image can be red below the surface
+        world.add_box("post", Vec3::new(0.0, 1.2, 8.0), Vec3::new(1.0, 0.8, 0.5), [1.0, 0.05, 0.05], false);
+        let (eye, target) = (Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 0.0, 6.0));
+        world.camera.fixed = Some((eye, target));
+        let mut renderer = crate::Renderer::offscreen();
+        let at = crate::render::projection(eye, target, 320.0 / 180.0).project_point3(Vec3::new(0.0, -1.2, 7.5));
+        let image = ((at.y * -0.5 + 0.5) * 180.0) as usize * 320 + ((at.x * 0.5 + 0.5) * 320.0) as usize;
+        let red = |f: crate::render::Frame| i32::from(f.rgba[4 * image]) - i32::from(f.rgba[4 * image + 2]);
+        let high = red(renderer.capture(&world, 320, 180));
+        world.graphics = crate::Graphics::Low;
+        let low = red(renderer.capture(&world, 320, 180));
+        assert!(high > low + 20, "no image of the post: {high} on high, {low} on low");
     }
 
     #[test]

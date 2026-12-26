@@ -8,7 +8,7 @@ use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
-use crate::world::{Material, Picture, Pulled};
+use crate::world::{Chunk, Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
@@ -28,6 +28,14 @@ const LIMBS: usize = 128;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const IDS: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 /// How open each pixel's corner is, before it is smoothed.
+/// Metres beyond which water is too far off to show what it mirrors.
+const MIRROR_REACH: f32 = 220.0;
+/// The mirrored picture is this many times smaller than the view, each way: ripples hide it.
+const MIRROR_SHRINK: u32 = 3;
+/// Nothing with less than this round it is mirrored, in metres.
+const MIRROR_LEAST: f32 = 1.2;
+/// Metres within which steep ground is drawn cut into pieces, on high graphics.
+const FINE_REACH: f32 = 60.0;
 const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const TEXTURE: u32 = 1024;
 const SHADOW_MAP: u32 = 2048;
@@ -205,6 +213,8 @@ struct Daylight {
 
 struct Bound {
     frame: wgpu::BindGroup,
+    /// The same as seen in the water.
+    mirrored: wgpu::BindGroup,
     daylight: Daylight,
     plain: wgpu::BindGroup,
 }
@@ -265,6 +275,47 @@ impl Clock {
     }
 }
 
+/// What still water mirrors: the scene seen from under it, at a third of the size each way.
+struct Mirror {
+    size: (u32, u32),
+    /// With many samples to a pixel, what is drawn into and then averaged into `picture`.
+    many: Option<wgpu::TextureView>,
+    picture: wgpu::TextureView,
+    ids: Option<wgpu::TextureView>,
+    depth: wgpu::TextureView,
+    /// `picture`, as the water reads it.
+    read: wgpu::BindGroup,
+}
+
+/// The view from the other side of water at `level`, and what of the world it needs: its near plane
+/// is the water, so that what lies under is not in the way. Left and right are swapped, which keeps
+/// every triangle turning the way it did; the water reads the picture swapped back.
+fn mirrored(view_proj: Mat4, level: f32) -> (Mat4, Mat4) {
+    let about = Mat4::from_translation(Vec3::Y * 2.0 * level) * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+    let plain = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)) * view_proj * about;
+    let water = Vec4::new(0.0, 1.0, 0.0, -level);
+    let inverse = plain.inverse();
+    let toward = inverse.transpose() * water;
+    let far = inverse * Vec4::new(toward.x.signum(), toward.y.signum(), 1.0, 1.0);
+    let depth = water / water.dot(far);
+    let mut rows = plain.transpose();
+    rows.z_axis = depth;
+    (rows.transpose(), plain)
+}
+
+/// Whether any of the water is in front of the camera, and near enough to show what it mirrors.
+fn water_shows(world: &World, frustum: &[Vec4; 6], eye: Vec3, runs: &[Run]) -> bool {
+    runs.iter().filter(|r| r.water).any(|run| {
+        let vertices = &world.meshes[run.mesh].vertices;
+        let skip = (vertices.len() / 600).max(1);
+        vertices.iter().step_by(skip).any(|v| {
+            // the surface is where the thing is, and its points lie as they are in the world
+            let at = Vec3::from_array(v.pos);
+            at.distance(eye) < MIRROR_REACH && seen(frustum, at, 8.0)
+        })
+    })
+}
+
 pub struct Renderer {
     /// Only while `measure` looks.
     clock: Option<Clock>,
@@ -276,6 +327,9 @@ pub struct Renderer {
     glass_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    mirror_layout: wgpu::BindGroupLayout,
+    mirror: Option<Mirror>,
+    mirror_uniforms: wgpu::Buffer,
     spray_pipeline: wgpu::RenderPipeline,
     afloat: crate::under::Afloat,
     /// Drops in the air, where they strike, and flakes.
@@ -662,6 +716,8 @@ impl Renderer {
             entry(4, uniform),
         ]);
 
+        let mirror_layout = layout(&[entry(5, flat_picture)]);
+
         let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
         let per_thing = wgpu::vertex_attr_array![
             4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
@@ -691,7 +747,8 @@ impl Renderer {
                         cover: bool| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                bind_group_layouts: &[Some(frame), Some(&picture_layout)],
+                // the water has no material, and reads what it mirrors in the place of one
+                bind_group_layouts: &[Some(frame), Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout })],
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -801,7 +858,7 @@ impl Renderer {
         let uniform_buffer = || {
             buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
         };
-        let [uniforms, far_uniforms, open_uniforms] = [(); 3].map(|_| uniform_buffer());
+        let [uniforms, far_uniforms, open_uniforms, mirror_uniforms] = [(); 4].map(|_| uniform_buffer());
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             address_mode_u: wgpu::AddressMode::Repeat,
             address_mode_v: wgpu::AddressMode::Repeat,
@@ -903,6 +960,9 @@ impl Renderer {
             glass_pipeline,
             sky_pipeline,
             water_pipeline,
+            mirror_layout,
+            mirror: None,
+            mirror_uniforms,
             spray_pipeline,
             afloat,
             rain_pipelines,
@@ -1002,11 +1062,11 @@ impl Renderer {
             ..Default::default()
         });
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        let frame = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = |uniforms: &wgpu::Buffer| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.frame_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 view(2, &colours),
                 view(3, &normals),
@@ -1017,7 +1077,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
         });
-        Bound { frame, daylight, plain: self.picture(None).0 }
+        let [frame, mirrored] = [&self.uniforms, &self.mirror_uniforms].map(group);
+        Bound { frame, mirrored, daylight, plain: self.picture(None).0 }
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -1082,10 +1143,21 @@ impl Renderer {
         far: bool,
         bodies: &Bodies,
         open: Option<Vec3>,
-    ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>) {
+        // the water's level and the sides of its mirrored view, when that is to be drawn
+        mirror: Option<(f32, [Vec4; 6])>,
+    ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>, Vec<Run>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
         let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
+        let mut shown = Vec::new();
+        // what is mirrored stands over the water, and is solid
+        let in_water = |look: Look, center: Vec3, radius: f32| {
+            !matches!(look, Look::Water | Look::Glass | Look::Grass | Look::Fish)
+                // small things and far ones are lost among the ripples
+                && center.distance(eye) - radius < MIRROR_REACH
+                && radius > MIRROR_LEAST
+                && mirror.is_some_and(|(level, sides)| center.y + radius > level && seen(&sides, center, radius))
+        };
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
@@ -1162,6 +1234,10 @@ impl Renderer {
                         push(&mut casters[2], thing.mesh, false, one.clone());
                     }
                 }
+                if in_water(thing.look, center, radius) {
+                    push(&mut shown, thing.mesh, ground, one.clone());
+                    shown.last_mut().expect("just pushed").skinned = skinned;
+                }
                 if seen(&frustum, center, radius) {
                     push(&mut visible, thing.mesh, ground, one);
                     visible.last_mut().expect("just pushed").skinned = skinned;
@@ -1172,22 +1248,33 @@ impl Renderer {
                 }
                 continue;
             }
+            // steep ground is cut up only where it is near enough for that to be seen
+            let fine = |chunk: &Chunk, center: Vec3| {
+                if center.distance(eye) - chunk.radius < FINE_REACH { chunk.indices.clone() } else { chunk.coarse.clone() }
+            };
             for chunk in chunks {
                 let center = model.transform_point3(chunk.center);
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
                     let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
                     if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         push(square, thing.mesh, false, one.clone());
-                        square.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                        // the far square is too wide to show what the pieces would add
+                        let part = if k == 0 && !low { fine(chunk, center) } else { chunk.coarse.clone() };
+                        square.last_mut().expect("just pushed").part = Some(part);
                     }
                 }
                 if keeps_off(thing.look, center, chunk.radius) {
                     push(&mut casters[2], thing.mesh, false, one.clone());
-                    casters[2].last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                    casters[2].last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
+                }
+                if in_water(thing.look, center, chunk.radius) {
+                    push(&mut shown, thing.mesh, ground, one.clone());
+                    shown.last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
                 }
                 if seen(&frustum, center, chunk.radius) {
                     push(&mut visible, thing.mesh, ground, one.clone());
-                    visible.last_mut().expect("just pushed").part = Some(chunk.indices.clone());
+                    let part = if low { chunk.coarse.clone() } else { fine(chunk, center) };
+                    visible.last_mut().expect("just pushed").part = Some(part);
                     visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
                 }
             }
@@ -1197,6 +1284,7 @@ impl Renderer {
             let bends = world.gives_way(&batch.name, batch.look);
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new(), Vec::new()];
+            let mut reflected = Vec::new();
             // one that has been taken out is all zeros
             for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
@@ -1206,6 +1294,9 @@ impl Renderer {
                 let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
                     near[level].push(instance(*model, id, batch.look, bends));
+                }
+                if in_water(batch.look, place, radius) {
+                    reflected.push(instance(*model, id, batch.look, false));
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
@@ -1228,6 +1319,8 @@ impl Renderer {
                 visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
             }
+            // a ripple hides what the coarsest level lacks
+            push(&mut shown, batch.levels[batch.levels.len() - 1].0, false, reflected);
             // shadows are soft, so a middle level of detail will do close by, and the coarsest far off
             let middle = batch.levels.len().min(2) - 1;
             let casting = [middle, batch.levels.len() - 1, middle];
@@ -1247,7 +1340,7 @@ impl Renderer {
             }
             push(&mut visible, grass.mesh, false, found);
         }
-        (all, visible, casters, bones)
+        (all, visible, casters, bones, shown)
     }
 
     pub(crate) fn draw(
@@ -1289,11 +1382,20 @@ impl Renderer {
         }
         let near_view = sun_view(sun, at, SHADOW_REACH[0]);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
-        let (instances, visible, casters, bones) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye));
+        // still water mirrors the scene, but not on low graphics nor to an eye under it
+        let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
+        let reflection = level.map(|y| mirrored(view_proj, y));
+        let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
+        let (instances, visible, casters, bones, shown) =
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror);
+        let mirroring = level.is_some() && water_shows(world, &sides(view_proj), eye, &visible);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
-        for run in visible.iter().chain(casters.iter().flatten()) {
+        let small = (width.div_ceil(MIRROR_SHRINK), height.div_ceil(MIRROR_SHRINK));
+        if self.mirror.as_ref().is_none_or(|m| m.size != small) {
+            self.mirror = Some(self.make_mirror(small));
+        }
+        for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
             if self.meshes[run.mesh].buffers.is_none() {
                 let mesh = &world.meshes[run.mesh];
                 let vertices = bytemuck::cast_slice(&mesh.vertices);
@@ -1339,7 +1441,7 @@ impl Renderer {
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
-            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), 0, 0],
+            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), 0],
             sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
@@ -1359,6 +1461,20 @@ impl Renderer {
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
+        if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
+            let y = level.unwrap_or(0.0);
+            let under = Vec3::new(eye.x, 2.0 * y - eye.y, eye.z);
+            let seen_there = Uniforms {
+                view_proj: clipped.to_cols_array_2d(),
+                inverse: plain.inverse().to_cols_array_2d(),
+                eye: under.extend(1.0).to_array(),
+                lamp_count: [lamp_count, 0, 0, 0],
+                // what is in the mirror is above the water and seen through none of it
+                water: [water[0], 0.0, 0.0, 0.0],
+                ..uniforms
+            };
+            self.queue.write_buffer(&self.mirror_uniforms, 0, bytemuck::bytes_of(&seen_there));
+        }
         uniforms.light = far_light;
         self.queue.write_buffer(&self.far_uniforms, 0, bytemuck::bytes_of(&uniforms));
         if open_again {
@@ -1417,6 +1533,47 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
+        let Some(glass) = &self.mirror else { return };
+        if mirroring {
+            let (onto, resolve) = match &glass.many {
+                Some(many) => (many, Some(&glass.picture)),
+                None => (&glass.picture, None),
+            };
+            let attach = |view, resolve_target| {
+                Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &match &glass.ids {
+                    Some(ids) => vec![attach(onto, resolve), attach(ids, None)],
+                    None => vec![attach(onto, resolve)],
+                },
+                depth_stencil_attachment: clear_depth(&glass.depth),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &bound.mirrored, &[]);
+            pass.set_bind_group(1, &bound.plain, &[]);
+            pass.set_pipeline(&self.sky_pipeline);
+            pass.draw(0..3, 0..1);
+            pass.set_vertex_buffer(1, self.instances.slice(..));
+            let solid = |ground: bool| shown.iter().filter(move |r| r.ground == ground);
+            for run in solid(false).chain(solid(true)) {
+                pass.set_pipeline(match (run.ground, run.skinned) {
+                    (true, _) => &self.ground_pipeline,
+                    (false, true) => &self.skinned_pipelines[0],
+                    (false, false) if solid_run(run) => &self.solid_pipelines[0],
+                    (false, false) => &self.mesh_pipeline,
+                });
+                draw(&mut pass, run);
+            }
+        }
         {
             let attach = |view, resolve_target| {
                 Some(wgpu::RenderPassColorAttachment {
@@ -1458,7 +1615,11 @@ impl Renderer {
             }
             pass.set_pipeline(&self.water_pipeline);
             for run in visible.iter().filter(|r| r.water) {
-                draw(&mut pass, run);
+                let Some((vertices, indices, _)) = &self.meshes[run.mesh].buffers else { continue };
+                pass.set_bind_group(1, &glass.read, &[]);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(run.part.clone().unwrap_or(0..self.meshes[run.mesh].count), 0, run.from..run.to);
             }
             if water[2] > 0.0 {
                 pass.set_pipeline(&self.spray_pipeline);
@@ -1534,6 +1695,38 @@ impl Renderer {
             triangles: count(&visible) + drops.map(|n| n as u64 / 3).iter().sum::<u64>(),
             shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
         };
+    }
+
+    fn make_mirror(&self, size: (u32, u32)) -> Mirror {
+        let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let view = |format, samples, usage| {
+            let made = self.device.create_texture(&wgpu::TextureDescriptor {
+                label: None,
+                size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            made.create_view(&Default::default())
+        };
+        let picture = view(self.format, 1, drawn | wgpu::TextureUsages::TEXTURE_BINDING);
+        let read = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &self.mirror_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&picture) }],
+        });
+        Mirror {
+            size,
+            many: (self.samples > 1).then(|| view(self.format, self.samples, drawn)),
+            ids: (self.samples == 1).then(|| view(IDS, 1, drawn)),
+            depth: view(DEPTH, self.samples, drawn),
+            picture,
+            read,
+        }
     }
 
     /// The game's text and rectangles, over a finished picture.

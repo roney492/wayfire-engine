@@ -27,7 +27,7 @@ pub use swim::Swim;
 const BESIDE: f32 = 0.25;
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
-const TILE: usize = 64;
+const TILE: usize = 32;
 /// The character controller keeps the capsule this far off the floor: 1% of its height.
 const HOVER: f32 = 0.018;
 /// Where a walker's middle is put above the floor its feet are moved to.
@@ -107,6 +107,8 @@ pub(crate) struct Pulled {
 /// A run of a mesh's indices, and the ball round what it draws.
 pub(crate) struct Chunk {
     pub(crate) indices: std::ops::Range<u32>,
+    /// The same ground with no cell cut up, for far off and for low graphics.
+    pub(crate) coarse: std::ops::Range<u32>,
     pub(crate) center: Vec3,
     pub(crate) radius: f32,
 }
@@ -301,52 +303,160 @@ impl Terrain {
         }
     }
 
+    fn normal(&self, i: isize, j: isize) -> Vec3 {
+        Vec3::new(
+            self.grid(i - 1, j) - self.grid(i + 1, j),
+            2.0 * self.cell,
+            self.grid(i, j - 1) - self.grid(i, j + 1),
+        )
+        .normalize()
+    }
+
+    /// How much of a crag the ground is at a grid point: none where it can be walked at ease.
+    fn steep(&self, i: isize, j: isize) -> f32 {
+        let t = ((0.80 - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// The drawn point `u`, `v` cells from the corner: on the two triangles of its cell, and on steep
+    /// ground knocked about along the slope's normal. Mostly inwards, so that a climber's hands are
+    /// not buried: what is walked and climbed on stays the flat triangles.
+    fn crag(&self, u: f32, v: f32) -> (Vec3, f32, Vec3, f32) {
+        let n = self.cells as f32;
+        let (u, v) = (u.clamp(0.0, n), v.clamp(0.0, n));
+        let (i, j) = (u.min(n - 1.0) as isize, v.min(n - 1.0) as isize);
+        let (a, b) = (u - i as f32, v - j as f32);
+        let (x, z) = (u * self.cell - self.half(), v * self.cell - self.half());
+        let at = Vec3::new(x, self.height_at(x, z), z);
+        let mix = |p: f32, q: f32, t: f32| p + (q - p) * t;
+        let much = mix(
+            mix(self.steep(i, j), self.steep(i + 1, j), a),
+            mix(self.steep(i, j + 1), self.steep(i + 1, j + 1), a),
+            b,
+        );
+        let normal = self
+            .normal(i, j)
+            .lerp(self.normal(i + 1, j), a)
+            .lerp(self.normal(i, j + 1).lerp(self.normal(i + 1, j + 1), a), b)
+            .normalize();
+        // buttresses a few strides across, and the broken stone on them
+        let lumps = lumpy(at / 7.0) * 0.55 + lumpy(at / 2.7) * 0.3 + lumpy(at / 1.3) * 0.15;
+        let push = (lumps * 1.3 - 0.15).clamp(-0.6, 0.2) * (self.cell * 0.5).min(1.0) * much;
+        // hollows are dim and what stands out catches the light
+        (at + normal * push, much, normal, 1.0 + (lumps * 1.1).clamp(-0.45, 0.25) * much)
+    }
+
     fn mesh(&self) -> Mesh {
         let side = self.cells + 1;
         let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
         for j in 0..side as isize {
             for i in 0..side as isize {
-                let normal = Vec3::new(
-                    self.grid(i - 1, j) - self.grid(i + 1, j),
-                    2.0 * self.cell,
-                    self.grid(i, j - 1) - self.grid(i, j + 1),
-                )
-                .normalize();
+                let normal = self.normal(i, j);
                 let x = i as f32 * self.cell - self.half();
                 let z = j as f32 * self.cell - self.half();
+                let (at, shade) = if self.steep(i, j) > 0.0 {
+                    let (at, _, _, shade) = self.crag(i as f32, j as f32);
+                    (at, shade)
+                } else {
+                    (Vec3::new(x, self.grid(i, j), z), 1.0)
+                };
                 mesh.vertices.push(Vertex {
-                    pos: [x, self.grid(i, j), z],
+                    pos: at.to_array(),
                     normal: normal.to_array(),
-                    color: [1.0; 3],
+                    color: [shade; 3],
                     uv: [0.0; 2],
                 });
             }
         }
+        // a steep cell is cut into pieces about a metre across
+        let cut = (self.cell.round() as usize).max(1);
         // the cells tile by tile, so that each tile is one run of indices
         let tiles = self.cells.div_ceil(TILE);
         for tile in 0..tiles * tiles {
             let (left, top) = (tile % tiles * TILE, tile / tiles * TILE);
             let (right, bottom) = ((left + TILE).min(self.cells), (top + TILE).min(self.cells));
             let from = mesh.indices.len() as u32;
+            // the cells as they are, kept when any is cut, to draw in place of the pieces
+            let (mut plain, mut any_cut) = (Vec::new(), false);
             let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
             for j in top..bottom {
                 for i in left..right {
                     let a = (j * side + i) as u32;
                     let w = side as u32;
+                    let (ci, cj) = (i as isize, j as isize);
+                    let steep = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|&(x, z)| self.steep(ci + x, cj + z) > 0.0);
                     let cell = [a, a + w, a + 1, a + 1, a + w, a + w + 1];
-                    for corner in cell {
-                        let at = Vec3::from_array(mesh.vertices[corner as usize].pos);
-                        low = low.min(at);
-                        high = high.max(at);
+                    plain.extend(cell);
+                    if cut == 1 || !steep {
+                        for corner in cell {
+                            let at = Vec3::from_array(mesh.vertices[corner as usize].pos);
+                            low = low.min(at);
+                            high = high.max(at);
+                        }
+                        mesh.indices.extend(cell);
+                        continue;
                     }
-                    mesh.indices.extend(cell);
+                    any_cut = true;
+                    // its own points, worked out from their place alone, so that neighbours meet
+                    let first = mesh.vertices.len() as u32;
+                    let step = 1.0 / cut as f32;
+                    for b in 0..=cut {
+                        for a in 0..=cut {
+                            let (u, v) = (i as f32 + a as f32 * step, j as f32 + b as f32 * step);
+                            let (at, much, smooth, shade) = self.crag(u, v);
+                            let along = self.crag(u + step * 0.5, v).0 - self.crag(u - step * 0.5, v).0;
+                            let across = self.crag(u, v + step * 0.5).0 - self.crag(u, v - step * 0.5).0;
+                            let rough = across.cross(along).normalize_or(smooth);
+                            low = low.min(at);
+                            high = high.max(at);
+                            mesh.vertices.push(Vertex {
+                                pos: at.to_array(),
+                                normal: smooth.lerp(rough, (much * 4.0).min(1.0)).normalize_or(smooth).to_array(),
+                                color: [shade; 3],
+                                uv: [0.0; 2],
+                            });
+                        }
+                    }
+                    let w = cut as u32 + 1;
+                    for b in 0..cut as u32 {
+                        for a in 0..cut as u32 {
+                            let p = first + b * w + a;
+                            mesh.indices.extend([p, p + w, p + 1, p + 1, p + w, p + w + 1]);
+                        }
+                    }
                 }
             }
             let indices = from..mesh.indices.len() as u32;
-            mesh.chunks.push(Chunk { indices, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
+            let coarse = if any_cut {
+                let from = mesh.indices.len() as u32;
+                mesh.indices.extend(plain);
+                from..mesh.indices.len() as u32
+            } else {
+                indices.clone()
+            };
+            mesh.chunks.push(Chunk { indices, coarse, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
         }
         mesh
     }
+}
+
+/// Noise in three dimensions, -1 to 1: a number at each whole point, blended between them.
+fn lumpy(p: Vec3) -> f32 {
+    let at = |c: [i32; 3]| {
+        let mut h = (c[0] as u32).wrapping_mul(0x8da6_b343) ^ (c[1] as u32).wrapping_mul(0xd816_3841) ^ (c[2] as u32).wrapping_mul(0xcb1a_b31f);
+        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+        (h ^ (h >> 15)) as f32 / u32::MAX as f32 * 2.0 - 1.0
+    };
+    let low = p.floor();
+    let t = p - low;
+    let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
+    let [x, y, z] = [low.x as i32, low.y as i32, low.z as i32];
+    let line = |dy, dz| {
+        let (a, b) = (at([x, y + dy, z + dz]), at([x + 1, y + dy, z + dz]));
+        a + (b - a) * t.x
+    };
+    let face = |dz| line(0, dz) + (line(1, dz) - line(0, dz)) * t.y;
+    face(0) + (face(1) - face(0)) * t.z
 }
 
 pub(crate) struct Thing {
@@ -2439,6 +2549,28 @@ mod tests {
             let drawn = world.height_at(x, z).unwrap();
             assert!((50.0 - toi - drawn).abs() < 0.001, "at {x},{z}: hit {}, drawn {drawn}", 50.0 - toi);
         }
+    }
+
+    #[test]
+    fn steep_ground_is_drawn_broken_and_flat_ground_flat() {
+        // a slope of 45 degrees west of the middle, level east of it
+        let ground = Terrain::from_fn(64, 2.0, |x, _| (-x).clamp(0.0, 30.0));
+        let mesh = ground.mesh();
+        let (mut off, mut flat) = (0.0f32, 0.0f32);
+        for v in &mesh.vertices {
+            let [x, y, z] = v.pos;
+            let by = (y - ground.height_at(x, z)).abs();
+            if (-28.0..-2.0).contains(&x) {
+                off = off.max(by);
+            } else if x > 3.0 {
+                flat = flat.max(by);
+            }
+        }
+        assert!(off > 0.2, "the slope is still a plane: {off}");
+        assert!(flat == 0.0, "the flat moved: {flat}");
+        // every cell is there both ways, and drawn plain it costs no more than before
+        assert_eq!(mesh.chunks.iter().map(|c| c.coarse.len()).sum::<usize>(), 64 * 64 * 6);
+        assert!(mesh.chunks.iter().any(|c| c.indices.len() > c.coarse.len()));
     }
 
     #[test]

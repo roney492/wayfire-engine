@@ -5,7 +5,8 @@
 //! thing goes; a thing with holes has its mesh cut anew from a copy kept whole. `damage_text` is the
 //! list for a saved game, `mend` takes from it, `clear_damage` empties it.
 //!
-//! Only what a game names with `set_tearable` has holes shot in it, and panes. The pane of a batch,
+//! Crockery breaks: the thing is put out of the world, not out of the game, and `clear_damage` stands
+//! it where it was. Only what a game names with `set_tearable` has holes shot in it, and panes. The pane of a batch,
 //! as the windows of a house drawn as one, becomes a thing of its own the first time it breaks. A
 //! hole is let through by `shoot`; what is solid to walk into stays as it was.
 
@@ -28,10 +29,11 @@ enum Kind {
     Hole,
     Crack,
     Patch,
+    Broken,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Mark, Kind::Hole, Kind::Crack, Kind::Patch];
+    const ALL: [Kind; 5] = [Kind::Mark, Kind::Hole, Kind::Crack, Kind::Patch, Kind::Broken];
 }
 
 #[derive(Clone)]
@@ -56,6 +58,8 @@ pub(super) struct Harm {
     list: Vec<Harmed>,
     /// For what has been cut: the mesh it had, kept whole, and the copy of it that is cut.
     cut: HashMap<String, (usize, usize)>,
+    /// Where each broken thing was.
+    broken: HashMap<String, Pose>,
     marks: usize,
     /// The frame a muzzle flashed, and where.
     pub(super) flash: Option<(u64, Vec3)>,
@@ -63,7 +67,7 @@ pub(super) struct Harm {
 
 impl Default for Harm {
     fn default() -> Harm {
-        Harm { matter: HashMap::new(), tearable: HashMap::new(), shots: 0, list: Vec::new(), cut: HashMap::new(), marks: MARKS, flash: None }
+        Harm { matter: HashMap::new(), tearable: HashMap::new(), shots: 0, list: Vec::new(), cut: HashMap::new(), broken: HashMap::new(), marks: MARKS, flash: None }
     }
 }
 
@@ -367,6 +371,38 @@ impl World {
         }
     }
 
+    /// Break what a shot met: it is out of the world until the damage is cleared.
+    pub(super) fn break_thing(&mut self, on: &str, matter: Matter, at: Vec3) {
+        if self.smash(on) {
+            self.harm.list.push(Harmed { on: on.into(), kind: Kind::Broken, matter, at, out: Vec3::Y, size: 0.0, seed: self.harm.shots });
+        }
+    }
+
+    fn smash(&mut self, on: &str) -> bool {
+        if self.harm.broken.contains_key(on) {
+            return false;
+        }
+        let Some(t) = self.things.iter().find(|t| t.name == on) else { return false };
+        let body = &mut self.physics.bodies[t.body];
+        let was = *body.position();
+        body.set_translation(was.translation - Vec3::Y * 1000.0, false);
+        body.set_enabled(false);
+        self.harm.broken.insert(on.into(), was);
+        true
+    }
+
+    fn unsmash(&mut self) {
+        for (on, was) in std::mem::take(&mut self.harm.broken) {
+            if let Some(t) = self.things.iter().find(|t| t.name == on) {
+                let body = &mut self.physics.bodies[t.body];
+                body.set_enabled(true);
+                body.set_position(was, true);
+                body.set_linvel(Vec3::ZERO, false);
+                body.set_angvel(Vec3::ZERO, false);
+            }
+        }
+    }
+
     pub(super) fn mark_at(&mut self, hit: &Struck, power: f32) {
         let size = 0.012 + 0.008 * power.min(3.0);
         let fixed = self.things.iter().find(|t| t.name == hit.name).is_none_or(|t| self.physics.bodies.get(t.body).is_some_and(|b| b.is_fixed()));
@@ -531,7 +567,7 @@ impl World {
         let mut wanted: BTreeMap<String, (Kind, Matter, Vec<Mat4>)> = BTreeMap::new();
         let mut frames = HashMap::new();
         for (harm, (at, out)) in self.harm.list.iter().zip(placed) {
-            if harm.kind == Kind::Hole {
+            if matches!(harm.kind, Kind::Hole | Kind::Broken) {
                 continue;
             }
             let (turn, scale) = if harm.kind == Kind::Patch {
@@ -576,7 +612,7 @@ impl World {
             .list
             .iter()
             .zip(self.harm_placed())
-            .filter(|(h, (p, _))| h.kind != Kind::Patch && p.distance(at) < within)
+            .filter(|(h, (p, _))| !matches!(h.kind, Kind::Patch | Kind::Broken) && p.distance(at) < within)
             .min_by(|a, b| a.1.0.distance(at).total_cmp(&b.1.0.distance(at)))
             .map(|(h, (p, _))| (p, h.matter))
     }
@@ -584,7 +620,7 @@ impl World {
     /// Mend all within `within` metres of `at`: holes are closed and, with marks, patched over, and
     /// panes are whole again. Gives how many harms there were.
     pub fn mend(&mut self, at: Vec3, within: f32) -> usize {
-        let near: Vec<bool> = self.harm.list.iter().zip(self.harm_placed()).map(|(h, (p, _))| h.kind != Kind::Patch && p.distance(at) < within).collect();
+        let near: Vec<bool> = self.harm.list.iter().zip(self.harm_placed()).map(|(h, (p, _))| !matches!(h.kind, Kind::Patch | Kind::Broken) && p.distance(at) < within).collect();
         let count = near.iter().filter(|&&n| n).count();
         if count == 0 {
             return 0;
@@ -638,6 +674,9 @@ impl World {
             if let Some(harm) = harm {
                 self.harm.shots = self.harm.shots.max(harm.seed);
                 self.own_thing(&harm.on);
+                if harm.kind == Kind::Broken {
+                    self.smash(&harm.on);
+                }
                 self.harm.list.push(harm);
             }
         }
@@ -655,6 +694,7 @@ impl World {
         let cut: Vec<String> = self.harm.list.iter().filter(|h| h.kind == Kind::Hole).map(|h| h.on.clone()).collect();
         self.harm.list.clear();
         self.harm.shots = 0;
+        self.unsmash();
         for on in cut {
             self.recut(&on);
         }
@@ -668,6 +708,7 @@ impl World {
             "holes" => Kind::Hole,
             "cracks" => Kind::Crack,
             "patches" => Kind::Patch,
+            "broken" => Kind::Broken,
             _ => return None,
         };
         Some(self.harm.list.iter().filter(|h| h.kind == kind).count())
@@ -697,6 +738,9 @@ mod tests {
         world.add_solid("window", SharedShape::cuboid(0.45, 0.55, 0.05), Pose::from_translation(Vec3::new(3.0, 1.5, 4.0)));
         world.set_matter("window", Matter::Glass);
         world.add_box("far", Vec3::new(0.0, 1.0, 8.0), Vec3::new(9.0, 1.0, 0.1), [0.4; 3], false);
+        let cup = world.add_mesh(Mesh::cuboid(Vec3::splat(0.1), [0.8; 3]));
+        world.add_prop("cup", cup, Vec3::new(-3.0, 0.1, 4.0), ColliderBuilder::cuboid(0.1, 0.1, 0.1));
+        world.set_matter("cup", Matter::Crockery);
         world.add_player(Vec3::ZERO, 0.0);
         world
     }
@@ -729,6 +773,13 @@ mod tests {
                 let through = shot(w, window);
                 w.report("out", f32::from(u8::from(through.name == "far")));
             }
+            if w.frame == 65 {
+                let hit = shot(w, w.thing_pose("cup").map_or(Vec3::ZERO, |p| p.translation));
+                w.shot_lands(&hit, 1.0);
+            }
+            if let Some(cup) = w.thing_pose("cup") {
+                w.report("cup", cup.translation.y);
+            }
             if w.frame == 70 {
                 saved = w.damage_text();
                 w.clear_damage();
@@ -750,8 +801,8 @@ mod tests {
         let script = "wait 45\nexpect first 1\nexpect through 1\nexpect beside 1\nexpect holes 1\nexpect faces > 100\n\
                       wait 10\nexpect cracks 1\nexpect holes 1\n\
                       wait 10\nexpect cracks 0\nexpect holes 2\nexpect out 1\n\
-                      wait 10\nexpect holes 0\nexpect faces 12\n\
-                      wait 10\nexpect holes 2\nexpect faces > 100\n\
+                      wait 10\nexpect holes 0\nexpect faces 12\nexpect cup > 0\n\
+                      wait 10\nexpect holes 2\nexpect faces > 100\nexpect cup < -500\n\
                       wait 10\nexpect near 1\nexpect holes 0\nexpect patches 1\nexpect shut 1\nexpect faces 12";
         assert_eq!(run_script(world, script), 0);
     }

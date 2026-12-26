@@ -3024,7 +3024,7 @@ impl World {
             "frame" => return Some(self.frame as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
             "camera.zoom" => return Some(self.camera.zoom),
-            "marks" | "holes" | "cracks" | "patches" => return self.harm_count(name).map(|n| n as f32),
+            "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),

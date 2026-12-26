@@ -312,7 +312,7 @@ impl World {
             Matter::Crockery => {
                 self.scatter("crock", at, hit.way);
                 self.scatter("dust", at, out * 0.3);
-                self.remove_thing(&hit.name);
+                self.break_thing(&hit.name, hit.matter, at);
             }
             Matter::Cloth => {
                 self.mark_at(hit, power);
@@ -468,8 +468,6 @@ mod tests {
     fn a_shot_says_what_it_met_and_each_matter_answers() {
         let mut world = range();
         world.on_step(|w| {
-            let jugs = w.things.iter().filter(|t| t.name == "jug").count();
-            w.report("jugs", jugs as f32);
             if w.frame != 40 {
                 return;
             }
@@ -488,7 +486,7 @@ mod tests {
             w.shot_lands(&jug, 1.0);
         });
         let script = "wait 45\nexpect post 1\nexpect brushed 1\nexpect bob 1\nexpect pool 1\nexpect marks 1\n\
-                      expect post.struck 1\nexpect jugs 0\nexpect shot_crock.drops > 5\nexpect shot_drops.drops > 20\nexpect shot_chips.drops > 5";
+                      expect post.struck 1\nexpect broken 1\nexpect shot_crock.drops > 5\nexpect shot_drops.drops > 20\nexpect shot_chips.drops > 5";
         assert_eq!(run_script(world, script), 0);
     }
 }

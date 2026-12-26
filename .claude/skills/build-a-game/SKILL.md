@@ -129,6 +129,8 @@ world.on_step(|w| {
   leans on it; walking into its foot climbs it, walking out over its top comes down it, jump lets go.
 - `hand_grip("player")` and `rungs("player")` say where a character model's hands and feet belong.
 - Save `containers_state()` and set it again after the loose things are where they were.
+- Sleep or a long wait: `world.skip_to(7.0)` darkens the screen, turns the clock while it is dark and lifts;
+  `skipping()` says when it is over.
 
 ## Clothes over a character
 

@@ -920,6 +920,8 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// The frames gone of a skip to another hour, and the hour.
+    skip: Option<(u32, f32)>,
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
     /// it changes.
     pub weather: crate::Weather,
@@ -952,6 +954,9 @@ pub struct World {
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
+
+/// Frames a skip to another hour takes: a third going dark, a third dark, a third coming back.
+const SKIP: u32 = 270;
 
 impl World {
     pub fn new() -> World {
@@ -2025,6 +2030,30 @@ impl World {
         input
     }
 
+    /// Let time pass, as in sleep or a long wait: the screen goes dark, the clock is turned to `hour`
+    /// while it is, and the dark lifts, over `SKIP` frames. One skip at a time.
+    pub fn skip_to(&mut self, hour: f32) {
+        self.skip.get_or_insert((0, hour.rem_euclid(24.0)));
+    }
+
+    /// Whether such a skip is under way.
+    pub fn skipping(&self) -> bool {
+        self.skip.is_some()
+    }
+
+    /// A frame of the skip, drawn over all that the game drew.
+    fn pass_time(&mut self) {
+        let Some((frame, hour)) = self.skip else { return };
+        let frame = frame + 1;
+        if frame == SKIP / 2 {
+            self.hour = self.hour.map(|_| hour);
+        }
+        self.skip = (frame < SKIP).then_some((frame, hour));
+        let dark = (frame.min(SKIP - frame) as f32 / (SKIP / 3) as f32).min(1.0);
+        let screen = self.screen();
+        self.draw_rect(Vec2::ZERO, screen, [0.02, 0.02, 0.03, dark]);
+    }
+
     /// Run `animate` after every frame.
     pub fn on_step(&mut self, animate: impl FnMut(&mut World) + 'static) {
         self.animators.push(Box::new(animate));
@@ -2077,6 +2106,7 @@ impl World {
         // after the game has posed and placed them
         if !self.paused {
             self.swing_hair();
+            self.pass_time();
         }
         self.sound_around();
         while let Some((name, what)) = self.told.pop_first() {
@@ -3121,6 +3151,25 @@ mod tests {
         assert!(yaw < -30.0 && pitch > 20.0, "{yaw} {pitch}");
         let (fast, inverted) = looked(2.0, true);
         assert!((fast - 2.0 * yaw).abs() < 0.01 && inverted < -30.0, "{fast} {inverted}");
+    }
+
+    #[test]
+    fn the_clock_is_turned_while_a_skip_has_the_screen_dark() {
+        let mut world = World::new();
+        world.hour = Some(13.0);
+        world.skip_to(7.0);
+        let run = |world: &mut World, frames: u32| (0..frames).for_each(|_| world.step(&Input::default()));
+        run(&mut world, SKIP / 2 - 1);
+        assert_eq!(world.hour, Some(13.0));
+        run(&mut world, 1);
+        assert_eq!(world.hour, Some(7.0));
+        run(&mut world, SKIP / 2);
+        assert!(!world.skipping());
+        // a world with no clock is not given one
+        world.hour = None;
+        world.skip_to(7.0);
+        run(&mut world, SKIP);
+        assert_eq!(world.hour, None);
     }
 
     #[test]

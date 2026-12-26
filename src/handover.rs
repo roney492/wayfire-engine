@@ -1,12 +1,18 @@
 //! Handing a body over from one way of moving it to another: from walking to being knocked back, from
 //! somebody's arms to its own feet. The two never quite agree on the pose, and shown one after the
 //! other every limb jumps. What they disagree by is taken at the moment they change and let go of over a
-//! moment, so the new pose begins where the last one was seen.
+//! moment, so the new pose begins where the last one was seen. A pose that leaps by itself, as an arm does
+//! that has two ways round and takes the other, is taken for a new one.
 
 use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::DT;
 use crate::skin::Bone;
+
+/// The cosine of the turn of a bone in one step that no body makes, 60 degrees, and the seconds it is
+/// come to over instead.
+const LEAP: f32 = 0.5;
+const EASED: f32 = 0.2;
 
 /// One for each body: [`Handover::begin`] when something else takes it, and every pose through
 /// [`Handover::over`] on its way to the skin.
@@ -14,6 +20,8 @@ use crate::skin::Bone;
 pub struct Handover {
     /// The pose as last seen, in the world.
     last: Vec<Mat4>,
+    /// The pose as last given, in the world.
+    given: Vec<Mat4>,
     /// For each bone, how far it was from where the new pose has it, turned and moved, against its parent.
     off: Vec<(Quat, Vec3)>,
     left: f32,
@@ -45,6 +53,13 @@ impl Handover {
     /// be shown at this step. It is the body in the world that does not jump, also where the place does:
     /// one who has lain with the head one way may get up facing the other.
     pub fn over(&mut self, bones: &[Bone], at: Mat4, mut moves: Vec<Mat4>) -> Vec<Mat4> {
+        let given: Vec<Mat4> = moves.iter().map(|&m| at * m).collect();
+        // (one and two cosines is what the axes of a turn have in common)
+        let turned = |a: &Mat4, b: &Mat4| (a.x_axis.dot(b.x_axis) + a.y_axis.dot(b.y_axis) + a.z_axis.dot(b.z_axis) - 1.0) * 0.5;
+        if !self.begins && self.given.len() == given.len() && self.given.iter().zip(&given).any(|(a, b)| turned(a, b) < LEAP) {
+            self.begin(EASED);
+        }
+        self.given = given;
         if std::mem::take(&mut self.begins) && self.last.len() == moves.len() {
             let back = at.inverse();
             let last: Vec<Mat4> = self.last.iter().map(|&m| back * m).collect();
@@ -76,6 +91,28 @@ impl Handover {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pose_that_leaps_by_itself_is_come_to_and_a_quick_one_is_shown_as_it_is() {
+        let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
+        let bones: Vec<Bone> = (0..3).map(bone).collect();
+        let mut body = Handover::default();
+        let mut was = body.over(&bones, Mat4::IDENTITY, arm(&bones, 0.0));
+        for step in 1..4 {
+            let quick = arm(&bones, 0.3 * step as f32);
+            was = body.over(&bones, Mat4::IDENTITY, quick.clone());
+            assert_eq!(was, quick, "52 degrees in a step at the end of it is not a leap");
+        }
+        for step in 0..14 {
+            // over to the other side, and it goes on being given there
+            let given = arm(&bones, 0.1);
+            let now = body.over(&bones, Mat4::IDENTITY, given.clone());
+            let most = (0..3).map(|i| Quat::from_mat4(&was[i]).angle_between(Quat::from_mat4(&now[i])).to_degrees()).fold(0.0, f32::max);
+            assert!(most < 30.0, "{most} degrees in step {step}");
+            assert!(step < 12 || now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)), "it gets there");
+            was = now;
+        }
+    }
 
     /// An arm of three bones, each turned by `by` on the one before.
     fn arm(bones: &[Bone], by: f32) -> Vec<Mat4> {

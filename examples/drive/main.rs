@@ -50,7 +50,7 @@ fn build() -> World {
     world.on_step(|world| {
         // a script's `tell boot crate0` puts that crate in the back, and `tell door back` opens one
         if let Some(thing) = world.told("boot") {
-            world.stow("car", &thing);
+            world.load_boot("car", &thing);
         }
         if let Some(door) = world.told("door") {
             world.open_door("car", &door, true);

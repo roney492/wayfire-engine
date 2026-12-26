@@ -20,7 +20,9 @@ use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
 mod hold;
+mod mover;
 mod swim;
+pub use mover::{Mover, Stride};
 pub use swim::Swim;
 
 /// Metres between two people within which they are kept apart by `beside`.
@@ -1815,6 +1817,12 @@ impl World {
         } else {
             let (_, turned, at) = thing.local.to_scale_rotation_translation();
             body.set_position(to * Pose::from_parts(at, turned).inverse(), true);
+            // what else moves this frame must find it where it now is, not at the next step
+            for &c in body.colliders() {
+                let held = &mut self.physics.colliders[c];
+                let on = held.position_wrt_parent().copied().unwrap_or_default();
+                held.set_position(*body.position() * on);
+            }
             if !thing.moved {
                 thing.moved = true;
                 self.still += 1;
@@ -1881,6 +1889,11 @@ impl World {
     pub(crate) fn resized(&mut self, width: u32, height: u32) {
         self.window = (width, height);
         self.hud.screen = screen_of(width, height);
+    }
+
+    /// Steps taken since the world began: for what must know whether it was asked at the last one.
+    pub fn frame(&self) -> u64 {
+        self.frame
     }
 
     /// The seconds since 1970, for the time of a saved game: a replay is told the same as the player

@@ -339,6 +339,21 @@ impl World {
         }
     }
 
+    /// Send a loose thing off at `way` metres a second, as a kick or a blast does. False if it is
+    /// fixed, in somebody's hands or not a thing.
+    pub fn boot(&mut self, name: &str, way: Vec3) -> bool {
+        if self.hands.held.iter().any(|h| h.name == name) {
+            return false;
+        }
+        let Some(thing) = self.things.iter().find(|t| t.name == name) else { return false };
+        let body = &mut self.physics.bodies[thing.body];
+        if !body.is_dynamic() {
+            return false;
+        }
+        body.set_linvel(way, true);
+        true
+    }
+
     /// The thing of this name is being moved or taken away: whoever holds it lets go, and it is no
     /// longer on its way from a throw.
     pub(super) fn take_from_hands(&mut self, name: &str) {
@@ -607,6 +622,19 @@ mod tests {
             forward 120\nexpect z > 1.5\nexpect crate.z > 2\nturn 90\nforward 60\nwait 5\nKeyF 1\nwait 90\n\
             expect holding 0\nexpect crate.y < 0.3\nexpect crate.tilt < 3\nexpect crate.x < -1.2\nexpect warnings 0";
         assert_eq!(run_script(yard(), script), 0);
+    }
+
+    #[test]
+    fn a_loose_thing_booted_goes_off_and_a_fixed_one_does_not() {
+        let mut world = yard();
+        world.add_box("post", Vec3::new(3.0, 0.5, 1.0), Vec3::splat(0.25), [0.3; 3], false);
+        world.on_step(|w| {
+            if w.pressed("KeyK") {
+                assert!(w.boot("crate", Vec3::new(0.0, 2.0, 4.0)));
+                assert!(!w.boot("post", Vec3::Z) && !w.boot("nothing", Vec3::Z));
+            }
+        });
+        assert_eq!(run_script(world, "wait 60\nKeyK 1\nwait 90\nexpect crate.z > 1.5\nexpect clips 0"), 0);
     }
 
     #[test]

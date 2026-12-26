@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 mod assets;
 mod body;
 mod day;
+mod footing;
 mod front;
 mod garment;
 mod hair;
@@ -17,6 +18,7 @@ mod render;
 mod report;
 mod scenery;
 mod script;
+mod shortcuts;
 mod skin;
 mod soak;
 mod sound;
@@ -30,6 +32,7 @@ mod world;
 mod wrists;
 
 pub use assets::{load_model, simplified};
+pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
@@ -43,7 +46,7 @@ pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, V
 pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::{Batch, Camera, Controls, DT, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Surface, Swim, Terrain, Vertex, World};
+pub use world::{Batch, Camera, Controls, DT, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Steer, Stride, Surface, Swim, Terrain, Vertex, World};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

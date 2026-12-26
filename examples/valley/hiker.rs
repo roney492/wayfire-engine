@@ -38,6 +38,8 @@ struct Pose {
     turns: [Quat; 5],
     /// The way each of `LIMBS` points.
     limbs: [Vec3; 8],
+    /// How far the hands are closed, 0..1.
+    fist: f32,
 }
 
 impl Pose {
@@ -47,7 +49,33 @@ impl Pose {
             root: Vec3::from_slice(row),
             turns: [3, 7, 11, 39, 43].map(turn),
             limbs: std::array::from_fn(|i| Vec3::from_slice(&row[15 + 3 * i..]).normalize()),
+            fist: 0.0,
         }
+    }
+
+    /// The one recorded was slighter than the hiker and put one foot in front of the other on the edges
+    /// of the soles: on his legs the knees rubbed and the shins crossed. The legs swing fore and aft
+    /// alone, each knee and foot under its own hip, and a foot only pitches.
+    fn part_the_legs(&mut self) {
+        for leg in &mut self.limbs[4..] {
+            leg.x = 0.0;
+            *leg = leg.normalize();
+        }
+        for foot in &mut self.turns[3..] {
+            let toes = *foot * Vec3::NEG_Z;
+            *foot = Quat::from_rotation_x(toes.y.atan2(-toes.z));
+        }
+    }
+
+    /// Running, he held his open hands together before his chest. The elbows go out to the sides, the
+    /// forearms drive ahead and not across, and the hands are half closed.
+    fn drive_the_arms(&mut self) {
+        for (arm, side) in self.limbs[..4].chunks_mut(2).zip([-1.0, 1.0]) {
+            arm[0].x += side * 0.22;
+            arm[1].x *= 0.45;
+        }
+        self.limbs[..4].iter_mut().for_each(|limb| *limb = limb.normalize());
+        self.fist = 1.0;
     }
 
     /// `t` of the way from this pose to `other`.
@@ -56,6 +84,7 @@ impl Pose {
             root: self.root.lerp(other.root, t),
             turns: std::array::from_fn(|i| self.turns[i].slerp(other.turns[i], t)),
             limbs: std::array::from_fn(|i| self.limbs[i].lerp(other.limbs[i], t).normalize_or_zero()),
+            fist: self.fist + (other.fist - self.fist) * t,
         }
     }
 }
@@ -80,8 +109,19 @@ impl Clip {
         let mut frames: Vec<Pose> = rows.iter().map(|row| Pose::read(row)).collect();
         // only how the hips move about their average matters
         let mean = frames.iter().map(|f| f.root).sum::<Vec3>() / frames.len() as f32;
+        // nor how the one recorded happened to hold their head
+        let level = frames.iter().fold(Quat::from_xyzw(0.0, 0.0, 0.0, 0.0), |sum, f| {
+            let head = f.turns[2];
+            sum + if sum.dot(head) < 0.0 { -head } else { head }
+        });
+        let level = level.normalize().inverse();
         for frame in &mut frames {
             frame.root -= mean;
+            frame.turns[2] = level * frame.turns[2];
+            frame.part_the_legs();
+            if name == "run" {
+                frame.drive_the_arms();
+            }
         }
         Ok(Clip { frames, period: number("period")? as f32, speed: number("speed")? as f32 })
     }
@@ -106,6 +146,8 @@ enum Drive {
     Neck,
     /// Always bent this much from its parent: downwards on the left side when positive.
     Bent(f32),
+    /// The same for a joint of a finger, and more as the hand closes.
+    Curl(f32),
     /// One of `LIMBS`, and the way it points at rest.
     Limb(usize, Vec3),
 }
@@ -122,6 +164,9 @@ struct Hiker {
     middle: Vec3,
     /// Metres a second, eased so that poses do not snap.
     speed: f32,
+    /// How much of a stride shows in place of standing, and how much of the run in place of the walk.
+    under_way: f32,
+    running: f32,
     /// How far through the stride, 0..1.
     phase: f32,
     /// How far the legs are turned from the facing, eased.
@@ -208,7 +253,12 @@ impl Hiker {
         let scale = HEIGHT / (at(&skin, "HeadTop_End")?.y - at(&skin, "LeftToe_End")?.y);
         let sole = world.mesh(skin.mesh).vertices.iter().map(|v| v.pos[1]).fold(f32::MAX, f32::min);
         let turn = Quat::from_rotation_y(across.z.atan2(across.x));
-        skin.transform(Mat4::from_scale_rotation_translation(Vec3::splat(scale), turn, Vec3::Y * (-sole * scale)));
+        let sized = Mat4::from_scale_rotation_translation(Vec3::splat(scale), turn, Vec3::Y * (-sole * scale));
+        skin.transform(sized);
+        skin.grow_hair(world);
+        // the model's fingers are webbed to one another: hands with fingers of their own, as bare as his face
+        let face = at(&skin, "Head")? + Vec3::new(0.0, 0.05, -0.09);
+        skin.remake_hands(world, |p| p.distance(face) < 0.05);
 
         let mut drives = vec![Drive::Along; skin.bones.len()];
         for (name, drive) in [
@@ -231,13 +281,13 @@ impl Hiker {
             for (finger, more) in [("Index", 0.8), ("Middle", 1.0), ("Ring", 1.12), ("Pinky", 1.25)] {
                 for (joint, bend) in [(1, 0.16), (2, 0.27), (3, 0.2)] {
                     if let Ok(i) = find(&skin, &format!("{side}Hand{finger}{joint}")) {
-                        drives[i] = Drive::Bent(way * more * bend);
+                        drives[i] = Drive::Curl(way * more * bend);
                     }
                 }
             }
         }
         // standing: the legs as modelled, the arms hanging with the elbows a little bent
-        let mut stand = Pose { root: Vec3::ZERO, turns: [Quat::IDENTITY; 5], limbs: [Vec3::NEG_Y; 8] };
+        let mut stand = Pose { root: Vec3::ZERO, turns: [Quat::IDENTITY; 5], limbs: [Vec3::NEG_Y; 8], fist: 0.0 };
         for (i, [bone, next]) in LIMBS.into_iter().enumerate() {
             let along = (at(&skin, next)? - at(&skin, bone)?).normalize();
             drives[find(&skin, bone)?] = Drive::Limb(i, along);
@@ -257,9 +307,8 @@ impl Hiker {
                 *bone = find(&skin, &format!("{side}{part}"))?;
             }
         }
-        skin.pose(world, &vec![Mat4::IDENTITY; skin.bones.len()]);
         let soles = [-1.0, 1.0].map(|side| {
-            let vertices = world.mesh(skin.mesh).vertices.iter().map(|v| Vec3::from_array(v.pos));
+            let vertices = world.mesh(skin.mesh).vertices.iter().map(|v| sized.transform_point3(Vec3::from_array(v.pos)));
             vertices.filter(|p| p.y < 0.06 && p.x * side > 0.0).collect()
         });
         let height = world.player_motion().map_or(0.0, |m| m.feet.y);
@@ -272,6 +321,8 @@ impl Hiker {
             leg,
             middle,
             speed: 0.0,
+            under_way: 0.0,
+            running: 0.0,
             phase: 0.0,
             turned: 0.0,
             legs,
@@ -306,6 +357,7 @@ impl Hiker {
                 Drive::Spine(share) => hips.slerp(chest, share),
                 Drive::Neck => chest.slerp(head, 0.5),
                 Drive::Bent(by) => above * Quat::from_rotation_z(by),
+                Drive::Curl(by) => above * Quat::from_rotation_z(by * (1.0 + 3.0 * pose.fist)),
                 Drive::Limb(i, along) => {
                     // the clothes are thicker than a capture suit: hold the upper arms a little out
                     let out = match i {
@@ -336,7 +388,8 @@ impl Hiker {
             self.since = 0.0;
         }
         self.flying = flying;
-        self.air += (flying as u8 as f32 - self.air) * (14.0 * DT);
+        // (no faster than arms can go)
+        self.air += ((flying as u8 as f32 - self.air) * 14.0).clamp(-8.0, 8.0) * DT;
     }
 
     /// Off the ground: legs pushing off on the way up, knees raised at the top, reaching on the way down.
@@ -431,7 +484,10 @@ impl Hiker {
         m.grounded |= world.swimming("player").is_some();
         self.speed += (m.speed - self.speed) * (10.0 * DT);
         // walking up to 2 m/s, running from 4
-        let run = ((self.speed - 2.0) / 2.0).clamp(0.0, 1.0);
+        let toward = |now: f32, to: f32| now + (to.clamp(0.0, 1.0) - now).clamp(-6.0 * DT, 6.0 * DT);
+        self.under_way = toward(self.under_way, self.speed / 1.2);
+        self.running = toward(self.running, (self.speed - 2.0) / 2.0);
+        let run = self.running;
         let stride = |clip: &Clip| clip.speed * self.leg * clip.period;
         // the feet cover the ground they are on: no sliding, and no stepping in the air
         let (turned, back) = m.legs();
@@ -449,7 +505,7 @@ impl Hiker {
         let turn = Quat::from_rotation_y(self.turned);
         going.limbs[4..].iter_mut().for_each(|limb| *limb = turn * *limb);
         going.turns[3..].iter_mut().for_each(|foot| *foot = turn * *foot);
-        let mut pose = self.stand.mix(&going, (self.speed / 1.2).clamp(0.0, 1.0)).mix(&self.leap(), self.air);
+        let mut pose = self.stand.mix(&going, self.under_way).mix(&self.leap(), self.air);
 
         // the knees give after a landing: quickly down, more slowly up, deeper the harder it was
         let x = self.since / 0.1;
@@ -460,12 +516,12 @@ impl Hiker {
         }
 
         let pose = self.plant(world, &m, pose, run, rose, 0.2 * dip);
-        self.skin.pose(world, &self.moves(&pose));
+        let moves = self.moves(&pose);
+        self.skin.bend(world, "player", &moves);
         // poses face -Z, the engine's people +Z at a facing of zero
         let facing = Quat::from_rotation_y(m.facing + PI);
         world.place_player_model(Mat4::from_rotation_translation(facing, m.feet));
         // each boot as low as its sole goes, so that a step sounds as it comes down
-        let moves = self.moves(&pose);
         let soles = std::array::from_fn(|side| {
             let carried = moves[self.legs[side][2]];
             let low = self.soles[side].iter().map(|&p| carried.transform_point3(p).y).fold(f32::MAX, f32::min);
@@ -492,6 +548,33 @@ pub fn add(world: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Whoever is recorded, he runs like a man: feet and knees under his hips, soles flat to the
+    /// ground, elbows out and forearms ahead.
+    #[test]
+    fn a_recording_whose_legs_cross_is_run_with_them_apart() {
+        let foot = |side: f32| Quat::from_rotation_y(side * 0.2) * Quat::from_rotation_x(-0.5) * Quat::from_rotation_z(side * 0.45);
+        let (level, tilted) = (Quat::IDENTITY.to_array(), Quat::from_rotation_z(0.2).to_array());
+        let mut row = vec![0.0; 3];
+        row.extend([level, level, tilted].concat());
+        for side in [-1.0f32, 1.0] {
+            row.extend([side * 0.05, -0.8, 0.6, side * -0.45, 0.0, -0.9]);
+        }
+        for side in [-1.0f32, 1.0] {
+            row.extend([side * -0.2, -0.9, -0.4, side * -0.15, -0.9, 0.4]);
+        }
+        row.extend([foot(-1.0).to_array(), foot(1.0).to_array()].concat());
+        let data = serde_json::json!({ "clips": { "run": { "frames": [row], "period": 0.7, "speed": 4.0 } } });
+        let pose = Clip::read(&data, "run").unwrap().at(0.0);
+        assert!(pose.limbs[4..].iter().all(|leg| leg.x == 0.0 && leg.y < -0.8), "{:?}", pose.limbs);
+        for (foot, side) in pose.turns[3..].iter().zip([-1.0, 1.0]) {
+            let (up, toes) = (*foot * Vec3::Y, *foot * Vec3::NEG_Z);
+            assert!(up.x.abs() < 1e-5 && toes.y < -0.4, "{side}: sole up {up}, toes {toes}");
+        }
+        assert!(pose.limbs[0].x < -0.2 && pose.limbs[2].x > 0.2, "elbows out: {:?}", pose.limbs);
+        assert!(pose.limbs[1].x < 0.25 && pose.limbs[3].x > -0.25, "forearms ahead: {:?}", pose.limbs);
+        assert!((pose.turns[2] * Vec3::Y).x.abs() < 1e-5, "the head is level");
+    }
 
     #[test]
     fn a_leg_reaches_its_target_and_keeps_its_bones() {

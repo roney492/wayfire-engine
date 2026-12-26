@@ -1,0 +1,84 @@
+//! Turning on the spot. A model turned as one piece spins like a turntable: instead, each foot stays
+//! where it was put while the body comes round over it, and is then picked up and put down under it
+//! again. The game bends the knees for its own rig; this only says how far round each foot is and how
+//! high.
+
+use std::f32::consts::{PI, TAU};
+
+use crate::DT;
+
+/// Seconds a foot takes to be picked up and put round.
+const STEP: f32 = 0.22;
+/// How far behind the facing a foot gets before it is stepped round, and the most it can be.
+const BEHIND: f32 = 0.35;
+const MOST: f32 = 1.0;
+/// How high it is picked up, in metres.
+const HIGH: f32 = 0.09;
+
+/// A walker's two feet as it turns: [`Footing::update`] once a step. A new one stands as it faces, as
+/// somebody just put somewhere does.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Footing {
+    facing: Option<f32>,
+    lag: [f32; 2],
+    /// Which foot is off the ground, and how far through its step.
+    stepping: Option<(usize, f32)>,
+}
+
+impl Footing {
+    /// The walker faces `facing`; `busy` while its feet are put where they belong by something else,
+    /// as walking or falling does. For the left foot and the right: how far round from under the body
+    /// it stands, in radians about the upright through the walker, and how high off the ground, in
+    /// metres.
+    pub fn update(&mut self, facing: f32, busy: bool) -> [(f32, f32); 2] {
+        let by = self.facing.replace(facing).map_or(0.0, |was| (facing - was + PI).rem_euclid(TAU) - PI);
+        self.lag = self.lag.map(|lag| (lag - by).clamp(-MOST, MOST));
+        if busy {
+            self.lag = self.lag.map(|lag| lag * (1.0 - 8.0 * DT));
+            self.stepping = None;
+        } else if self.stepping.is_none() {
+            let side = usize::from(self.lag[1].abs() > self.lag[0].abs());
+            self.stepping = (self.lag[side].abs() > BEHIND).then_some((side, 0.0));
+        }
+        let mut high = [0.0; 2];
+        if let Some((side, was)) = self.stepping {
+            let now = (was + DT / STEP).min(1.0);
+            high[side] = (now * PI).sin().max(0.0) * HIGH;
+            self.lag[side] *= (1.0 - now) / (1.0 - was);
+            self.stepping = (now < 1.0).then_some((side, now));
+        }
+        [(self.lag[0], high[0]), (self.lag[1], high[1])]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turning_on_the_spot_the_feet_step_round_and_a_planted_one_stays_put() {
+        let mut footing = Footing::default();
+        let (mut lifted, mut before): ([f32; 2], Option<[(f32, f32); 2]>) = ([0.0; 2], None);
+        // half a turn over two seconds, across the seam at half a turn, then stood there
+        for step in 0..180 {
+            let facing = 2.0 + PI * (step as f32 / 120.0).min(1.0);
+            let facing = (facing + PI).rem_euclid(TAU) - PI;
+            let feet = footing.update(facing, false);
+            // the way each foot points in the world
+            let at = feet.map(|(round, high)| (facing + round, high));
+            for side in 0..2 {
+                lifted[side] = lifted[side].max(at[side].1);
+                if let Some(before) = before
+                    && at[side].1 == 0.0
+                    && before[side].1 == 0.0
+                {
+                    let moved = (at[side].0 - before[side].0 + PI).rem_euclid(TAU) - PI;
+                    assert!(moved.abs() < 1e-4, "step {step}: a planted foot turned {moved}");
+                }
+            }
+            before = Some(at);
+        }
+        assert!(lifted.iter().all(|&high| high > 0.08), "both feet step: {lifted:?}");
+        assert!(footing.update(2.0 - PI, false).iter().all(|&(round, high)| round.abs() <= BEHIND && high == 0.0));
+    }
+}

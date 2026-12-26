@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 mod assets;
 mod body;
 mod day;
+mod footing;
 mod front;
 mod garment;
 mod hair;
@@ -28,6 +29,7 @@ mod window;
 mod world;
 
 pub use assets::{load_model, simplified};
+pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;

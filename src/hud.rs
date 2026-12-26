@@ -38,6 +38,7 @@ impl Hud {
             }
             if let Some((name, _)) = &d.picture {
                 print.text(name);
+                print.floats(&d.part);
             }
         }
     }
@@ -68,7 +69,11 @@ pub(crate) struct Draw {
     /// Drawn over the box, its colours times the box's, with the name the game gave it (none for
     /// the splash's).
     picture: Option<(String, Arc<RgbaImage>)>,
+    /// What of the picture is shown: from its left and top, and how much, as shares of it.
+    part: [f32; 4],
 }
+
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
 /// The screen of a window of this shape.
 pub(crate) fn screen_of(width: u32, height: u32) -> Vec2 {
@@ -160,13 +165,13 @@ impl World {
     /// A rectangle with its corners rounded by `radius`; half its height or more makes a pill, and
     /// a square that round a disc.
     pub fn draw_round_rect(&mut self, at: Vec2, size: Vec2, radius: f32, color: [f32; 4]) {
-        self.hud.draws.push(Draw { at, size, color, radius, edge: 0.0, text: None, picture: None });
+        self.hud.draws.push(Draw { at, size, color, radius, edge: 0.0, text: None, picture: None, part: WHOLE });
     }
 
     /// Just the edge of such a rectangle, `width` wide and inside it.
     pub fn draw_border(&mut self, at: Vec2, size: Vec2, radius: f32, width: f32, color: [f32; 4]) {
         if width > 0.0 {
-            self.hud.draws.push(Draw { at, size, color, radius, edge: width, text: None, picture: None });
+            self.hud.draws.push(Draw { at, size, color, radius, edge: width, text: None, picture: None, part: WHOLE });
         }
     }
 
@@ -174,7 +179,7 @@ impl World {
     pub fn draw_text(&mut self, text: &str, at: Vec2, size: f32, color: [f32; 4]) {
         let taken = self.text_size(text, size);
         let text = Some((text.into(), size));
-        self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text, picture: None });
+        self.hud.draws.push(Draw { at, size: taken, color, radius: 0.0, edge: 0.0, text, picture: None, part: WHOLE });
     }
 
     /// Name a picture from a PNG or JPEG file, to draw over the game with `draw_image`: an icon, a
@@ -215,16 +220,26 @@ impl World {
         match self.hud.images.get(name) {
             Some(picture) => {
                 let picture = Some((name.to_string(), picture.clone()));
-                self.hud.draws.push(Draw { at, size, color, radius: 0.0, edge: 0.0, text: None, picture });
+                self.hud.draws.push(Draw { at, size, color, radius: 0.0, edge: 0.0, text: None, picture, part: WHOLE });
             }
             None => self.mistake(format!("draw_image: no image named {name} (add_image names one)")),
+        }
+    }
+
+    /// Only a part of the named picture over the box: from `from` on and `share` of it, both 0 to 1
+    /// across and down, with the box's corners rounded by `radius`. A map is moved and zoomed so.
+    pub fn draw_image_part(&mut self, name: &str, (from, share): (Vec2, Vec2), at: Vec2, size: Vec2, radius: f32, color: [f32; 4]) {
+        let before = self.hud.draws.len();
+        self.draw_image(name, at, size, color);
+        if let Some(draw) = self.hud.draws.get_mut(before) {
+            (draw.part, draw.radius) = ([from.x, from.y, share.x, share.y], radius);
         }
     }
 
     /// The splash's own pictures, which are not the game's.
     pub(crate) fn draw_picture(&mut self, picture: Arc<RgbaImage>, at: Vec2, size: Vec2) {
         let picture = Some((String::new(), picture));
-        self.hud.draws.push(Draw { at, size, color: [1.0; 4], radius: 0.0, edge: 0.0, text: None, picture });
+        self.hud.draws.push(Draw { at, size, color: [1.0; 4], radius: 0.0, edge: 0.0, text: None, picture, part: WHOLE });
     }
 
     /// The game's pictures that can be seen: where, how big and their names.
@@ -330,7 +345,7 @@ fn linear(c: f32) -> f32 {
 impl Painter {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Painter {
         let shader = device.create_shader_module(wgpu::include_wgsl!("hud.wgsl"));
-        let per_box = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let per_box = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4, 3 => Float32x4];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: None,
@@ -339,7 +354,7 @@ impl Painter {
                 entry_point: Some("vs"),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: size_of::<[f32; 12]>() as u64,
+                    array_stride: size_of::<[f32; 16]>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &per_box,
                 })],
@@ -383,7 +398,7 @@ impl Painter {
         } else {
             wgpu::TextureFormat::Rgba8Unorm
         };
-        let (mut boxes, mut covers) = (Vec::<[f32; 12]>::new(), Vec::new());
+        let (mut boxes, mut covers) = (Vec::<[f32; 16]>::new(), Vec::new());
         for draw in &hud.draws {
             let at = corner + draw.at * scale;
             // whole pixels, so that edges are sharp and letters are not smeared over two
@@ -438,7 +453,8 @@ impl Painter {
                 e if e > 0.0 => (e * scale).max(1.0),
                 _ => 0.0,
             };
-            boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a, extent.x, extent.y, radius, edge]);
+            let [left, top, wide, high] = draw.part;
+            boxes.push([low.x, -low.y, span.x, -span.y, r, g, b, a, extent.x, extent.y, radius, edge, left, top, wide, high]);
             covers.push(cover);
         }
         if boxes.is_empty() {
@@ -581,6 +597,25 @@ mod tests {
         assert_eq!([pixel(40, 40), pixel(160, 40), pixel(40, 160)], [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]]);
         assert_eq!(pixel(160, 160), [0, 0, 0, 255], "where it has nothing, what is under shows");
         assert_eq!([pixel(240, 40), pixel(360, 40)], [[0, 0, 0, 255], [0, 255, 0, 255]], "red is taken out");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_part_of_a_picture_fills_the_box_with_its_corners_round() {
+        let mut world = four();
+        world.on_step(|w| {
+            w.draw_rect(Vec2::ZERO, Vec2::splat(400.0), [0.0, 0.0, 0.0, 1.0]);
+            // the right quarter: green over nothing
+            let part = (Vec2::new(0.75, 0.0), Vec2::new(0.25, 1.0));
+            w.draw_image_part("four", part, Vec2::ZERO, Vec2::splat(200.0), 60.0, WHITE);
+        });
+        let file = "image_part_test.png";
+        assert_eq!(run_script(world, &format!("wait 1\nshot {file} 1280x720")), 0);
+        let picture = image::open(file).expect("the shot").to_rgba8();
+        std::fs::remove_file(file).expect("the shot");
+        let pixel = |x: u32, y: u32| picture.get_pixel(x, y).0;
+        assert_eq!([pixel(100, 20), pixel(180, 45)], [[0, 255, 0, 255]; 2]);
+        assert_eq!([pixel(3, 3), pixel(100, 180)], [[0, 0, 0, 255]; 2], "round, and nothing below");
     }
 
     /// Through a script's `shot`, so the whole way from the game's calls to the saved picture.

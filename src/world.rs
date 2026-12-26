@@ -23,6 +23,8 @@ mod car;
 mod furnish;
 mod hold;
 mod ladder;
+mod map;
+pub use map::MapView;
 mod mover;
 mod road;
 pub(crate) mod stand;
@@ -1014,6 +1016,8 @@ pub struct World {
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     pub(crate) keys_new: BTreeSet<String>,
+    /// Still held, but let go of by `release_keys`.
+    pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
@@ -1470,7 +1474,7 @@ impl World {
     }
 
     /// How far the ground goes from the middle.
-    pub(crate) fn ground_half(&self) -> Option<f32> {
+    pub fn ground_half(&self) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
     }
 
@@ -2146,12 +2150,23 @@ impl World {
         self.unfocused = !has;
         if !has {
             self.keys_down.clear();
+            self.keys_dropped.clear();
             self.fingers.clear();
             self.pointer = None;
         }
     }
 
+    /// Let go of every key and button, whatever is still held: each counts again when it is next
+    /// pressed. For when a screen opens or shuts, so that nobody walks on by a key that was for it.
+    pub fn release_keys(&mut self) {
+        self.keys_dropped.append(&mut self.keys_down);
+        self.keys_new.clear();
+    }
+
     pub(crate) fn hold(&mut self, key: &str) {
+        if self.keys_dropped.contains(key) {
+            return;
+        }
         if self.keys_down.insert(key.into()) {
             self.keys_new.insert(key.into());
         }
@@ -2159,6 +2174,7 @@ impl World {
 
     pub(crate) fn release(&mut self, key: &str) {
         self.keys_down.remove(key);
+        self.keys_dropped.remove(key);
     }
 
     /// The window has this many pixels.
@@ -2188,6 +2204,7 @@ impl World {
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
         self.keys_down.retain(|k| keys.contains(k));
+        self.keys_dropped.retain(|k| keys.contains(k));
         keys.iter().for_each(|k| self.hold(k));
     }
 

@@ -618,7 +618,8 @@ impl World {
     }
 
     /// Mend all within `within` metres of `at`: holes are closed and, with marks, patched over, and
-    /// panes are whole again. Gives how many harms there were.
+    /// panes are whole again; marks on metal and in the ground are simply gone. Gives how many harms
+    /// there were.
     pub fn mend(&mut self, at: Vec3, within: f32) -> usize {
         let near: Vec<bool> = self.harm.list.iter().zip(self.harm_placed()).map(|(h, (p, _))| !matches!(h.kind, Kind::Patch | Kind::Broken) && p.distance(at) < within).collect();
         let count = near.iter().filter(|&&n| n).count();
@@ -637,7 +638,7 @@ impl World {
         // holes first: a mark under a hole's patch needs none of its own
         let mut patches: Vec<Harmed> = Vec::new();
         for holes in [true, false] {
-            for harm in gone.iter().filter(|h| (h.kind == Kind::Hole) == holes && h.matter != Matter::Glass && h.kind != Kind::Crack) {
+            for harm in gone.iter().filter(|h| (h.kind == Kind::Hole) == holes && !matches!(h.matter, Matter::Glass | Matter::Metal | Matter::Earth) && h.kind != Kind::Crack) {
                 let size = harm.size * if holes { 1.9 } else { 2.2 };
                 if !patches.iter().any(|p| p.on == harm.on && p.at.distance(harm.at) < p.size) {
                     patches.push(Harmed { kind: Kind::Patch, size, ..harm.clone() });

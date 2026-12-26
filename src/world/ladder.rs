@@ -271,7 +271,9 @@ impl World {
         };
         let w = &mut self.walkers[i];
         if !order.jump {
-            w.facing = stood.wall.x.atan2(stood.wall.z);
+            // round to face the wall as one comes round walking, not all at once from above
+            let turn = (stood.wall.x.atan2(stood.wall.z) - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU);
+            w.facing += (turn - std::f32::consts::PI) * (8.0 * DT).min(1.0);
             (w.fall, w.grounded) = (0.0, true);
         }
         (w.velocity, w.speed, w.climbing) = (Vec3::ZERO, 0.0, None);

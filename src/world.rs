@@ -25,6 +25,8 @@ pub use swim::Swim;
 
 /// Metres between two people within which they are kept apart by `beside`.
 const BESIDE: f32 = 0.25;
+/// How fast one who finds themselves inside something is eased out of it, m/s.
+const EASE: f32 = 1.2;
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
 const TILE: usize = 32;
@@ -2086,6 +2088,61 @@ impl World {
         let_go.is_some()
     }
 
+    /// What a walker is inside of, such as a body that fell or is held across them, or a thing put or
+    /// swung to where they stand, and the step along the ground that eases them out of it. The
+    /// controller holds fast one who is in anything, so these are not its business. With each that
+    /// never moves, which way it is: they may walk any way but further into it.
+    fn inside(&self, i: usize) -> (Vec<(ColliderHandle, Option<Vec3>)>, Vec3) {
+        let w = &self.walkers[i];
+        let me = &self.physics.colliders[w.collider];
+        let (shape, pose) = (me.shape(), *me.position());
+        let filter = QueryFilter::default().exclude_rigid_body(w.body).exclude_sensors();
+        let queries = self.physics.query_pipeline_with_filter(filter);
+        let dispatcher = self.physics.narrow_phase.query_dispatcher();
+        let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let (mut found, mut out, mut deepest) = (Vec::new(), Vec3::ZERO, 0.0f32);
+        for (c, other) in queries.intersect_shape(pose, shape) {
+            // standing walkers are `beside`'s, and the ground is a floor
+            if !other.is_enabled() || Some(other.user_data as usize) == self.ground || self.in_hands(other) || self.walkers.iter().any(|w| w.collider == c) {
+                continue;
+            }
+            let pos12 = pose.inv_mul(other.position());
+            let Some(touch) = dispatcher.contact(&pos12, shape, other.shape(), 0.0).ok().flatten() else { continue };
+            let body = other.parent().map(|b| &self.physics.bodies[b]);
+            let (depth, way) = (-touch.dist, pose.rotation * touch.normal1);
+            let side = flat(way).normalize_or_zero();
+            match body {
+                // a loose thing leans into them a little: it is what gives way, so they are not moved
+                Some(body) if body.is_dynamic() => {
+                    if depth > CLIP_DEPTH {
+                        found.push((c, None));
+                    }
+                }
+                Some(body) if !body.is_fixed() => {
+                    if depth > 1e-3 {
+                        found.push((c, None));
+                        // away from it, and from the middle of all of that body: astride two
+                        // legs, the ways off the two cancel
+                        let all = body.colliders().iter().filter_map(|&c| self.physics.colliders.get(c)).filter(|c| c.is_enabled());
+                        let middle = all.fold(Aabb::new_invalid(), |all, c| all.merged(&c.compute_aabb())).center();
+                        let clear = flat(pose.translation - middle).normalize_or(Vec3::X);
+                        out += (clear * 0.5 - side) * depth;
+                        deepest = deepest.max(depth);
+                    }
+                }
+                // what is under their feet is a floor, and holds them up
+                _ => {
+                    if depth > CLIP_DEPTH && way.y.abs() < 0.7 {
+                        found.push((c, Some(side)));
+                        out -= side * depth;
+                        deepest = deepest.max(depth);
+                    }
+                }
+            }
+        }
+        (found, out.normalize_or_zero() * (EASE * DT).min(deepest))
+    }
+
     /// The people right beside a walker, and what is left of a step along the ground with them there.
     /// To the controller they would be moving platforms, which carry along whoever is near, and it
     /// holds one who is in something by a hair fast, whichever way they go. So these are not its
@@ -2115,6 +2172,10 @@ impl World {
                 let side = Vec3::new(between.x, 0.0, between.z).normalize_or_zero();
                 let room = ((gap - 0.01) * 0.5).max(0.0);
                 left -= side * (left.dot(side) - room).max(0.0);
+                // two who are in one another, as when one gets up under the other, come apart
+                if gap < -CLIP_DEPTH {
+                    left -= side * (EASE * DT).min(-gap * 0.5);
+                }
                 near.push((w.collider, side, room));
             }
         }
@@ -2164,6 +2225,7 @@ impl World {
         // knocked, or pushed off a face: carried that way for a moment
         let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO };
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
+        let (inside, ease) = self.inside(i);
         let w = &mut self.walkers[i];
         if w.loose.0 > 0.0 {
             w.loose.0 -= DT;
@@ -2184,20 +2246,31 @@ impl World {
                 (controller.snap_to_ground, controller.autostep) = (None, None);
                 along
             }
-            None => step + Vec3::Y * w.fall * DT,
+            None => step + ease + Vec3::Y * w.fall * DT,
         };
 
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
-        let pose = *self.physics.colliders[w.collider].position();
+        // a hair inside the skin of the ground, rapier can hold one fast: cast from a hair over where
+        // they rest, which the pull downward takes back in the same move
+        let lift = Vec3::Y * if w.grounded && climbed.is_none() { 0.002 } else { 0.0 };
+        let pose = Pose::from_translation(lift) * *self.physics.colliders[w.collider].position();
         let filter = QueryFilter::default().exclude_rigid_body(body);
         let mut hits = Vec::new();
         // what is in their own hands is moved with them, not met
         let own = load.map(|l| l.0);
         let others = |c: ColliderHandle, collider: &Collider| {
-            beside.iter().all(|(other, ..)| *other != c) && (own.is_none() || collider.parent() != own)
+            beside.iter().all(|(other, ..)| *other != c)
+                && inside.iter().all(|(other, _)| *other != c)
+                && (own.is_none() || collider.parent() != own)
         };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
         let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        moved.translation += lift;
+        // what never moves is not gone any further into
+        for side in inside.iter().filter_map(|(_, side)| *side) {
+            let into = moved.translation.dot(side).max(0.0);
+            moved.translation -= side * into;
+        }
         // what turned them aside, a wall or an edge, may have turned them into somebody
         for (_, side, room) in &beside {
             let into = moved.translation.dot(*side);
@@ -3151,6 +3224,47 @@ mod tests {
         let script = "wait 30\nexpect anna.facing > 57\nexpect anna.facing < 58\nexpect anna.y >= 0.9\nexpect clips 0\n\
                       wait 30\nexpect clips 1\nwait 60\nexpect anna.grounded true\nexpect anna.y < 0.95";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn one_stood_over_a_lying_body_is_eased_off_and_walks_any_way() {
+        // legs towards -z and the trunk towards +z, on the ground
+        let lying = [
+            (Vec3::new(-0.13, 0.1, -0.9), Vec3::new(-0.1, 0.12, 0.0), 0.1),
+            (Vec3::new(0.13, 0.1, -0.9), Vec3::new(0.1, 0.12, 0.0), 0.1),
+            (Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.0, 0.18, 0.6), 0.2),
+        ];
+        let under = |world: &World| {
+            let me = &world.physics.colliders[world.walker("player").unwrap().collider];
+            let depth = world.walker("anna").unwrap().limbs.iter().map(|&limb| {
+                let limb = &world.physics.colliders[limb];
+                let pos12 = me.position().inv_mul(limb.position());
+                let dispatcher = world.physics.narrow_phase.query_dispatcher();
+                dispatcher.contact(&pos12, me.shape(), limb.shape(), 0.0).ok().flatten().map_or(0.0, |c| -c.dist)
+            });
+            depth.fold(0.0, f32::max)
+        };
+        // over the legs, astride them, on the trunk; standing still, and off each of four ways
+        for start in [Vec3::new(0.05, 0.0, -0.45), Vec3::new(0.0, 0.0, -0.45), Vec3::new(0.05, 0.0, 0.25)] {
+            for way in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z, Vec3::ZERO] {
+                let mut world = flat();
+                world.add_player(start, 0.0);
+                world.add_walker("anna", Vec3::new(5.0, 0.0, 0.0), 0.0);
+                for _ in 0..30 {
+                    world.step(&Input::default());
+                }
+                let from = world.feet_of(world.walker("player").unwrap());
+                for _ in 0..90 {
+                    world.hold_walker("anna", Vec3::ZERO, 0.0, &lying);
+                    world.steer("player", Steer { go: way, ..Default::default() });
+                    world.step(&Input::default());
+                }
+                let gone = world.feet_of(world.walker("player").unwrap()) - from;
+                assert!(way == Vec3::ZERO || gone.dot(way) > 1.0, "{start} going {way}: only got {gone}");
+                assert!(under(&world) < 0.02, "{start} going {way}: still {} deep in it", under(&world));
+                assert!(gone.y.abs() < 0.3, "{start} going {way}: {gone}");
+            }
+        }
     }
 
     #[test]

@@ -55,6 +55,8 @@ const TRIED: u32 = 60;
 const SPOT: f32 = 0.6;
 /// Metres under the ground at which a thing has fallen through it.
 const UNDER: f32 = 1.0;
+/// Boxes this far apart, in metres, are of what does not meet, whatever is lost in rounding.
+const CLEAR: f32 = 0.001;
 /// Scenery is filed by squares of ground of this side.
 const CELL: f32 = 4.0;
 
@@ -78,7 +80,8 @@ struct Going {
 
 #[derive(Default)]
 pub(crate) struct Watch {
-    shapes: HashMap<usize, Shape>,
+    /// By mesh, none for one not measured yet.
+    shapes: Vec<Option<Shape>>,
     /// Which (batch, instance) reach into each square, and how many batches and changes there were.
     scenery: HashMap<(i32, i32), Vec<(usize, usize)>>,
     filed: (usize, u64),
@@ -254,11 +257,14 @@ impl Watch {
             }
             Shape { revision: source.revision, low, high, triangles: None }
         };
-        let shape = self.shapes.entry(mesh).or_insert_with(fresh);
-        if shape.revision != source.revision {
-            *shape = fresh();
+        if self.shapes.len() <= mesh {
+            self.shapes.resize_with(world.meshes.len(), || None);
         }
-        shape
+        let shape = &mut self.shapes[mesh];
+        if shape.as_ref().is_none_or(|s| s.revision != source.revision) {
+            *shape = Some(fresh());
+        }
+        shape.as_mut().expect("just measured")
     }
 
     /// The triangles of a mesh, made the first time something is near it.
@@ -341,6 +347,20 @@ impl Watch {
                 }
             }
         }
+        // every thing somebody may be in, with the box it takes up, found once for all of them
+        let mut things = Vec::new();
+        for (i, thing) in world.things.iter().enumerate() {
+            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+                || world.gives_way(&thing.name, thing.look)
+                || world.is_person(thing.body)
+                // one that has been thrown at somebody is meant to meet them
+                || world.flies(thing.body)
+            {
+                continue;
+            }
+            let model = model_of(world, i);
+            things.push((thing, model, self.takes_up(world, thing.mesh, model)));
+        }
         for person in world.people() {
             let body: Vec<_> = if person.held || !person.limbs.is_empty() {
                 person.limbs.iter().map(|&(a, b, r)| (a, b, r * HELD)).collect()
@@ -351,17 +371,8 @@ impl Watch {
             let high = body.iter().map(|&(a, b, r)| a.max(b) + r).fold(Vec3::MIN, Vec3::max);
             let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
             let mut found = Vec::new();
-            for (i, thing) in world.things.iter().enumerate() {
-                if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
-                    || world.gives_way(&thing.name, thing.look)
-                    || world.is_person(thing.body)
-                    // one that has been thrown at somebody is meant to meet them
-                    || world.flies(thing.body)
-                {
-                    continue;
-                }
-                let model = model_of(world, i);
-                if !apart(self.takes_up(world, thing.mesh, model)) && self.meets(world, thing.mesh, model, &body) {
+            for &(thing, model, takes_up) in &things {
+                if !apart(takes_up) && self.meets(world, thing.mesh, model, &body) {
                     found.push(thing.name.as_str());
                 }
             }
@@ -403,8 +414,7 @@ struct Drawn<'a> {
 /// or in its own body's but for that limb.
 fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceCell<Vec<Vec3>>, (Vec3, Vec3, f32)), own: Option<&Part>) -> f32 {
     let thing = &world.things[me.thing];
-    let (mesh, model) = (&world.meshes[thing.mesh], model_of(world, me.thing));
-    let points = bent(mesh, me.parts[i].vertices.iter().copied(), model, &thing.bones);
+    let mesh = &world.meshes[thing.mesh];
     let theirs = &world.things[other.thing];
     let their_mesh = &world.meshes[theirs.mesh];
     let at = skin.get_or_init(|| {
@@ -412,8 +422,10 @@ fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceC
         bent(their_mesh, all, model_of(world, other.thing), &theirs.bones)
     });
     let Some(met) = own else {
+        let points = bent(mesh, me.parts[i].vertices.iter().copied(), model_of(world, me.thing), &thing.bones);
         return deep(&points, there, at, &their_mesh.indices, &[], SUNK);
     };
+    let points: Vec<Vec3> = me.parts[i].vertices.iter().map(|&v| at[v as usize]).collect();
     let left_out = limb(me.parts, i, mesh.vertices.len());
     let depth = deep(&points, there, at, &mesh.indices, &left_out, SUNK);
     if depth <= SUNK {
@@ -461,21 +473,31 @@ impl Watch {
         let things = self.drawn_things(world);
         // where each body's vertices are, worked out once if asked at all
         let skins: Vec<OnceCell<Vec<Vec3>>> = bodies.iter().map(|_| OnceCell::new()).collect();
+        // the box each capsule is in, and that of each whole body
+        let box_of = |&(a, b, r): &(Vec3, Vec3, f32)| (a.min(b) - r, a.max(b) + r);
+        let parts: Vec<Vec<Option<(Vec3, Vec3)>>> =
+            bodies.iter().map(|body| body.at.iter().map(|at| at.as_ref().map(box_of)).collect()).collect();
+        let whole: Vec<(Vec3, Vec3)> = parts
+            .iter()
+            .map(|boxes| boxes.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |(l, h), &(low, high)| (l.min(low), h.max(high))))
+            .collect();
+        let clear = |(low, high): (Vec3, Vec3), (from, to): (Vec3, Vec3)| (low - to).max(from - high).max_element() > CLEAR;
         for (mine, me) in bodies.iter().enumerate() {
             // what is anywhere near this character, found once for all their parts
-            let (low, high) = me.at.iter().flatten().fold((Vec3::MAX, Vec3::MIN), |(low, high), &(a, b, r)| {
-                (low.min(a.min(b) - r), high.max(a.max(b) + r))
-            });
+            let (low, high) = whole[mine];
             let nearby: Vec<&Drawn> =
                 things.iter().filter(|t| low.cmple(t.takes_up.1).all() && high.cmpge(t.takes_up.0).all()).collect();
             for (i, part) in me.parts.iter().enumerate() {
-                let Some((a, b, radius)) = me.at[i] else { continue };
+                let (Some((a, b, radius)), Some(here)) = (me.at[i], parts[mine][i]) else { continue };
                 if part.kind == Kind::Other {
                     continue;
                 }
                 let name = format!("{}.{}", me.name, part.name);
-                for (theirs, other) in bodies.iter().enumerate() {
+                for (theirs, other) in bodies.iter().enumerate().filter(|&(theirs, _)| !clear(here, whole[theirs])) {
                     for (j, met) in other.parts.iter().enumerate() {
+                        if parts[theirs][j].is_none_or(|theirs| clear(here, theirs)) {
+                            continue;
+                        }
                         let Some(there) = other.at[j] else { continue };
                         // hands are clasped, folded and held
                         if part.kind == Kind::Hand && met.kind == Kind::Hand {

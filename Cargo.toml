@@ -28,3 +28,5 @@ winit = "0.30"
 # ponytail: no debug info and release builds only, to stay inside 22 GB free disk and low memory
 [profile.release]
 debug = false
+# a change of one line is built again in 10 s and not 45 to 95, and what is built runs as fast
+incremental = true

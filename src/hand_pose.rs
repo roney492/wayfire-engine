@@ -294,7 +294,10 @@ impl Skin {
         let (knuckle, y) = (knuckles.dot(shape.along), knuckles.dot(shape.across));
         let x = (knuckle - 0.008 - radius * 0.35).max(knuckle * 0.5);
         let under = shape.flesh.iter().filter(|p| (p.dot(shape.along) - x).abs() < 0.012 && (p.dot(shape.across) - y).abs() < 0.03);
-        let deep = under.map(|p| p.dot(shape.palm)).fold(0.01, f32::max);
+        // the middle depth of the palm's skin there: its deepest is the ball of the thumb, which gives
+        let mut deep: Vec<f32> = under.map(|p| p.dot(shape.palm)).filter(|&d| d > 0.0).collect();
+        deep.sort_by(f32::total_cmp);
+        let deep = deep.get(deep.len() / 2).copied().unwrap_or(0.01);
         Some(shape.along * x + shape.across * y + shape.palm * (deep + radius - 0.002))
     }
 
@@ -319,20 +322,27 @@ impl Skin {
         let radius = asked.1[3] as f32 / 500.0;
         let thing = Thing { at: Vec3::new(x as f32, y as f32, z as f32) / 500.0, along, radius };
         let mut pose = *from;
-        // what going into it by more than 2 mm costs
-        let into = |deepest: f32| 20.0 * (-0.002 - deepest).max(0.0);
+        // a finger closes from its root out: each joint in turn until it, or what is past it, is
+        // pressed a millimetre into the thing. The end joint lies back while the middle one bends
         for f in 1..5 {
-            let gaps = |a: [f32; 3]| shape.gaps(f, &thing, shape.finger(f, a.map(f32::to_radians)), &[]);
-            let found = best([(-10.0, 90.0, 10.0), (0.0, 100.0, 10.0), (0.0, 80.0, 10.0)], |a| {
-                let (near, deepest) = gaps(a);
-                let off = near[0].max(0.0) + 1.5 * near[1].max(0.0) + 2.0 * near[2].max(0.0);
-                // of those as near, the most like a finger: its end bent two thirds as much as its
-                // middle, and the most closed
-                let odd = 3e-5 * (a[2] - a[1] * 0.67).abs() + 1e-5 * (a[0] - a[1]).abs() - 5e-6 * (a[0] + a[1] + a[2]);
-                Some(off + into(deepest) + odd)
-            });
-            if let Some(found) = found.filter(|&a| gaps(a).0.into_iter().fold(f32::MAX, f32::min) < 0.012) {
-                pose.bend[f - 1] = found;
+            const MOST: [f32; 3] = [90.0, 110.0, 80.0];
+            let near = |a: [f32; 3]| shape.gaps(f, &thing, shape.finger(f, a.map(f32::to_radians)), &[]).0;
+            let mut a = [-10.0, 0.0, 0.0];
+            for k in 0..3 {
+                if k == 1 {
+                    a[2] = -10.0;
+                }
+                while a[k] < MOST[k] {
+                    let mut next = a;
+                    next[k] += 2.0;
+                    if near(next)[k..].iter().any(|&gap| gap < -0.001) {
+                        break;
+                    }
+                    a = next;
+                }
+            }
+            if near(a).into_iter().fold(f32::MAX, f32::min) < 0.012 {
+                pose.bend[f - 1] = a;
             }
         }
         // the thumb after the fingers, which it must not go into
@@ -343,9 +353,20 @@ impl Skin {
         let under = shape.flesh.iter().filter(|p| (p.dot(shape.along) - knuckle * 0.7).abs() < 0.012);
         let deep = under.map(|p| p.dot(shape.palm)).fold(0.01, f32::max);
         let thick = shape.thick[0];
-        // wide open round a thick thing, over the fingers round a thin one
-        let found = best([(-30.0, 60.0, 10.0), (-40.0, 50.0, 10.0), (0.0, 60.0, 10.0), (-10.0, 80.0, 10.0)], |a| {
+        // what going into it by more than 2 mm costs
+        let into = |deepest: f32| 20.0 * (-0.002 - deepest).max(0.0);
+        // wide open round a thick thing, over the fingers round a thin one, and farther over round a
+        // handle. A thumb does not reach so far round anything thicker
+        let handle = along != Vec3::ZERO && radius < 0.025;
+        let [turn, lift] = if handle { [(-45.0, 60.0), (-45.0, 75.0)] } else { [(-30.0, 60.0), (-40.0, 50.0)] };
+        let found = best([(turn.0, turn.1, 10.0), (lift.0, lift.1, 10.0), (0.0, 60.0, 10.0), (-10.0, 80.0, 10.0)], |a| {
             let (p, turns) = shape.thumb(a.map(f32::to_radians));
+            // round a handle it comes over from the other side: its end past the middle of the rod,
+            // seen from the palm, not under it beside the first finger
+            let past = |j: Vec3| (j - thing.at).dot(shape.palm);
+            if handle && (past(p[3]) < radius * 0.5 + 0.001 || past(p[2]) < 0.0) {
+                return None;
+            }
             let own = [(p[1].lerp(p[2], 0.5), thick[1]), (p[2], thick[1]), (p[2].lerp(p[3], 0.5), thick[2]), (p[3], thick[2])];
             let crosses = own.iter().any(|&(at, mine)| {
                 fingers.iter().any(|(f, theirs)| (1..3).any(|k| from_segment(at, f[k], f[k + 1]) < mine + theirs[k] - 0.003))
@@ -398,6 +419,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_handle_lies_in_the_palm_with_the_fingers_and_thumb_round_it() {
+        for side in 0..2 {
+            let (mut world, skin) = crate::hands::built_in(side);
+            let HandBones { hand, fingers, across, palm, .. } = skin.hand_bones(side).expect("a hand");
+            let (wrist, radius) = (skin.bones[hand].rest, 0.016);
+            let at = skin.grip_at(side, radius).expect("a hand");
+            let pose = skin.close_hand(side, &HandPose::EASY, at, Some(across), radius);
+            let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
+            skin.shape_hand(&mut moves, side, &pose);
+            skin.pose(&mut world, &moves);
+            let axis = across.normalize();
+            let from = |p: Vec3| {
+                let d = p - wrist - at;
+                d - axis * d.dot(axis)
+            };
+            let skinned: Vec<Vec3> = world.mesh(skin.mesh).vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
+            let gap = |p: &Vec3| from(*p).length() - radius;
+            let of = |bone: usize| {
+                let pulls = &skin.pulls;
+                (0..skinned.len()).filter(move |&i| (0..4).any(|k| pulls[i].0[k] == bone && pulls[i].1[k] > 0.5))
+            };
+            for f in 1..5 {
+                let root = skin.bones[fingers[f][0]].rest;
+                let under = skinned.iter().filter(|&&p| p.distance(root) < 0.018 && (p - root).dot(palm) > 0.0);
+                let near = under.map(gap).fold(f32::MAX, f32::min);
+                assert!(near <= 0.01, "side {side}: the root of finger {f} is {near} off the handle");
+                for k in 0..3 {
+                    let near = of(fingers[f][k]).map(|i| gap(&skinned[i])).fold(f32::MAX, f32::min);
+                    assert!(near <= 0.005, "side {side}: bone {k} of finger {f} is {near} off the handle, {pose:?}");
+                }
+            }
+            let tip = moves[fingers[0][3]].transform_point3(skin.bones[fingers[0][3]].rest);
+            let past = from(tip).dot(palm);
+            assert!(past >= 0.008, "side {side}: the thumb ends {past} past the middle, {pose:?}");
+            // round the handle from every side: no wide stretch with no skin by it
+            let (up, round) = (palm, axis.cross(palm).normalize());
+            let mut angles: Vec<f32> =
+                skinned.iter().filter(|p| gap(p) < 0.008).map(|&p| from(p).dot(round).atan2(from(p).dot(up)).to_degrees()).collect();
+            angles.sort_by(f32::total_cmp);
+            let widest = angles.windows(2).map(|w| w[1] - w[0]).fold(360.0 - angles[angles.len() - 1] + angles[0], f32::max);
+            assert!(widest <= 60.0, "side {side}: open over {widest} degrees, {pose:?}");
+        }
+    }
+
+    #[test]
     fn a_hand_closes_on_what_it_holds_and_does_not_go_into_it() {
         for side in 0..2 {
             let (mut world, skin) = crate::hands::built_in(side);
@@ -436,7 +502,8 @@ mod tests {
                 }
                 let said = format!("side {side}, radius {radius}, ball {ball}: deepest {deepest}, fingers {near:?}, {pose:?}");
                 println!("{said} after {:?}", began.elapsed());
-                assert!(deepest > -0.004, "{said}");
+                // the ball of the thumb gives a few millimetres to what is pressed into the palm
+                assert!(deepest > -0.0055, "{said}");
                 assert!(near.iter().all(|&n| n < 0.003), "{said}");
             }
         }

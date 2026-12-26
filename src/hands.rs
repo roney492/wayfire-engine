@@ -217,6 +217,14 @@ impl Skin {
         like_most(&self.rest, &faces, picture)
     }
 
+    /// The way a hand lies as the model stands, read off its knuckles: unit vectors from the wrist
+    /// to them, out of the palm, and from the first finger to the little one. Few models stand with
+    /// their palms just so: turn a hand by these, and what `close_hand` closes round lies across it.
+    /// 0 is the left hand and 1 the right.
+    pub fn hand_axes(&self, side: usize) -> Option<[Vec3; 3]> {
+        self.hand_bones(side).map(|h| [h.along, h.palm, h.across])
+    }
+
     /// `side` 0 is the left hand and 1 the right; none unless its bones are named as Mixamo names
     /// them.
     pub(crate) fn hand_bones(&self, side: usize) -> Option<HandBones> {
@@ -294,7 +302,7 @@ impl Skin {
         }
         let mut at: Vec<Vec3> = source.fitted(&joints, side)?.into_iter().map(local).collect();
         let pulled = |of: &[usize]| -> Vec<f32> { source.pulls.iter().map(|p| share(p, &|j| of.contains(&j))).collect() };
-        let (thumbed, palmed) = (pulled(&[digit(0, 0)]), pulled(&[ELBOW, WRIST, digit(0, 0)]));
+        let thumbed = pulled(&[digit(0, 0)]);
 
         // its wrist into the sleeve, at 0.82 of the old one's outline there; never so much narrower
         // or so much thicker than a wrist that it is pinched or a tube
@@ -306,31 +314,6 @@ impl Skin {
             for (p, thumb) in at.iter_mut().zip(&thumbed) {
                 let tucked = (1.0 - eased(wrist - span * 0.1, wrist + span * 0.3, p.z)) * (1.0 - thumb);
                 *p = p.truncate().lerp(was + (p.truncate() - is) * size, tucked).extend(p.z);
-            }
-        }
-
-        // the middle of the palm as deep as the old hand was there, thumb's ball and all: what is
-        // held or rested against it was placed by that. No deeper than three quarters of its breadth,
-        // for a model whose old thumb hung far below its palm
-        let [first, last] = [1, 4].map(|f| local(joint(chains[f][0])).x);
-        let (centre, breadth) = ((first + last) * 0.5, (last - first).abs());
-        let middle = |p: Vec3| (wrist + span * 0.35..=wrist + span * 0.65).contains(&p.z) && (p.x - centre).abs() < breadth * 0.75;
-        let deepest = skin.iter().filter(|&&p| middle(p)).map(|p| p.y).fold(f32::MAX, f32::min);
-        let within = at.iter().zip(&palmed).filter(|(p, palmed)| middle(**p) && **palmed > 0.5);
-        let low = within.map(|(p, _)| p.y).fold(f32::MAX, f32::min);
-        if deepest < f32::MAX && low < f32::MAX {
-            let depth = deepest.max(-0.75 * breadth);
-            // all that faces out of the palm moves together, so that its shape stays; and down its
-            // middle it is nowhere more than 6 mm short of that depth, so that what lies across the
-            // palm lies on it
-            let facing = faced(&at.iter().map(|&p| placed(p)).collect::<Vec<_>>(), &source.indices);
-            for ((p, palmed), n) in at.iter_mut().zip(&palmed).zip(facing) {
-                let near = eased(wrist + span * 0.05, wrist + span * 0.35, p.z) * (1.0 - eased(wrist + span * 0.65, knuckle, p.z));
-                let share = near * eased(-0.3, 0.5, n.dot(palm)) * (palmed * 2.0).min(1.0);
-                let central = 1.0 - eased(breadth * 0.2, breadth * 0.55, (p.x - centre).abs());
-                let shifted = p.y + (depth - low) * share;
-                let filled = shifted + (shifted.min(depth + 0.006) - shifted) * central * share;
-                p.y = filled.max(depth.min(p.y));
             }
         }
 
@@ -521,10 +504,11 @@ mod tests {
                 let end = last.map(|i| place(i as u32)).max_by(|a, b| a.dot(way).total_cmp(&b.dot(way))).expect("skin on the last joint");
                 assert!(end.distance(tip) < 0.003, "{end} is not at {tip}");
             }
-            // the middle of the palm as deep as the old one was: what is held was placed by that
+            // the palm keeps the hand's own shape: filled out to the old one's depth, nothing held in it
+            // came near the roots of the fingers
             let palm = (3..skin.rest.len() as u32).filter(|&i| !matches!(finger(i), Some(1..))).map(place);
             let low = palm.filter(|p| (0.033..0.06).contains(&p.z) && p.x.abs() < 0.036).map(|p| p.y).fold(f32::MAX, f32::min);
-            assert!((low + 0.015).abs() < 0.003, "the palm comes to {low}, not -0.015");
+            assert!((low + 0.0215).abs() < 0.003, "the palm comes to {low}, not to the hand's own 21.5 mm");
         }
     }
 }

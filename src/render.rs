@@ -757,6 +757,7 @@ impl Renderer {
             entry(6, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
             bone_entry,
             entry(8, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2)),
+            entry(9, picture(float, wgpu::TextureViewDimension::D2)),
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
         let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
@@ -1110,6 +1111,10 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8UnormSrgb,
             wgpu::TextureViewDimension::D2,
         );
+        // where the roads are, for the ground to be painted from. ponytail: taken once, when first
+        // drawn, as roads are laid before there is a ground
+        let map = world.terrain.as_ref().map_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255])), |t| t.road_picture());
+        let map = texture(&self.device, &self.queue, std::slice::from_ref(&map), wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureViewDimension::D2);
         let compare = self.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -1128,6 +1133,7 @@ impl Renderer {
                 view(4, &sky),
                 view(5, &self.shadow_map),
                 view(8, &self.open_map),
+                view(9, &map),
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
@@ -1496,7 +1502,13 @@ impl Renderer {
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lamps, eye, strength);
+        // headlights after the lamps, or in place of the farthest: their low and high say which way
+        for (j, (at, way)) in world.car_beams().take(2).enumerate() {
+            let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };
+            let far = 1.0e9;
+            lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
+        }
         let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);

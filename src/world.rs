@@ -19,11 +19,19 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod car;
+mod furnish;
 mod hold;
+mod ladder;
 mod mover;
+mod road;
 mod swim;
+pub use car::{Car, CarHit, CarState, Drive, Seat};
+mod wield;
 pub use mover::{Mover, Stride};
+pub use road::Road;
 pub use swim::Swim;
+pub use ladder::Rungs;
 
 /// Metres between two people within which they are kept apart by `beside`.
 const BESIDE: f32 = 0.25;
@@ -142,6 +150,45 @@ impl Mesh {
             mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| at + i));
         }
         mesh
+    }
+
+    /// A round thing turned about +Y, as on a potter's wheel: `outline` goes from the bottom up, as
+    /// (radius, height). One that goes up the outside, over the rim and down the inside is hollow: a
+    /// pot, a cup, a plate.
+    pub fn lathe(outline: &[(f32, f32)], color: [f32; 3]) -> Mesh {
+        const SIDES: u32 = 20;
+        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
+        for band in outline.windows(2) {
+            let ((r0, y0), (r1, y1)) = (band[0], band[1]);
+            // each band has corners of its own, so that an edge of the outline stays sharp
+            let from = mesh.vertices.len() as u32;
+            for s in 0..=SIDES {
+                let (sin, cos) = (std::f32::consts::TAU * s as f32 / SIDES as f32).sin_cos();
+                let n = Vec3::new(cos * (y1 - y0), r0 - r1, sin * (y1 - y0)).normalize_or(Vec3::Y);
+                for (r, y) in [(r0, y0), (r1, y1)] {
+                    let uv = [s as f32 / SIDES as f32, -y];
+                    mesh.vertices.push(Vertex { pos: [cos * r, y, sin * r], normal: n.to_array(), color, uv });
+                }
+            }
+            for s in 0..SIDES {
+                let a = from + s * 2;
+                mesh.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+            }
+        }
+        mesh
+    }
+
+    /// This mesh with another on it, as that lies at `at`: a handle on a pot, a head on a haft. All is
+    /// drawn with this one's picture.
+    pub fn with(mut self, other: Mesh, at: Pose) -> Mesh {
+        let from = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices.iter().map(|v| Vertex {
+            pos: (at * Vec3::from_array(v.pos)).to_array(),
+            normal: (at.rotation * Vec3::from_array(v.normal)).to_array(),
+            ..*v
+        }));
+        self.indices.extend(other.indices.iter().map(|i| from + i));
+        self
     }
 
     /// An upright capsule; with `half` zero it is a ball.
@@ -267,6 +314,8 @@ pub struct Terrain {
     pub cells: usize,
     pub cell: f32,
     heights: Vec<f32>,
+    /// What roads laid over it have left: where they are, and their bridges.
+    roads: road::Roads,
 }
 
 impl Terrain {
@@ -278,7 +327,7 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        Terrain { cells, cell, heights }
+        Terrain { cells, cell, heights, roads: Default::default() }
     }
 
     fn half(&self) -> f32 {
@@ -684,6 +733,13 @@ pub struct Controls {
     pub jump: Vec<String>,
     /// Goes under water, for one who swims.
     pub dive: Vec<String>,
+    /// Gets into a car, and out of it.
+    pub enter: Vec<String>,
+    /// At the wheel: the throttle and the brake, besides forward and back, the horn and the lights.
+    pub gas: Vec<String>,
+    pub brake: Vec<String>,
+    pub horn: Vec<String>,
+    pub lights: Vec<String>,
 }
 
 impl Default for Controls {
@@ -700,6 +756,11 @@ impl Default for Controls {
             run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
             jump: names(&["Space", "PadSouth"]),
             dive: names(&["KeyC", "ControlLeft", "PadEast"]),
+            enter: names(&["KeyE", "PadNorth"]),
+            gas: names(&["PadRightTrigger2"]),
+            brake: names(&["PadLeftTrigger2"]),
+            horn: names(&["KeyH", "PadLeftThumb"]),
+            lights: names(&["KeyL", "PadDPadRight"]),
         }
     }
 }
@@ -877,6 +938,8 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// The frames gone of a skip to another hour, and the hour.
+    skip: Option<(u32, f32)>,
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
     /// it changes.
     pub weather: crate::Weather,
@@ -888,6 +951,10 @@ pub struct World {
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
+    cars: car::Cars,
+    /// Drawers and cupboards.
+    stores: Vec<furnish::Store>,
+    ladders: ladder::Ladders,
     /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
     pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
@@ -906,6 +973,9 @@ pub struct World {
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
 }
+
+/// Frames a skip to another hour takes: a third going dark, a third dark, a third coming back.
+const SKIP: u32 = 270;
 
 thread_local! {
     /// Set by a run without pictures before its world is made: the drawn ground is not worked out.
@@ -1239,7 +1309,8 @@ impl World {
         self.walkers
             .iter()
             .map(|w| {
-                let (climbing, swimming) = (w.climbing.is_some(), self.swimming(&w.name).is_some());
+                let climbing = w.climbing.is_some() || self.on_ladder(&w.name).is_some();
+                let swimming = self.swimming(&w.name).is_some();
                 let middle = self.physics.bodies[w.body].translation();
                 let limbs = if climbing || swimming {
                     w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
@@ -1411,6 +1482,7 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+        self.build_bridges();
     }
 
     /// Make the ground's mesh if it was left out, before the first thing is drawn.
@@ -1740,9 +1812,14 @@ impl World {
     /// Whether a person `radius` wide could stand with their feet at `feet`: nothing solid from knee
     /// to head. People and hinged things are not counted. Nothing is found before the first step.
     pub fn room_at(&self, feet: Vec3, radius: f32) -> bool {
+        self.room_but(feet, radius, None)
+    }
+
+    /// `room_at`, with the body `but` not counted.
+    fn room_but(&self, feet: Vec3, radius: f32, but: Option<RigidBodyHandle>) -> bool {
         let solid = |c: ColliderHandle, collider: &Collider| {
             let swings = collider.parent().is_some_and(|b| self.hinges.iter().any(|h| h.body == b));
-            !swings && !self.is_walker(c) && !self.in_hands(collider)
+            !swings && !self.is_walker(c) && !self.in_hands(collider) && but.is_none_or(|b| collider.parent() != Some(b))
         };
         let filter = QueryFilter::default().predicate(&solid);
         let person = Capsule::new(Vec3::Y * (0.35 + radius), Vec3::Y * (1.7 - radius), radius);
@@ -1816,6 +1893,7 @@ impl World {
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
         self.take_from_hands(name);
+        self.eject(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1846,6 +1924,7 @@ impl World {
                 self.still += 1;
             }
         }
+        self.stand_ladder(name);
         true
     }
 
@@ -1856,6 +1935,13 @@ impl World {
         };
         self.let_go(name);
         self.take_from_hands(name);
+        // out of its car's seat or boot
+        self.eject(name);
+        // a car goes whole, by any of its parts
+        if self.is_car(self.things[at].body) {
+            self.remove_car(self.things[at].body);
+            return true;
+        }
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -1990,6 +2076,30 @@ impl World {
         input
     }
 
+    /// Let time pass, as in sleep or a long wait: the screen goes dark, the clock is turned to `hour`
+    /// while it is, and the dark lifts, over `SKIP` frames. One skip at a time.
+    pub fn skip_to(&mut self, hour: f32) {
+        self.skip.get_or_insert((0, hour.rem_euclid(24.0)));
+    }
+
+    /// Whether such a skip is under way.
+    pub fn skipping(&self) -> bool {
+        self.skip.is_some()
+    }
+
+    /// A frame of the skip, drawn over all that the game drew.
+    fn pass_time(&mut self) {
+        let Some((frame, hour)) = self.skip else { return };
+        let frame = frame + 1;
+        if frame == SKIP / 2 {
+            self.hour = self.hour.map(|_| hour);
+        }
+        self.skip = (frame < SKIP).then_some((frame, hour));
+        let dark = (frame.min(SKIP - frame) as f32 / (SKIP / 3) as f32).min(1.0);
+        let screen = self.screen();
+        self.draw_rect(Vec2::ZERO, screen, [0.02, 0.02, 0.03, dark]);
+    }
+
     /// Run `animate` after every frame.
     pub fn on_step(&mut self, animate: impl FnMut(&mut World) + 'static) {
         self.animators.push(Box::new(animate));
@@ -2011,6 +2121,7 @@ impl World {
             // what was struck has been told, and is not struck again
             self.hits.clear();
             self.hush_water();
+            self.hush_cars();
         } else {
             if let Some(hour) = &mut self.hour {
                 if self.day_seconds > 0.0 {
@@ -2020,14 +2131,18 @@ impl World {
             let input = self.controlled(input);
             self.walk(&input);
             self.carry();
+            self.work_stores();
             self.float();
+            self.drive_cars(&input);
             self.physics.step();
             self.keep_in_range();
+            self.cars_after(&input);
             self.raise_camera();
             self.check_clips();
             self.find_hits();
             self.leave_wakes();
             self.blows();
+            self.move_dents();
             self.wade();
         }
         self.grow_grass();
@@ -2040,6 +2155,7 @@ impl World {
         // after the game has posed and placed them
         if !self.paused {
             self.swing_hair();
+            self.pass_time();
         }
         self.sound_around();
         while let Some((name, what)) = self.told.pop_first() {
@@ -2115,7 +2231,8 @@ impl World {
         for z in cz - r..=cz + r {
             for x in cx - r..=cx + r {
                 if !grass.patches.contains_key(&(x, z)) {
-                    let tufts = (grass.place)(self, x, z);
+                    let mut tufts = (grass.place)(self, x, z);
+                    tufts.retain(|at| !self.road_near(at.w_axis.x, at.w_axis.z, 0.15));
                     grass.patches.insert((x, z), tufts);
                 }
             }
@@ -2320,7 +2437,7 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
-        if self.swim(i, &order) {
+        if self.swim(i, &order) || self.climb_ladder(i, &order) {
             return;
         }
         // water drags at whoever wades: under half their pace with it up to the chest
@@ -2475,7 +2592,7 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max);
-            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) {
+            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -2507,6 +2624,10 @@ impl World {
     /// What the camera looks at, as it follows the player.
     fn camera_target(&self) -> Option<Vec3> {
         let player = self.walker("player")?;
+        // at the wheel it is the car that is followed, from over its roof
+        if let Some(car) = self.riding("player").and_then(|c| self.car(c)) {
+            return Some(car.at.translation + Vec3::Y * (self.camera.height + 0.7));
+        }
         Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
@@ -2561,7 +2682,8 @@ impl World {
         };
         let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        let far = camera.distance.max(0.01);
+        // a car is seen from further off
+        let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
         if let Some(level) = self.water_level() {
             eye.y = crate::under::same_side(eye.y, target.y, level, far);
@@ -2608,8 +2730,12 @@ impl World {
         if let Some(sound) = name.strip_prefix("loop.") {
             return self.loop_volume(sound);
         }
+        if let Some(sound) = name.strip_prefix("pitch.") {
+            return self.pitch(sound);
+        }
         match name {
             "frame" => return Some(self.frame as f32),
+            "dents" => return Some(self.hands.dents.len() as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
@@ -2632,9 +2758,15 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
+        if let Some(value) = self.car_value(thing, axis) {
+            return Some(value);
+        }
         match axis {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
+            "open" => return self.opened(thing),
+            "kept" => return self.store(thing).map(|_| self.contents(thing).len() as f32),
+            "stowed" => return found.map(|_| self.kept_in(thing).is_some() as u8 as f32),
             "struck" => return found.map(|_| *self.hands.struck.get(thing).unwrap_or(&0) as f32),
             "tilt" => {
                 let body = &self.physics.bodies[self.things[found?].body];
@@ -2642,7 +2774,7 @@ impl World {
             }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
-            "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
+            "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),
@@ -3109,6 +3241,25 @@ mod tests {
         assert!(yaw < -30.0 && pitch > 20.0, "{yaw} {pitch}");
         let (fast, inverted) = looked(2.0, true);
         assert!((fast - 2.0 * yaw).abs() < 0.01 && inverted < -30.0, "{fast} {inverted}");
+    }
+
+    #[test]
+    fn the_clock_is_turned_while_a_skip_has_the_screen_dark() {
+        let mut world = World::new();
+        world.hour = Some(13.0);
+        world.skip_to(7.0);
+        let run = |world: &mut World, frames: u32| (0..frames).for_each(|_| world.step(&Input::default()));
+        run(&mut world, SKIP / 2 - 1);
+        assert_eq!(world.hour, Some(13.0));
+        run(&mut world, 1);
+        assert_eq!(world.hour, Some(7.0));
+        run(&mut world, SKIP / 2);
+        assert!(!world.skipping());
+        // a world with no clock is not given one
+        world.hour = None;
+        world.skip_to(7.0);
+        run(&mut world, SKIP);
+        assert_eq!(world.hour, None);
     }
 
     #[test]

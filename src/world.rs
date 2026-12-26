@@ -1888,6 +1888,7 @@ impl World {
             let input = self.controlled(input);
             self.walk(&input);
             self.carry();
+            self.float();
             self.physics.step();
             self.keep_in_range();
             self.raise_camera();

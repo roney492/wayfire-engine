@@ -2558,11 +2558,23 @@ impl World {
 
     /// The point a script's camera looks at for a walker or a thing: the chest, or where it is drawn.
     pub(crate) fn middle_of(&self, name: &str) -> Option<Vec3> {
+        if let Some((who, part)) = name.split_once('.') {
+            return self.part_middle(who, part);
+        }
         let found = self.things.iter().position(|t| t.name == name)?;
         match self.walker(name) {
             Some(w) => Some(self.physics.bodies[w.body].translation() + Vec3::Y * 0.3),
             None => Some(model_of(self, found).w_axis.truncate()),
         }
+    }
+
+    /// Where the middle of a part of a skinned body now is, as of `farmer0` its `LeftHand`.
+    fn part_middle(&self, who: &str, part: &str) -> Option<Vec3> {
+        let found = self.things.iter().position(|t| t.name == who)?;
+        let thing = &self.things[found];
+        let part = self.meshes[thing.mesh].parts.iter().find(|p| p.name == part)?;
+        let by = model_of(self, found) * *thing.bones.get(part.bone)?;
+        Some(by.transform_point3((part.a + part.b) * 0.5))
     }
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
@@ -3518,5 +3530,17 @@ mod tests {
             world.step(&Input::default());
         }
         assert!(!world.clips.is_empty());
+    }
+
+    #[test]
+    fn a_script_looks_at_a_part_of_a_body_where_its_bone_has_it() {
+        let mut world = World::new();
+        let mesh = world.add_mesh(Mesh::cuboid(Vec3::splat(0.2), [1.0; 3]));
+        let hand = crate::body::Part { bone: 0, name: "LeftHand".into(), kind: crate::body::Kind::Hand, joined: None, a: Vec3::ZERO, b: Vec3::X, radius: 0.05, vertices: Vec::new() };
+        world.meshes[mesh].parts = vec![hand];
+        world.add_prop("anna", mesh, Vec3::new(3.0, 0.0, 0.0), ColliderBuilder::ball(0.1));
+        world.set_bones("anna", vec![Mat4::from_translation(Vec3::Y * 2.0)]);
+        assert_eq!(world.middle_of("anna.LeftHand"), Some(Vec3::new(3.5, 2.0, 0.0)));
+        assert_eq!(world.middle_of("anna.RightHand"), None);
     }
 }

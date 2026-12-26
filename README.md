@@ -463,7 +463,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## License
 
-[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0.
+[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0,
+and so is the hand built into the engine, from MPFB2's base mesh ([where from](src/hand/CC0.txt)).
 
 The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
 Apache. If you give a game to others, give them that file with it.

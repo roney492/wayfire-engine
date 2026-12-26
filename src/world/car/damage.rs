@@ -1,8 +1,6 @@
 //! What blows do to a car. It is dented where it is struck, its glass crazes and a lamp breaks, the
 //! motor loses power and smokes, and in the end it stops. `repair_car` puts it right.
 
-use std::f32::consts::{PI, TAU};
-
 use super::*;
 
 /// A change of speed in one step, m/s, that does no harm, and the health each m/s above it takes.

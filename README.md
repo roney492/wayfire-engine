@@ -131,6 +131,19 @@ engine's lock file, so what is built already is not built again, and it builds w
 has. An installed `wayfire` makes a game that fetches the engine from this repository instead: its first build
 needs the network, takes a few minutes and fills its own `target` folder.
 
+## Android
+
+```sh
+wayfire apk --run              # build, sign with the debug key, install over adb and start
+wayfire apk --keystore game.keystore --alias game --password-file key.txt   # to give out
+```
+
+It needs the Android SDK with an NDK, a JDK, and `rustup target add aarch64-linux-android`. The game's
+library says where it starts, `wayfire_engine::android_main!(build);`, and `Cargo.toml` what is
+packed; see the top of `cli/src/apk.rs`. A finger is the mouse, `touches()` gives all of them, and the
+back button is `Escape`. `--emulator` makes one for an x86_64 emulator instead. It makes an APK, not
+the bundle (`.aab`) that Google Play asks of a new app.
+
 ## Tests that answer in text
 
 ```text
@@ -162,6 +175,39 @@ This is made for coding agents and CI: no screenshots to read, and a failed `exp
 walkers face, text and rectangles on screen, lamps, `set_loop`s, every sound of `play` so far and what the game reports.
 Not in it: what the game was made with (colours, pictures, meshes it has not changed) and a camera a script has
 placed. It is for comparing runs made by one version of the engine.
+
+## Frame time and fps
+
+One command times any game built on the engine while its world moves, and prints one table:
+
+```sh
+wayfire bench                                            # in the game's folder
+cargo run --release --example valley -- --bench          # the same, here
+wayfire bench --sizes 1280x720,1920x1080 --shadows off,low,high --msaa 1,4
+```
+
+Each row has the milliseconds of a simulation step (physics, `on_step`, posing, with no script watchers) and of
+a whole frame, its 95th and 99th percentile and worst, and fps; vsync caps none of it. With no settings asked
+for, the game is timed at 1920x1080, 1280x720 and 2560x1440, and at the first size with one thing changed: MSAA 1,
+shadows low, shadows off, render scale 0.5, low graphics. `--sizes`, `--msaa`, `--shadows`, `--scale` and
+`--graphics` take lists, and every combination is timed.
+
+With no `bench.txt` the world runs for a second and is then timed for 600 frames while the camera goes once
+round. A `bench.txt` in the game's folder says what to time instead, and what it must keep to:
+
+```text
+# bench.txt
+wait 120
+bench forward 600           # or `bench around 600`, `bench wait 600`
+expect step_ms < 4
+expect frame_ms < 16.7      # judged at the first size
+```
+
+Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
+the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
+
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`; the default is 4,
+`Shadows::High`, 1.0), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5"` sets it for one run.
 
 ## The valley
 
@@ -305,7 +351,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 16128 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive, with its own model (`src/world/car/car.glb`, remade by `gen.mjs` beside it) and your paint: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
-| `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck |
+| `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck; `tumble(&hit.what, hit.throw)` throws one it met at speed (`tumble_from` one who was lying); nobody is ever left inside a moving car |
 | `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
 | `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
 | `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
@@ -426,6 +472,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `turn 90` | turn right, in degrees |
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
+| `touch 1 400 300`, `touch 1 off` | finger 1 on a touch screen there, or lifted; the first finger is also the mouse |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
 | `read` | each line of text and each picture on screen: where, how big and what it says or is named |
 | `close` | what the window's close button does: one last step, then no more |
@@ -435,6 +482,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
+| `bench forward 600`, `bench around 600` | play those frames live, a step and a picture each, and time them; `around` turns the camera once round. Then `expect` knows `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms` and `fps` (see [Frame time and fps](#frame-time-and-fps)) |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |

@@ -61,7 +61,7 @@ impl World {
             .cars
             .hits
             .iter()
-            .filter(|h| h.car == car.name && h.speed > 6.0 && self.walkers.iter().any(|w| w.name == h.what))
+            .filter(|h| h.car == car.name && h.speed > 6.0 && self.alive(&h.what))
             .map(|h| (pose.inverse_transform_point(h.at), (h.speed - 6.0) * 0.006))
             .collect();
         for (at, harm) in soft {

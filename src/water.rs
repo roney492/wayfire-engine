@@ -101,7 +101,7 @@ impl Water {
 /// The solid parts of a body as they lie: each one's shape, where it is and what a cubic metre of
 /// it weighs.
 fn parts<'a>(colliders: &'a ColliderSet, body: &'a RigidBody) -> impl Iterator<Item = (SharedShape, rapier3d::prelude::Pose, f32)> + 'a {
-    body.colliders().iter().filter_map(|&c| colliders.get(c)).flat_map(|c: &Collider| {
+    body.colliders().iter().filter_map(|&c| colliders.get(c)).filter(|c| !crate::world::is_skirt(c)).flat_map(|c: &Collider| {
         let (at, weighs) = (*c.position(), c.density());
         let shapes = match c.shape().as_compound() {
             Some(compound) => compound.shapes().iter().map(|(pose, shape)| (shape.clone(), at * *pose, weighs)).collect(),

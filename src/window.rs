@@ -16,9 +16,9 @@ use std::time::{Duration, Instant, SystemTime};
 use gilrs::{Axis, EventType, Gilrs};
 use rapier3d::glamx::Vec2;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, RawKeyEvent, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, RawKeyEvent, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::front::{self, Art, Front, Moment};
@@ -95,6 +95,8 @@ fn button(world: &mut World, name: &str, down: bool) {
 enum Target {
     Surface(wgpu::Surface<'static>),
     Unseen(wgpu::Texture),
+    /// On Android, while the game is not in front and has no surface.
+    Gone,
 }
 
 impl Target {
@@ -103,6 +105,7 @@ impl Target {
     fn show(&self, queue: &wgpu::Queue, draw: impl FnOnce(&wgpu::Texture)) -> Result<(), bool> {
         use wgpu::CurrentSurfaceTexture as Next;
         match self {
+            Target::Gone => return Err(false),
             Target::Unseen(texture) => draw(texture),
             Target::Surface(surface) => match surface.get_current_texture() {
                 Next::Success(texture) | Next::Suboptimal(texture) => {
@@ -251,6 +254,15 @@ impl Screen {
         self.depth = self.renderer.depth_view(width, height);
         self.color = self.renderer.color_view(width, height);
     }
+
+    /// Have the renderer as the world's settings ask, and its targets with it.
+    fn fit(&mut self, world: &World) {
+        if self.renderer.fit(world) {
+            let (width, height) = (self.config.width, self.config.height);
+            self.depth = self.renderer.depth_view(width, height);
+            self.color = self.renderer.color_view(width, height);
+        }
+    }
 }
 
 /// What happened to the keyboard while a game was played, for faults that only show then: focus,
@@ -381,6 +393,8 @@ struct App {
     splash_frames: u32,
     splash_gap: f32,
     screen: Option<Screen>,
+    /// What the window's surface was made by, to make another on Android.
+    instance: Option<wgpu::Instance>,
     /// Whether the pointer was last left free, and the window filling the screen.
     freed: bool,
     filled: bool,
@@ -422,6 +436,7 @@ impl App {
             splash_frames: 0,
             splash_gap: 0.0,
             screen: None,
+            instance: None,
             freed: false,
             filled: false,
             away: false,
@@ -535,6 +550,7 @@ impl App {
         if let Some(audio) = &mut self.audio {
             audio.update(&self.world, &heard);
         }
+        screen.fit(&self.world);
         let size = (screen.config.width, screen.config.height);
         let queue = screen.renderer.queue.clone();
         let shown = screen.target.show(&queue, |on| {
@@ -603,6 +619,7 @@ impl App {
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
         self.audio = Output::open(loudness(self.stop_after));
+        screen.fit(&self.world);
         screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {
@@ -666,7 +683,16 @@ impl App {
 
 impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
-        if self.screen.is_some() {
+        if let Some(screen) = &mut self.screen {
+            // Android takes the surface away while the game is not in front; its window gets a new one
+            if matches!(*screen.target, Target::Gone)
+                && let (Some(instance), Some(window)) = (&self.instance, screen.window.clone())
+            {
+                let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
+                screen.target = Arc::new(Target::Surface(surface));
+                let size = window.inner_size();
+                screen.resize(size.width, size.height);
+            }
             return;
         }
         self.started = Instant::now();
@@ -703,7 +729,16 @@ impl ApplicationHandler for App {
         if let Some(name) = &renderer.software {
             println!("note: drawing in software, with {name}, not a graphics card");
         }
+        self.instance = Some(instance);
         self.splash_up(Some(window), Target::Surface(surface), renderer, config);
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        // the splash's thread holds the surface too, which has to go before the window's does
+        self.moving.take().and_then(Moving::end);
+        if let Some(screen) = &mut self.screen {
+            screen.target = Arc::new(Target::Gone);
+        }
     }
 
     fn device_event(&mut self, _: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
@@ -774,16 +809,28 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorLeft { .. } => self.world.mouse = None,
             WindowEvent::MouseWheel { delta, .. } => self.world.wheel_new += notches(delta),
+            WindowEvent::Touch(finger) => {
+                let size = (screen.config.width, screen.config.height);
+                let pixel = Vec2::new(finger.location.x as f32, finger.location.y as f32);
+                let at = on_screen(self.world.hud.screen, size, pixel);
+                let down = matches!(finger.phase, TouchPhase::Started | TouchPhase::Moved);
+                self.world.touch(finger.id, down.then_some(at));
+            }
             // a key "pressed" as the window comes forward is one the system thinks is down, not a press:
             // one stuck so would walk the player off on its own
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, F10, ShiftLeft, ShiftRight, SuperLeft, SuperRight};
-                if let PhysicalKey::Code(code @ (ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight | F10)) = event.physical_key
+                // Android's back button, which has no key's code, is Escape
+                let physical = match &event.logical_key {
+                    Key::Named(NamedKey::BrowserBack) if cfg!(target_os = "android") => PhysicalKey::Code(KeyCode::Escape),
+                    _ => event.physical_key,
+                };
+                if let PhysicalKey::Code(code @ (ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight | F10)) = physical
                     && !event.repeat
                 {
                     self.diary.note(format_args!("{code:?} {:?} made up {is_synthetic}", event.state));
                 }
-                if let PhysicalKey::Code(code) = event.physical_key
+                if let PhysicalKey::Code(code) = physical
                     && !(is_synthetic && event.state == ElementState::Pressed)
                     && key(&mut self.world, code, event.state == ElementState::Pressed)
                 {
@@ -829,7 +876,8 @@ impl ApplicationHandler for App {
         // step in which the game can see that the focus has gone: a game drawing flat out behind other
         // windows heats a laptop for nobody. A check run plays on whatever has the focus.
         let behind = self.stop_after.is_none() && !window.has_focus();
-        let away = self.build.is_none() && (window.is_minimized() == Some(true) || behind);
+        let gone = self.screen.as_ref().is_some_and(|s| matches!(*s.target, Target::Gone));
+        let away = gone || self.build.is_none() && (window.is_minimized() == Some(true) || behind);
         if away != self.away {
             self.away = away;
             events.set_control_flow(if away { ControlFlow::Wait } else { ControlFlow::Poll });
@@ -862,6 +910,11 @@ pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
         // WM_SYSCHAR and WM_SYSDEADCHAR
         matches!(kind, 0x106 | 0x107)
     });
+    #[cfg(target_os = "android")]
+    winit::platform::android::EventLoopBuilderExtAndroid::with_android_app(
+        &mut events,
+        crate::android::APP.get().expect("started by `run_android`").clone(),
+    );
     let events = events.build().expect("cannot start the window system");
     events.set_control_flow(ControlFlow::Poll);
     let frames = std::env::var("WAYFIRE_FRAMES").ok().and_then(|v| v.parse().ok());

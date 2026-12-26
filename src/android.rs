@@ -1,0 +1,84 @@
+//! Android: a game packed by `wayfire apk` is started by Android through `android_main`, which
+//! [`android_main!`](crate::android_main) writes, and finds the files it was packed with unpacked in
+//! its working folder.
+
+#[cfg(target_os = "android")]
+pub use app::{APP, AndroidApp, run_android};
+
+/// Write the entry point an Android app is started through, in a game's `src/lib.rs`.
+/// `build` makes the world: `wayfire_engine::android_main!(build);`. Elsewhere it writes nothing.
+#[macro_export]
+macro_rules! android_main {
+    ($build:expr) => {
+        #[cfg(target_os = "android")]
+        #[unsafe(no_mangle)]
+        fn android_main(app: $crate::AndroidApp) {
+            $crate::run_android(app, $build)
+        }
+    };
+}
+
+#[cfg(target_os = "android")]
+mod app {
+    use std::ffi::CString;
+    use std::io::{Error, ErrorKind, Read};
+    use std::path::Path;
+    use std::sync::OnceLock;
+
+    pub use winit::platform::android::activity::AndroidApp;
+
+    use crate::{Front, World, window};
+
+    /// The app as Android gave it, which the event loop is built of.
+    pub static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+    /// The list `wayfire apk` writes of the files it packed: a stamp, then a path a line.
+    const LIST: &str = "wayfire.files";
+
+    /// `run` on Android. The packed files are in the working folder, so a game reads them by the
+    /// paths they were packed under. `data_dir` is a folder beside it, which an update leaves be.
+    pub fn run_android(app: AndroidApp, build: impl FnOnce() -> World + 'static) {
+        let home = app.internal_data_path().expect("an app has a folder of its own");
+        let files = home.join("game");
+        if let Err(e) = unpack(&app, &files) {
+            eprintln!("cannot unpack the game's files: {e}");
+        }
+        // SAFETY: the game has only just started, and nothing of it reads the environment yet
+        unsafe { std::env::set_var("XDG_DATA_HOME", home.join("data")) };
+        if let Err(e) = std::env::set_current_dir(&files) {
+            eprintln!("cannot go to {}: {e}", files.display());
+        }
+        let _ = APP.set(app);
+        window::open(Front::default(), Box::new(build));
+        // a process has one event loop: a game left and opened again starts anew
+        std::process::exit(0);
+    }
+
+    /// Copy the APK's files into `to`, once for each build of it.
+    fn unpack(app: &AndroidApp, to: &Path) -> std::io::Result<()> {
+        let assets = app.asset_manager();
+        let open = |name: &str| -> std::io::Result<_> {
+            assets.open(&CString::new(name)?).ok_or_else(|| Error::new(ErrorKind::NotFound, name.to_string()))
+        };
+        std::fs::create_dir_all(to)?;
+        // no list: nothing was packed
+        let Ok(mut list) = open(LIST) else { return Ok(()) };
+        let mut packed = String::new();
+        list.read_to_string(&mut packed)?;
+        let done = to.join(LIST);
+        if std::fs::read_to_string(&done).is_ok_and(|had| had == packed) {
+            return Ok(());
+        }
+        std::fs::remove_dir_all(to)?;
+        std::fs::create_dir_all(to)?;
+        for name in packed.lines().skip(1) {
+            let file = to.join(name);
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder)?;
+            }
+            std::io::copy(&mut open(name)?, &mut std::fs::File::create(file)?)?;
+        }
+        // last, so that a copy cut short is made again
+        std::fs::write(done, packed)
+    }
+}

@@ -3,7 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+mod android;
 mod assets;
+mod bench;
 mod body;
 mod day;
 mod footing;
@@ -15,6 +17,7 @@ mod hand_pose;
 mod hands;
 mod hud;
 mod live;
+mod quality;
 mod refine;
 mod render;
 mod report;
@@ -35,6 +38,8 @@ mod window;
 mod world;
 mod wrists;
 
+#[cfg(target_os = "android")]
+pub use android::{AndroidApp, run_android};
 pub use assets::{Part, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
@@ -43,6 +48,7 @@ pub use hand_pose::HandPose;
 pub use image::RgbaImage;
 pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
+pub use quality::{Quality, Shadows};
 pub use render::{Renderer, Stats};
 pub use scenery::Solid;
 pub use script::run_script;
@@ -99,6 +105,7 @@ fn sandbox(data: Option<&Path>) -> PathBuf {
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
 /// window; with no arguments the game opens a window. `--data FOLDER` before the first two has the game
 /// find in its own folder what is there, as in the `data` of a bug report. What follows a `--` is the game's to read.
+/// `--bench` times the game while its world moves and writes a table (see `bench.rs`).
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -142,8 +149,9 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
+        [flag, rest @ ..] if flag == "--bench" => std::process::exit(bench::run(rest, data, build)),
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | [--data FOLDER] --bench [SCRIPT] | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

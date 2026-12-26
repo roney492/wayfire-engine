@@ -9,19 +9,28 @@ use super::*;
 const LONG: f32 = 0.68;
 const THICK: f32 = 0.15;
 const ASIDE: f32 = 0.12;
-const WEIGHT: f32 = 70.0;
+pub(super) const WEIGHT: f32 = 70.0;
 /// Slower than this, metres and radians a second, is at rest.
 const RESTS: [f32; 2] = [0.25, 0.6];
 /// Nobody falls faster, or is off their feet for more seconds than this.
-const FASTEST: f32 = 25.0;
+const FASTEST: f32 = 45.0;
 const LONGEST: f32 = 12.0;
 /// Ground whose normal stands up less than this is too steep to stand up on.
 const LEVEL: f32 = 0.78;
+
+/// A thing the game moves by hand, as an animal is, that has been taken off its feet: loose until the
+/// game moves it again.
+pub(super) struct Flung {
+    pub(super) body: RigidBodyHandle,
+    name: String,
+    pub(super) now: Tumble,
+}
 
 /// Somebody off their feet.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Tumble {
     /// The middle of the body, and how it is turned: at rest +Y is towards the head, +Z the front.
+    /// Of a thing, where the thing is.
     pub at: Pose,
     /// Metres a second.
     pub velocity: Vec3,
@@ -73,10 +82,14 @@ impl World {
 
     /// Knock a walker off their feet, going `velocity`, their head first the way they go: from now on
     /// they fall and slide as a loose body does, and shove what is loose. It ends with `move_thing`,
-    /// `hold_walker` or `release_walker`.
+    /// `hold_walker` or `release_walker`. A thing that is pinned (`World::pin`), as an animal the game
+    /// walks about, goes the same way in its own shape, and is pinned again by `move_thing`.
     pub fn tumble(&mut self, name: &str, velocity: Vec3) {
         if self.tumbling(name).is_some() {
             return;
+        }
+        if self.walker(name).is_none() {
+            return self.fling(name, velocity);
         }
         let Some(m) = self.walker_motion(name) else { return };
         // out of the water, out of whatever pose, with nothing in the hands
@@ -104,20 +117,71 @@ impl World {
                 .friction(1.0)
                 .restitution(0.0)
                 .contact_skin(0.02)
-                .collision_groups(loose_groups())
+                .collision_groups(car::keep::living_groups())
                 .user_data(id);
             w.limbs.push(self.physics.insert_collider(half, Some(w.body)));
         }
         w.tumble = Some(Tumble { at, velocity, ..Tumble::default() });
     }
 
+    /// The same for a walker who was not on their feet: from where `at` has the middle of them and how
+    /// it is turned, as `Tumble::at`, not going over but sliding and rolling from there.
+    pub fn tumble_from(&mut self, name: &str, at: Pose, velocity: Vec3) {
+        self.tumble(name, velocity);
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else { return };
+        let Some(now) = &mut w.tumble else { return };
+        now.at = at;
+        let body = &mut self.physics.bodies[w.body];
+        body.set_position(at, true);
+        let along = at.rotation * Vec3::Y;
+        body.set_angvel(along * Vec3::Y.cross(velocity).dot(along).clamp(-3.0, 3.0), true);
+    }
+
+    fn fling(&mut self, name: &str, velocity: Vec3) {
+        let Some(handle) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return self.unknown("tumble", name) };
+        if !self.pin(name, false) {
+            return;
+        }
+        let body = &mut self.physics.bodies[handle];
+        let at = *body.position();
+        body.set_linvel(velocity.clamp_length_max(FASTEST), true);
+        // a heavy one goes over slower
+        let over = Vec3::Y.cross(Vec3::new(velocity.x, 0.0, velocity.z).normalize_or(Vec3::Z));
+        let quick = (WEIGHT / body.mass().max(1.0)).sqrt().clamp(0.45, 1.6);
+        // and a long one rolls rather than going end over end
+        let half = body.colliders().first().map_or(Vec3::ONE, |&c| self.physics.colliders[c].shape().compute_local_aabb().half_extents());
+        let hard = half.length_squared() - half * half;
+        let spin = at.rotation.inverse() * over * (0.9 * velocity.length()).clamp(1.5, 6.0) * quick;
+        let body = &mut self.physics.bodies[handle];
+        body.set_angvel(at.rotation * (spin * hard.min_element() / hard), true);
+        body.enable_ccd(true);
+        for &c in self.physics.bodies[handle].colliders() {
+            self.physics.colliders[c].set_collision_groups(car::keep::living_groups());
+        }
+        self.flung.push(Flung { body: handle, name: name.into(), now: Tumble { at, velocity, ..Tumble::default() } });
+    }
+
     /// How somebody off their feet is getting on; none for one who is not.
     pub fn tumbling(&self, name: &str) -> Option<Tumble> {
-        self.walkers.iter().find(|w| w.name == name)?.tumble
+        let flung = || self.flung.iter().find(|f| f.name == name).map(|f| f.now);
+        self.walkers.iter().find(|w| w.name == name).map_or_else(flung, |w| w.tumble)
+    }
+
+    /// Whether this body is off its feet.
+    pub(super) fn tumbles_as(&self, body: RigidBodyHandle) -> bool {
+        self.flung.iter().any(|f| f.body == body) || self.walkers.iter().any(|w| w.body == body && w.tumble.is_some())
     }
 
     /// Off the physics' hands: upright where they are, solid nowhere until held or released.
     pub(super) fn end_tumble(&mut self, name: &str) {
+        if let Some(k) = self.flung.iter().position(|f| f.name == name) {
+            let body = &mut self.physics.bodies[self.flung.remove(k).body];
+            body.enable_ccd(false);
+            body.set_angular_damping(0.0);
+            body.set_linear_damping(0.0);
+            self.pin(name, true);
+            return;
+        }
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name && w.tumble.is_some()) else { return };
         w.tumble = None;
         w.velocity = Vec3::ZERO;
@@ -137,39 +201,60 @@ impl World {
 
     /// After the physics has stepped: how each of them is getting on.
     pub(super) fn tumbles(&mut self) {
+        // (one taken out of the world is over it)
+        let gone = |f: &Flung| self.things.iter().any(|t| t.name == f.name && t.body == f.body);
+        let mut flung = std::mem::take(&mut self.flung);
+        flung.retain(gone);
+        for f in &mut flung {
+            let colliders = self.physics.bodies[f.body].colliders();
+            let touches = colliders.iter().any(|&c| self.physics.contact_pairs_with(c).any(|p| p.has_any_active_contact()));
+            self.goes(f.body, &mut f.now, touches);
+            // flesh, and no barrel: it does not roll on down the hill
+            let body = &mut self.physics.bodies[f.body];
+            body.set_linear_damping(if touches { 1.2 } else { 0.05 });
+            if touches {
+                body.set_angular_damping(7.0);
+            }
+        }
+        self.flung = flung;
         for i in 0..self.walkers.len() {
             let Some(mut now) = self.walkers[i].tumble else { continue };
             let handle = self.walkers[i].body;
             let limbs = &self.walkers[i].limbs;
             let touches = limbs.iter().any(|&c| self.physics.contact_pairs_with(c).any(|p| p.has_any_active_contact()));
-            let (at, velocity, spin) = {
-                let body = &self.physics.bodies[handle];
-                (*body.position(), body.linvel(), body.angvel())
-            };
-            now.t += DT;
-            now.struck = if touches { (now.velocity - velocity).length() } else { 0.0 };
-            now.hardest = now.hardest.max(now.struck);
-            now.airborne = if touches { 0.0 } else { now.airborne + DT };
-            let rests = velocity.length() < RESTS[0] && spin.length() < RESTS[1] && touches;
-            now.still = if rests || now.t > LONGEST { now.still + DT } else { 0.0 };
-            (now.at, now.velocity) = (at, velocity);
-            let p = at.translation;
-            let feet = Vec3::new(p.x, self.height_at(p.x, p.z).unwrap_or(p.y), p.z);
-            now.afloat = self.water_depth(feet) > swim::ENTER && self.water_level().is_some_and(|level| p.y < level + 0.1);
-            let body = &mut self.physics.bodies[handle];
-            // a body on the ground stops turning over, and one in the air goes on
-            body.set_angular_damping(if touches { 3.0 } else { 0.4 });
-            if velocity.length() > FASTEST {
-                body.set_linvel(velocity.clamp_length_max(FASTEST), true);
-            }
-            // whatever happens, not through the ground
-            if p.y < feet.y {
-                body.set_translation(Vec3::new(p.x, feet.y + THICK, p.z), true);
-                body.set_linvel(Vec3::new(velocity.x, velocity.y.max(0.0), velocity.z), true);
-            }
+            self.goes(handle, &mut now, touches);
             let w = &mut self.walkers[i];
-            (w.velocity, w.speed) = (velocity, 0.0);
+            (w.velocity, w.speed) = (now.velocity, 0.0);
             w.tumble = Some(now);
+        }
+    }
+
+    /// One step of a loose body on its way.
+    fn goes(&mut self, handle: RigidBodyHandle, now: &mut Tumble, touches: bool) {
+        let (at, velocity, spin, p) = {
+            let body = &self.physics.bodies[handle];
+            (*body.position(), body.linvel(), body.angvel(), body.center_of_mass())
+        };
+        now.t += DT;
+        now.struck = if touches { (now.velocity - velocity).length() } else { 0.0 };
+        now.hardest = now.hardest.max(now.struck);
+        now.airborne = if touches { 0.0 } else { now.airborne + DT };
+        let rests = velocity.length() < RESTS[0] && spin.length() < RESTS[1] && touches;
+        now.still = if rests || now.t > LONGEST { now.still + DT } else { 0.0 };
+        (now.at, now.velocity) = (at, velocity);
+        let feet = Vec3::new(p.x, self.height_at(p.x, p.z).unwrap_or(p.y), p.z);
+        now.afloat = self.water_depth(feet) > swim::ENTER && self.water_level().is_some_and(|level| p.y < level + 0.1);
+        let body = &mut self.physics.bodies[handle];
+        // a body on the ground stops turning over, and one in the air goes on
+        body.set_angular_damping(if touches { 3.0 } else { 0.4 });
+        if velocity.length() > FASTEST {
+            body.set_linvel(velocity.clamp_length_max(FASTEST), true);
+        }
+        // whatever happens, not through the ground
+        if p.y < feet.y {
+            now.at.translation += Vec3::Y * (feet.y + THICK - p.y);
+            body.set_translation(now.at.translation, true);
+            body.set_linvel(Vec3::new(velocity.x, velocity.y.max(0.0), velocity.z), true);
         }
     }
 

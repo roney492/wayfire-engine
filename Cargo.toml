@@ -25,6 +25,10 @@ serde_json = "1.0.157"
 wgpu = "31"
 winit = "0.30"
 
+# an Android app with no Java, which `wayfire apk` packs
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { version = "0.30", features = ["android-native-activity"] }
+
 # ponytail: no debug info and release builds only, to stay inside 22 GB free disk and low memory
 [profile.release]
 debug = false

@@ -1190,8 +1190,8 @@ fn vs_smoke(in: In) -> SmokeOut {
 fn fs_smoke(in: SmokeOut) -> Targets {
     let wisps = noise(in.grain) * 0.65 + noise(in.grain * 2.7) * 0.35;
     // ragged and uneven, thickest in the middle, and gone before the sheet's edge
-    let from = length(in.across);
-    let shape = smoothstep(1.0, 0.15, from + (wisps - 0.5) * 0.9) * smoothstep(1.0, 0.8, from);
+    let middle = length(in.across);
+    let shape = smoothstep(1.0, 0.15, middle + (wisps - 0.5) * 0.9) * smoothstep(1.0, 0.8, middle);
     let cover = min(in.thick * shape * (0.5 + wisps), 1.0);
     if cover <= 0.004 {
         discard;

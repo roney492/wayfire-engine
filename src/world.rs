@@ -2362,6 +2362,8 @@ impl World {
                 }
             }
             let input = self.controlled(input);
+            // cleared before anything can add to them: a swung tool lands in `carry`
+            self.hits.clear();
             self.walk(&input);
             self.carry();
             self.work_stores();
@@ -2421,7 +2423,6 @@ impl World {
     }
 
     fn find_hits(&mut self) {
-        self.hits.clear();
         let mut pressed = HashMap::new();
         for pair in self.physics.contact_pairs() {
             let push = pair.total_impulse_magnitude();

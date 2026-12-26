@@ -239,7 +239,10 @@ mod tests {
         world.add_box("post", Vec3::new(-0.2, 1.0, 1.2), Vec3::new(0.15, 1.0, 0.15), [0.3; 3], false);
         world.add_player(Vec3::ZERO, 0.0);
         world.one_handed("hammer", Vec3::X * -0.12, Vec3::X * 0.16, Vec3::Z);
-        world.on_step(|w| {
+        let mut told = 0;
+        world.on_step(move |w| {
+            told += w.hits().iter().filter(|h| h.by.is_some()).count();
+            w.report("blows", told as f32);
             if w.pressed("KeyF") {
                 w.pick_up("player", "hammer");
             }
@@ -253,7 +256,7 @@ mod tests {
     #[test]
     fn a_tool_is_held_in_one_hand_and_dents_what_it_is_swung_at() {
         let script = "wait 30\nKeyF 1\nwait 60\nexpect holding 1\nexpect hammer.y > 0.9\nforward 30\nwait 20\n\
-                      expect dents 0\nMouseLeft 1\nwait 60\nexpect post.struck 1\nexpect dents 1\n\
+                      expect dents 0\nMouseLeft 1\nwait 60\nexpect post.struck 1\nexpect blows 1\nexpect dents 1\n\
                       expect holding 1\nexpect clips 0";
         assert_eq!(run_script(yard(), script), 0);
     }

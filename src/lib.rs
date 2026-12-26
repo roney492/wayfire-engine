@@ -48,8 +48,8 @@ pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Steer, Stride, Surface, Swim,
-    Terrain, Vertex, World,
+    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vertex, World,
 };
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.

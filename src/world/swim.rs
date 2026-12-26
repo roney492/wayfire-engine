@@ -7,7 +7,7 @@
 use super::*;
 
 /// Water this deep is swum, and in water shallower than `LEAVE` one stands again.
-const ENTER: f32 = 1.35;
+pub(super) const ENTER: f32 = 1.35;
 const LEAVE: f32 = 1.15;
 /// How far under the surface the soles of one who floats upright are.
 const FLOAT: f32 = 1.35;

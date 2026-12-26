@@ -56,8 +56,8 @@ const LAMPS: usize = 8;
 const LAMP_FADE: [f32; 2] = [28.0, 36.0];
 /// Bones of all the skinned things drawn in a frame, after a first run of unmoved ones for those
 /// not in a pose.
-// ponytail: a fixed store, about 60 posed people; grow it and its bindings if a game has more
-const BONES: usize = 4096;
+// ponytail: a fixed store, 1 MB and room for 390 people of 41 bones; grow it on demand if a game has more
+const BONES: usize = 16384;
 const UNMOVED: usize = 256;
 /// The bones that can be posed at once, over all the characters.
 pub(crate) const POSABLE: usize = BONES - UNMOVED;

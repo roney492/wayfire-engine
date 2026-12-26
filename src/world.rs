@@ -25,7 +25,7 @@ mod hold;
 mod ladder;
 mod mover;
 mod road;
-mod stand;
+pub(crate) mod stand;
 mod swim;
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;

@@ -8,6 +8,7 @@ use super::{Drawn, POSED_EVERY, Warning, Watch, posed};
 use crate::World;
 use crate::body::bent;
 use crate::render::model_of;
+use crate::world::stand::{LOW_STEP, STEP};
 
 /// A sole further than this under what it stands on is told, in metres.
 const THROUGH: f32 = 0.02;
@@ -54,7 +55,7 @@ impl Watch {
                 if up < LIES {
                     continue;
                 }
-                let step = if up > STANDS { 0.45 } else { 0.2 };
+                let step = if up > STANDS { STEP } else { LOW_STEP };
                 let base = *base.get_or_insert_with(|| world.stood_on(at));
                 let stride = points.len().div_ceil(24).max(1);
                 let places: Vec<Vec3> = points.into_iter().step_by(stride).collect();

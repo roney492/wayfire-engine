@@ -6,10 +6,11 @@
 use super::*;
 use crate::Skin;
 
-/// Something solid that stands more than this over the place a character is at is a wall, not a step.
-const STEP: f32 = 0.45;
+/// Something solid that stands more than this over the place a character is at is no step: the rail
+/// of a chair, which a boot goes under.
+pub(crate) const STEP: f32 = 0.25;
 /// And over that of one who sits or crouches, whose feet are among the legs of what they sit on.
-const LOW_STEP: f32 = 0.2;
+pub(crate) const LOW_STEP: f32 = 0.2;
 /// Of a leg's length: with the hips lower than the first over the foot one lies, and with them higher
 /// than the second one stands. Between them one sits, and only what is under the foot counts.
 const LIES: f32 = 0.25;
@@ -21,14 +22,16 @@ const MOVES: f32 = 0.8;
 /// The furthest a standing foot is let down, in metres.
 const DOWN: f32 = 0.25;
 /// What is done to a foot changes by no more than this in a frame, in metres and radians, or a knee
-/// that is nearly straight snaps; a sole that would be more than `SLACK` in the ground is out of it
-/// at once all the same.
+/// that is nearly straight snaps, and by `SWINGS` of what the foot goes in that frame, as the knee of
+/// one that swings is bent; a sole that would be more than `SLACK` in the ground is out of it at once
+/// all the same.
 const EASES: f32 = 0.015;
+const SWINGS: f32 = 0.2;
 const TURNS: f32 = 0.15;
 const SLACK: f32 = 0.01;
 /// So a foot on its way is lifted before it meets a step: it looks this many frames ahead, and metres.
-const AHEAD: usize = 8;
-const REACH: f32 = 0.25;
+const AHEAD: usize = 12;
+const REACH: f32 = 0.4;
 
 /// `t` of the way from `low` to `high`, 0 to 1, slow at either end.
 fn smooth(low: f32, high: f32, t: f32) -> f32 {
@@ -240,15 +243,16 @@ impl World {
             });
             let deep = turned.map(|p| under(p) - p.y).fold(f32::MIN, f32::max);
             // and how deep the ends of it will be, less what it can be lifted by then
+            let eases = EASES + SWINGS * goes.length();
             let mut soon = deep;
             for n in (2..=AHEAD).step_by(2).filter(|&n| goes.length() * n as f32 <= REACH && fast > MOVES * 0.5) {
                 for p in leg.ends.map(|i| sole[i] + goes * n as f32) {
-                    soon = soon.max(under(p) - p.y - EASES * n as f32);
+                    soon = soon.max(under(p) - p.y - eases * n as f32);
                 }
             }
             let mut by = if soon >= 0.0 { soon * counts } else { deep * planted * (1.0 - smooth(DOWN * 0.6, DOWN, -deep)) };
             if let Some(l) = last {
-                by = by.clamp(l.by - EASES, l.by + EASES).max((deep - SLACK) * counts);
+                by = by.clamp(l.by - eases, l.by + eases).max((deep - SLACK) * counts);
             }
             feet.push((turn, by, planted));
         }

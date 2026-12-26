@@ -132,13 +132,13 @@ impl World {
                 for _ in 0..TRIES {
                     let Some((deep, way, at)) = self.deepest(car, &self.flesh(&one)) else { break };
                     self.cars.brushed.insert(one.name.clone());
-                    self.put_out(i, &one, deep + 0.002, way, at);
+                    self.push_clear(i, &one, deep + 0.002, way, at);
                 }
             }
         }
     }
 
-    fn put_out(&mut self, i: usize, one: &Living, deep: f32, way: Vec3, at: Vec3) {
+    fn push_clear(&mut self, i: usize, one: &Living, deep: f32, way: Vec3, at: Vec3) {
         let car = self.cars.list[i].body;
         let pose = *self.physics.bodies[car].position();
         let mut push = way * deep;

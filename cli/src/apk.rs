@@ -265,6 +265,9 @@ fn pack(asked: Asked) -> Result<(), String> {
     tool(Command::new("cargo")
         .args(["rustc", "--lib", "--release", "--target", triple, "--crate-type", "cdylib"])
         .args(&asked.cargo)
+        // meshopt asks for Linux's C++ library, of which Android has only a stub; and a symbol
+        // nothing has is to fail the build here, not the game's start on the phone
+        .args(["--", "-Clink-arg=-lc++_shared", "-Clink-arg=-Wl,--no-undefined"])
         .env(format!("CARGO_TARGET_{upper}_LINKER"), &clang)
         // pages of 16 KB, which Android 15 may have
         .env(format!("CARGO_TARGET_{upper}_RUSTFLAGS"), "-Clink-arg=-Wl,-z,max-page-size=16384")

@@ -153,6 +153,16 @@ impl World {
             let (name, matter) = walker.map_or((name, matter), |w| (w.name.clone(), Matter::Flesh));
             found = Some(Struck { name, part: String::new(), at, normal, way, far: t, matter, sunk: None, brushed: Vec::new() });
         }
+        // a car stands on rays, so its wheels are no solid things; and its glass lies inside the box
+        // that is solid of it
+        if let Some((name, t, normal)) = self.meets_wheel(&ray, far) {
+            far = t;
+            found = Some(Struck { name, part: "tyre".into(), at: from + way * t, normal, way, far: t, matter: Matter::Cloth, sunk: None, brushed: Vec::new() });
+        }
+        if let Some(pane) = found.as_ref().and_then(|hit| self.car_glass(hit)) {
+            far = (pane.at - from).length();
+            found = Some(Struck { far, ..pane });
+        }
         // the posed skins
         for i in skinned {
             let thing = &self.things[i];
@@ -366,7 +376,7 @@ impl World {
                 "chips" => bit([0.62, 0.45, 0.24], 5.0, 0.35, 16, 0.006, 1.4, 9.8, 1.6),
                 "grit" => bit([0.34, 0.33, 0.31], 1.4, 0.8, 14, 0.007, 1.5, 9.8, 1.3),
                 "soil" => bit([0.2, 0.13, 0.07], 1.2, 1.0, 16, 0.012, 1.1, 9.8, 1.2),
-                "dust" => puff([0.55, 0.5, 0.42], 7, [0.03, 0.24], 0.35, -0.12, 1.5, 0.7),
+                "dust" => puff([0.55, 0.5, 0.42], 5, [0.02, 0.12], 0.3, -0.12, 1.1, 0.45),
                 "sparks" => bit([9.0, 5.0, 1.0], 7.0, 1.0, 14, 0.0025, 2.6, 6.0, 0.5),
                 "shards" => bit([0.75, 0.9, 0.95], 2.2, 0.15, 26, 0.011, 1.3, 9.8, 1.8),
                 "crock" => bit([0.86, 0.84, 0.78], 1.3, 0.25, 18, 0.015, 1.5, 9.8, 1.6),
@@ -446,6 +456,8 @@ mod tests {
     #[test]
     fn a_script_aims_over_the_shoulder_and_what_is_in_the_middle_is_shot() {
         let mut world = range();
+        // your back to a wall: the camera over the shoulder does not rise off your line
+        world.add_solid("behind", SharedShape::cuboid(2.0, 3.0, 0.1), Pose::from_translation(Vec3::new(0.0, 1.5, -0.6)));
         world.on_step(|w| {
             w.camera.aside = 0.5;
             if w.pressed("MouseLeft") {
@@ -459,7 +471,7 @@ mod tests {
                 w.report("out", w.lamps.len() as f32);
             }
         });
-        let script = "wait 10\naim 2.0 1.0 3.85\nwait 2\nMouseLeft 1\nwait 1\nexpect jug 1\nexpect lamps 1\n\
+        let script = "wait 10\naim 2.0 1.0 3.85\nwait 30\nMouseLeft 1\nwait 1\nexpect jug 1\nexpect lamps 1\n\
                       expect shot_flash.drops > 1\nwait 45\nexpect out 0";
         assert_eq!(run_script(world, script), 0);
     }

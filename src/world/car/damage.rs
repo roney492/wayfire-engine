@@ -1,7 +1,11 @@
 //! What blows do to a car. It is dented where it is struck, its glass crazes and a lamp breaks, the
 //! motor loses power and smokes, and in the end it stops. `repair_car` puts it right.
 
+use rapier3d::parry::query::RayCast;
+use rapier3d::parry::shape::Cylinder;
+
 use super::*;
+use crate::{Matter, Struck};
 
 /// A change of speed in one step, m/s, that does no harm, and the health each m/s above it takes.
 const SOFT: f32 = 2.5;
@@ -46,6 +50,33 @@ impl World {
             self.set_vertices(mesh, vertices);
         }
         true
+    }
+
+    /// The wheel a line meets before `far`: whose it is, how far along and the way its face lies.
+    pub(crate) fn meets_wheel(&self, ray: &Ray, mut far: f32) -> Option<(String, f32, Vec3)> {
+        let mut met = None;
+        for car in &self.cars.list {
+            let body = self.physics.bodies[car.body].position();
+            for wheel in car.control.wheels() {
+                let at = wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length;
+                // a short cylinder lying across the car
+                let lying = *body * Pose::from_parts(at, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+                if let Some(hit) = Cylinder::new(0.16, wheel.radius).cast_ray_and_get_normal(&lying, ray, far, true) {
+                    far = hit.time_of_impact;
+                    met = Some((car.name.clone(), far, hit.normal));
+                }
+            }
+        }
+        met
+    }
+
+    /// What a shot that struck a car met of its glass instead, the pane's own name for the car's.
+    pub(crate) fn car_glass(&self, hit: &Struck) -> Option<Struck> {
+        let car = self.cars.list.iter().find(|c| c.name == hit.name && hit.part.is_empty())?;
+        let glass = self.things.iter().enumerate().filter(|(_, t)| t.body == car.body && t.look == Look::Glass);
+        let met = glass.filter_map(|(i, t)| Some((&t.name, self.drawn_meets(t.mesh, crate::render::model_of(self, i), hit)?)));
+        let (name, (at, normal)) = met.min_by(|a, b| (a.1.0 - hit.at).dot(hit.way).total_cmp(&(b.1.0 - hit.at).dot(hit.way)))?;
+        Some(Struck { name: name.clone(), at, normal, matter: Matter::Glass, ..hit.clone() })
     }
 
     /// Let down the tyre at a point of the car `name`, as one shot through: that corner sits low and

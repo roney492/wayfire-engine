@@ -2911,13 +2911,15 @@ impl World {
             .map_or(far, |(_, hit)| hit.time_of_impact)
     }
 
-    /// With no room behind, as with one's back to a wall, the camera rises and looks down.
+    /// With no room behind, as with one's back to a wall, the camera rises and looks down. Not while
+    /// it is over a shoulder to aim: raised, it could not be aimed level.
     fn raise_camera(&mut self) {
         let Some(target) = self.camera_target() else { return };
         let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
         let back = -Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
         let far = self.camera.distance.max(0.01);
-        let want = ((far.min(1.5) - self.clear_behind(target, back, far)) / 1.1).clamp(0.0, 1.0);
+        let crowded = ((far.min(1.5) - self.clear_behind(target, back, far)) / 1.1).clamp(0.0, 1.0);
+        let want = if self.camera.aside == 0.0 { crowded } else { 0.0 };
         self.lift += (want - self.lift) * (1.0 - (-8.0 * DT).exp());
     }
 

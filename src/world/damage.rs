@@ -406,13 +406,16 @@ impl World {
     pub(super) fn mark_at(&mut self, hit: &Struck, power: f32) {
         let size = 0.012 + 0.008 * power.min(3.0);
         let fixed = self.things.iter().find(|t| t.name == hit.name).is_none_or(|t| self.physics.bodies.get(t.body).is_some_and(|b| b.is_fixed()));
-        // what is drawn may stand proud of what is solid
-        let at = if fixed { self.seen_at(hit.at, hit.normal) } else { hit.at };
-        self.harm(&hit.name, Kind::Mark, hit.matter, at, hit.normal, size);
+        // what is drawn may stand proud of what is solid: it is the first of it the round met, which
+        // lies as it is drawn. Ground is under its grass, so there it is looked for from above.
+        let earth = hit.matter == Matter::Earth;
+        let (at, face) = if fixed { self.seen_at(hit.at, if earth { hit.normal } else { -hit.way }) } else { (hit.at, None) };
+        let out = face.filter(|_| !earth).map_or(hit.normal, |n| if n.dot(hit.way) > 0.0 { -n } else { n });
+        self.harm(&hit.name, Kind::Mark, hit.matter, at, out, size);
     }
 
     /// Where a shot's line meets what is drawn of a mesh at `model`, near the point it struck.
-    fn drawn_meets(&self, mesh: usize, model: Mat4, hit: &Struck) -> Option<(Vec3, Vec3)> {
+    pub(super) fn drawn_meets(&self, mesh: usize, model: Mat4, hit: &Struck) -> Option<(Vec3, Vec3)> {
         if model.determinant().abs() < 1e-12 {
             return None;
         }
@@ -442,15 +445,16 @@ impl World {
         let Some(i) = self.things.iter().position(|t| t.name == hit.name) else { return false };
         let model = crate::render::model_of(self, i);
         let (at, out) = self.drawn_meets(self.things[i].mesh, model, hit).unwrap_or((hit.at, hit.normal));
-        let size = 0.012 + 0.014 * power.min(3.0);
+        let size = 0.02 + 0.02 * power.min(3.0);
         self.unpatch(at, size);
         self.harm(&hit.name, Kind::Hole, Matter::Wood, at, out, size);
         self.recut(&hit.name);
         true
     }
 
-    /// Crack or break the pane a shot met: true when it broke. Something solid that is not drawn as
-    /// a pane here, as the frame round one, is marked.
+    /// Crack or break the pane a shot met: true when it broke. The first round cracks it and the
+    /// next breaks it, unless it comes with a power of 2.8 or more. Something solid that is not
+    /// drawn as a pane here, as the frame round one, is marked.
     pub(super) fn pane_at(&mut self, hit: &Struck, power: f32) -> bool {
         // a thing that is a pane, or the copy of a batch of panes that the line goes through
         let thing = self.things.iter().position(|t| t.name == hit.name && t.look == Look::Glass);
@@ -473,7 +477,7 @@ impl World {
             return false;
         };
         let cracked = self.harm.list.iter().zip(self.harm_placed()).any(|(h, (p, _))| h.kind == Kind::Crack && h.on == on && p.distance(at) < 0.5);
-        if !cracked && power < 1.8 {
+        if !cracked && power < 2.8 {
             self.own_thing(&on);
             self.harm(&on, Kind::Crack, Matter::Glass, at, out, 0.22);
             return false;

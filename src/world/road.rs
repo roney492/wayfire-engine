@@ -168,9 +168,10 @@ impl Terrain {
             }
         }
         self.paint(&line, road);
-        // deck wherever the ground has fallen away beneath it
+        // deck wherever the ground has fallen away beneath it over water, or into a gully; a
+        // shallow dip on dry ground, as beside an earlier road, is simply driven through
         let under: Vec<f32> = line.iter().zip(&top).map(|(p, &y)| y - self.height_at(p.x, p.y)).collect();
-        let hollow: Vec<bool> = under.iter().map(|&d| d > 0.35).collect();
+        let hollow: Vec<bool> = under.iter().zip(&ground).map(|(&d, &g)| d > 1.2 || d > 0.35 && g < water + 0.2).collect();
         let at = |i: usize| Vec3::new(line[i].x, top[i], line[i].y);
         let old = self.roads.bridges.len();
         let mut i = 0;
@@ -424,6 +425,16 @@ mod tests {
         let way = terrain.route(Vec2::new(-50.0, 0.0), Vec2::new(50.0, 0.0), 0.0, |p| p.distance(house) < 12.0).unwrap();
         assert!(way.iter().all(|p| p.distance(house) >= 12.0), "{way:?}");
         assert_eq!((way[0], way[way.len() - 1]), (Vec2::new(-50.0, 0.0), Vec2::new(50.0, 0.0)));
+    }
+
+    #[test]
+    fn a_shallow_dip_on_dry_ground_gets_no_bridge() {
+        // a trench 1 m deep that the road may not fill, as ground levelled by an earlier road is not
+        let trench = |x: f32| (x - 20.0).abs() < 3.0;
+        let mut terrain = Terrain::from_fn(128, 2.0, |x, _| if trench(x) { 1.0 } else { 2.0 });
+        terrain.roads.level = (0..terrain.heights.len()).map(|k| terrain.heights[k] < 1.5).collect();
+        terrain.lay_road(&Road::dirt(vec![Vec2::new(-20.0, 0.0), Vec2::new(60.0, 0.0)]), 0.0);
+        assert!(terrain.height_at(20.0, 0.0) < 1.5 && terrain.roads.bridges.is_empty(), "{:?}", terrain.roads.bridges);
     }
 
     #[test]

@@ -97,7 +97,7 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
-once removed), `door.swung` (degrees from shut), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
+once removed), `door.swung` (degrees from shut), `door.locked`, `shower.drops` (in the air from a spray), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain`, `snow`, `overcast`, `wet`,
 `snowed` (lying) and `flash` (the weather as drawn, 0 to 1), `player.soak`, `player.line`, `player.top` and `player.legs`
 (how wet their clothes are and up to where, and the snow on them), `anna.hair` and `anna.trail` (metres

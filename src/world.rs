@@ -1116,6 +1116,22 @@ impl World {
         }
     }
 
+    /// The limbs of every walker but those of the names `but` that come within so many metres of `at`,
+    /// as `set_limbs` was last told them: what an arm there has to keep out of ([`crate::reach_round`]).
+    pub fn limbs_near(&self, at: Vec3, within: f32, but: &[&str]) -> Vec<crate::Limb> {
+        let others = self.walkers.iter().filter(|w| !but.contains(&w.name.as_str()));
+        let limbs = others.flat_map(|w| {
+            let middle = self.physics.bodies[w.body].translation();
+            w.soft.iter().map(move |&(a, b, r)| (a + middle, b + middle, r))
+        });
+        let far = |(a, b, r): &crate::Limb| {
+            let long = *b - *a;
+            let along = ((at - *a).dot(long) / long.length_squared().max(1e-9)).clamp(0.0, 1.0);
+            at.distance(*a + long * along) - r
+        };
+        limbs.filter(|limb| far(limb) < within).collect()
+    }
+
     /// The limbs a held walker is solid along.
     fn held_limbs(&self, w: &Walker) -> Vec<(Vec3, Vec3, f32)> {
         let at = self.physics.bodies[w.body].translation();

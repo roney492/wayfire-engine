@@ -23,6 +23,7 @@ text script with no window and answers in text.
 - `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
+- `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
 - `examples/planted` a small scene with twelve bugs to try `wayfire soak` on
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with

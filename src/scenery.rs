@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::*;
 
-use crate::world::{Batch, FIXED, Grass, Look, Mesh, Print, Thing, UNSEEN, World, loose_groups};
+use crate::world::{Batch, FIXED, Grass, LOOSE, Look, Mesh, Print, Thing, UNSEEN, World, loose_groups};
 
 /// Something solid from `add_solid` or `add_thicket`, to take away or put back.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -174,6 +174,21 @@ impl World {
         let fixed = |_: ColliderHandle, c: &Collider| c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed());
         let filter = QueryFilter::default().predicate(&fixed);
         self.physics.query_pipeline_with_filter(filter).intersect_shape(at, shape.as_ref()).next().is_none()
+    }
+
+    /// What stands about a point and never moves: every solid within `reach` of it, by name, but the
+    /// ground (`height_at` has that) and the bushes loose things go through. What falls and draws
+    /// soft parts of its own, boughs or cloth, lays them against these.
+    pub fn solids_near(&self, center: Vec3, reach: f32) -> Vec<(&str, SharedShape, Pose)> {
+        let stands = |_: ColliderHandle, c: &Collider| {
+            let fixed = c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed());
+            fixed && c.is_enabled() && Some(c.user_data as usize) != self.ground && c.collision_groups().filter.contains(LOOSE)
+        };
+        let filter = QueryFilter::default().predicate(&stands);
+        let ball = SharedShape::ball(reach);
+        let pipeline = self.physics.query_pipeline_with_filter(filter);
+        let found = pipeline.intersect_shape(Pose::from_translation(center), ball.as_ref());
+        found.map(|(_, c)| (self.name(c.user_data as usize), c.shared_shape().clone(), *c.position())).collect()
     }
 
     /// A loose thing that is solid and moves like any other but is not drawn: the game draws it, as
@@ -388,6 +403,11 @@ mod tests {
         let shape = SharedShape::ball(0.05);
         assert!(!world.clear_at(&shape, at) && world.clear_at(&shape, Pose::from_translation(Vec3::Y * 9.0)));
         steps(&mut world, 30);
+        // and it is one of the solids about, as a bush and the ground are not
+        world.add_thicket("bush", SharedShape::ball(0.5), at);
+        steps(&mut world, 1);
+        let about: Vec<&str> = world.solids_near(at.translation, 2.0).iter().map(|s| s.0).collect();
+        assert_eq!(about, ["pole"]);
         assert_eq!(world.thing_pose("pole"), Some(at));
         // taken away with what it leans on in one step
         let post = world.add_solid("post", SharedShape::ball(0.3), at);

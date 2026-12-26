@@ -10,19 +10,25 @@
 //! A world cannot be copied, so going back and carrying on after a rebuild are both done by playing
 //! the same lines again in a fresh one.
 //!
+//! `wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]`: the game's scripts,
+//! several at once and with no pictures; it ends with 1 if one failed.
+//!
 //! `wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]`:
 //! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
 
 mod game;
 mod new;
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use game::Games;
+use game::{Games, frames_of, side_by_side};
 
 /// The revision without a handshake, and the ones with `initialize`.
 const MODERN: &str = "2026-07-28";
@@ -98,8 +104,27 @@ fn soak(args: Vec<String>) -> i32 {
     i32::from(!clean)
 }
 
-/// `wayfire test`: every script of the game in this folder, one after another.
-fn test(build: &[String]) -> i32 {
+const TEST: &str = "wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]";
+
+/// `wayfire test`: every script of the game in this folder, several at once and with no pictures,
+/// the longest first by what each took last time. A run of all of them that passes notes what the
+/// game and the engine then held, in `target/wayfire-test/green`; `--changed` runs only those that
+/// cover what differs from that, and ends with 2 if that is none. `--pictures` takes the pictures
+/// too, one such script at a time. All that each said is left in `target/wayfire-test`.
+fn test(args: &[String]) -> i32 {
+    // each game holds some 450 MB
+    let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+    let (mut jobs, mut changed, mut pictures, mut build) = ((cores / 2).clamp(1, 6), false, false, Vec::new());
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--jobs" => jobs = args.next().and_then(|n| n.parse().ok()).filter(|&n| n > 0).unwrap_or_else(|| usage()),
+            "--changed" => changed = true,
+            "--pictures" => pictures = true,
+            "--" => {}
+            _ => build.push(arg.clone()),
+        }
+    }
     let mut scripts: Vec<_> = std::fs::read_dir("scripts")
         .into_iter()
         .flatten()
@@ -108,39 +133,189 @@ fn test(build: &[String]) -> i32 {
         .filter(|path| path.extension().is_some_and(|e| e == "txt"))
         .collect();
     scripts.sort();
-    scripts.extend(Some("test.txt".into()).filter(|p: &std::path::PathBuf| p.is_file()));
+    scripts.extend(Some("test.txt".into()).filter(|p: &PathBuf| p.is_file()));
     if scripts.is_empty() {
         eprintln!("no test.txt and no scripts/*.txt here");
         return 2;
     }
-    let cargo = |first: &str| {
-        let mut cargo = std::process::Command::new("cargo");
-        cargo.args([first, "--release", "-q"]).args(build);
-        cargo
-    };
+    let began = Instant::now();
+    let here = Path::new(".");
+    let game = version(here);
     // once, so that what does not build is told once
-    if !cargo("build").status().is_ok_and(|s| s.success()) {
-        return 2;
-    }
-    let mut failed = 0;
-    for script in &scripts {
-        let ran = cargo("run").arg("--").arg("--run").arg(script).output();
-        let passed = ran.as_ref().is_ok_and(|o| o.status.success());
-        println!("{} {}", if passed { "ok  " } else { "FAIL" }, script.display());
-        if !passed {
-            failed += 1;
-            let said = ran.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
-            for line in said.lines().filter(|l| l.starts_with("fail") || l.starts_with("new warning")).take(8) {
-                println!("       {line}");
+    let mut games = Games::new(build);
+    let (program, engine) = match games.built() {
+        Ok(built) => built,
+        Err(e) => {
+            eprintln!("{e}");
+            return 2;
+        }
+    };
+    let built = began.elapsed().as_secs_f32();
+    let text = |script: &Path| std::fs::read_to_string(script).unwrap_or_default();
+    let logs = Path::new("target/wayfire-test");
+    let green = logs.join("green");
+    // an engine outside git is another one when its folder is another
+    let engine_now =
+        engine.as_ref().map(|at| version(at).unwrap_or_else(|| at.display().to_string())).unwrap_or_default();
+    let mut whole = true;
+    if changed {
+        let all = scripts.len();
+        let passed = text(&green);
+        let covered = passed.split_once('\n').and_then(|(game, was)| {
+            let was = was.trim_end();
+            let engine_files = engine.as_ref().and_then(|at| differs(at, was));
+            let same = engine_files.map_or(was == engine_now, |files| !files.iter().any(|f| in_the_engine(f)));
+            covering(&scripts, &differs(here, game).filter(|_| same)?, text)
+        });
+        match covered {
+            Some(some) if some.is_empty() => {
+                eprintln!("0 of {all} scripts run: nothing a script covers differs from the last full pass");
+                return 2;
             }
+            Some(some) => {
+                println!("{} of {all} scripts cover what changed since the last full pass", some.len());
+                (scripts, whole) = (some, false);
+            }
+            None => println!("no full pass to compare with, or the engine or a file no script covers has changed: all run"),
         }
     }
-    println!("{} of {} scripts passed", scripts.len() - failed, scripts.len());
+    if let Err(e) = std::fs::create_dir_all(logs) {
+        eprintln!("cannot make {}: {e}", logs.display());
+        return 2;
+    }
+    let name = |script: &Path| script.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let times = logs.join("times.txt");
+    let known: BTreeMap<String, f32> = text(&times)
+        .lines()
+        .filter_map(|l| l.rsplit_once(' ').and_then(|(name, s)| Some((name.to_string(), s.parse().ok()?))))
+        .collect();
+    // a script not timed yet is guessed at from its frames
+    let long = |script: &PathBuf| {
+        let guess = || text(script).lines().map(frames_of).sum::<u64>() as f32 * 0.004;
+        known.get(&name(script)).copied().unwrap_or_else(guess)
+    };
+    scripts.sort_by_cached_key(|script| std::cmp::Reverse((long(script) * 1000.0) as u64));
+    let all = scripts.len();
+    let (shown, quiet): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|s| pictures && takes_pictures(&text(s)));
+    let went = Mutex::new((0, known.clone()));
+    for (some, lanes, flags) in [(quiet, jobs, &["--no-pictures"][..]), (shown, 1, &[])] {
+        let ended = |i: usize, told: &str, code: Option<i32>, seconds: f32| {
+            let script: &PathBuf = &some[i];
+            let log = logs.join(format!("{}.log", name(script)));
+            let _ = std::fs::write(&log, told);
+            let mut line = format!("{} {} {seconds:.1}s", if code == Some(0) { "ok  " } else { "FAIL" }, script.display());
+            if code != Some(0) {
+                line += &format!(" ({})", log.display());
+                for why in why(told) {
+                    line += &format!("\n       {}", why.chars().take(200).collect::<String>());
+                }
+            }
+            println!("{line}");
+            let mut went = went.lock().expect("no panic while held");
+            went.0 += usize::from(code != Some(0));
+            went.1.insert(name(script), seconds);
+        };
+        side_by_side(&program, some.clone(), lanes, flags, &ended);
+    }
+    let (failed, took) = went.into_inner().expect("no panic while held");
+    let _ = std::fs::write(&times, took.iter().map(|(name, s)| format!("{name} {s:.1}\n")).collect::<String>());
+    if whole && failed == 0 && let Some(game) = game {
+        let _ = std::fs::write(&green, format!("{game}\n{engine_now}\n"));
+    }
+    let seconds = began.elapsed().as_secs_f32();
+    println!("{} of {all} scripts passed in {seconds:.0}s, {built:.0}s of it building", all - failed);
     i32::from(failed > 0)
 }
 
+/// What git says in `folder`; none if it cannot say.
+fn git(folder: &Path, args: &[&str]) -> Option<String> {
+    let said = std::process::Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
+    said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+/// What `folder` holds now, as a commit git can compare with later: HEAD, or one made of the work not
+/// yet committed, which leaves that work as it is. None where git cannot say.
+fn version(folder: &Path) -> Option<String> {
+    let mut made = git(folder, &["stash", "create"])?;
+    if made.trim().is_empty() {
+        made = git(folder, &["rev-parse", "HEAD"])?;
+    }
+    Some(made.trim().to_string())
+}
+
+/// The files in `folder` that differ from that commit, committed since or not, and those git does not
+/// follow yet; none where git cannot say.
+fn differs(folder: &Path, commit: &str) -> Option<Vec<String>> {
+    let known = git(folder, &["diff", "--name-only", "--relative", commit, "--"])?;
+    let new = git(folder, &["ls-files", "--others", "--exclude-standard"])?;
+    Some(known.lines().chain(new.lines()).map(String::from).collect())
+}
+
+/// Whether a file of the engine's folder goes into a game.
+fn in_the_engine(file: &str) -> bool {
+    file.starts_with("src/") || file == "Cargo.toml"
+}
+
+/// The scripts for these changed files; none for all of them. A script names the source files it
+/// covers on lines `# covers: farm chop` among its first, and a change no script covers runs all.
+fn covering(scripts: &[PathBuf], changed: &[String], read: impl Fn(&Path) -> String) -> Option<Vec<PathBuf>> {
+    let covers: Vec<String> = scripts
+        .iter()
+        .map(|script| {
+            let first = read(script);
+            let lines = first.lines().take_while(|l| l.starts_with('#'));
+            lines.filter_map(|l| l.strip_prefix("# covers:")).collect::<Vec<_>>().join(" ")
+        })
+        .collect();
+    let mut run = vec![false; scripts.len()];
+    for file in changed {
+        let path = Path::new(file);
+        // words and pictures change no run
+        if path.extension().is_some_and(|e| e == "md" || e == "png") {
+            continue;
+        }
+        // a script or its accepted warnings; what else is under `scripts` is not run
+        if path.starts_with("scripts") || path.file_stem().is_some_and(|s| s == "test") {
+            for (script, run) in scripts.iter().zip(&mut run) {
+                *run |= script.with_extension("") == path.with_extension("");
+            }
+            continue;
+        }
+        // src/houses/dress.rs is covered by `houses` or `dress`
+        let names: Vec<&str> =
+            path.strip_prefix("src").ok()?.iter().filter_map(|part| Path::new(part).file_stem()?.to_str()).collect();
+        let mut any = false;
+        for (words, run) in covers.iter().zip(&mut run) {
+            if words.split_whitespace().any(|word| names.contains(&word)) {
+                (*run, any) = (true, true);
+            }
+        }
+        if !any {
+            return None;
+        }
+    }
+    Some(scripts.iter().zip(run).filter(|(_, run)| *run).map(|(script, _)| script.clone()).collect())
+}
+
+fn takes_pictures(script: &str) -> bool {
+    let first = |line: &str| line.split('#').next().and_then(|code| code.split_whitespace().next()).map(String::from);
+    script.lines().any(|line| matches!(first(line).as_deref(), Some("look" | "shot")))
+}
+
+/// The lines of a failed run that say why, or else its last ones; 8 at most.
+fn why(told: &str) -> Vec<&str> {
+    let marks = ["fail ", "new warning", "worse warning", "cannot ", "line ", "no value"];
+    let says = |l: &&str| marks.iter().any(|mark| l.starts_with(mark)) || l.contains("panicked at");
+    let mut lines: Vec<&str> = told.lines().filter(says).take(8).collect();
+    if lines.is_empty() {
+        lines = told.lines().collect();
+        lines.drain(..lines.len().saturating_sub(8));
+    }
+    lines
+}
+
 fn usage() -> ! {
-    eprintln!("usage: wayfire new [--plugin] <folder>\n       wayfire test [cargo build arguments]\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
     std::process::exit(2);
 }
 
@@ -290,6 +465,53 @@ fn tools() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_runs_the_scripts_that_cover_it_and_an_unknown_one_all_of_them() {
+        let scripts: Vec<PathBuf> = ["scripts/farm.txt", "scripts/walk.txt"].map(PathBuf::from).to_vec();
+        let read = |script: &Path| match script.ends_with("farm.txt") {
+            true => "# covers: farm chop\n# a garden\nwait 1\n".into(),
+            false => "# a walk\nwait 1\n# covers: farm\n".into(),
+        };
+        let run = |changed: &[&str]| covering(&scripts, &changed.iter().map(|c| c.to_string()).collect::<Vec<_>>(), read);
+        assert_eq!(run(&["src/farm.rs", "NOTES.md"]), Some(vec![scripts[0].clone()]));
+        assert_eq!(run(&["src/chop/axe.rs", "scripts/walk.warnings"]), Some(scripts.clone()));
+        assert_eq!(run(&["scripts/long/day.txt"]), Some(Vec::new()));
+        assert_eq!(run(&["src/farm.rs", "src/main.rs"]), None, "a file no script covers");
+        assert_eq!(run(&["Cargo.toml"]), None);
+        assert!(takes_pictures("wait 1\n  look # round\n") && takes_pictures("shot a.png"));
+        assert!(!takes_pictures("# look\nwait 1\nstats"));
+    }
+
+    #[test]
+    fn what_changed_since_a_pass_is_seen_after_it_is_committed() {
+        let folder = std::env::temp_dir().join(format!("wayfire-green-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let run = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"];
+            assert!(git(&folder, &[&who[..], args].concat()).is_some(), "{args:?}");
+        };
+        let write = |text: &str| std::fs::write(folder.join("farm.rs"), text).unwrap();
+        run(&["init", "-q"]);
+        write("one");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "one"]);
+        let since = |was: &str| differs(&folder, was).expect("a repository");
+        let passed = version(&folder).unwrap();
+        assert_eq!(since(&passed), Vec::<String>::new());
+        write("two");
+        assert_eq!(since(&passed), ["farm.rs"]);
+        run(&["commit", "-qam", "two"]);
+        assert_eq!(since(&passed), ["farm.rs"], "committed, it still differs from what passed");
+        // a pass with work not yet committed is of that work
+        write("three");
+        let passed = version(&folder).unwrap();
+        assert_eq!(since(&passed), Vec::<String>::new());
+        write("two");
+        assert_eq!(since(&passed), ["farm.rs"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn a_notification_gets_no_reply_and_nonsense_an_error() {

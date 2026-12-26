@@ -6,7 +6,7 @@
 //! what a player would see go wrong. Only `--run` pays for it.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::parry::query::intersection_test;
@@ -93,6 +93,8 @@ pub(crate) struct Watch {
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
     gaits: HashMap<String, gait::Gait>,
+    /// The worst so far of each `slide` and `snap`, by kind and name: they are told only once.
+    pub(crate) worst: BTreeMap<(&'static str, String), f32>,
 }
 
 /// A warning to tell: its kind and the rest of its line.
@@ -731,6 +733,43 @@ mod tests {
             }
         });
         assert_eq!(run_script(snapped, "wait 200\nexpect warnings.snap > 0\nexpect warnings.slide 0"), 0);
+    }
+
+    #[test]
+    fn a_worse_slide_than_was_accepted_fails_and_an_equal_one_does_not() {
+        use crate::script::{Accept, run_file};
+        let folder = std::env::temp_dir().join(format!("wayfire-worse-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (script, list) = (folder.join("glide.txt"), folder.join("glide.warnings"));
+        std::fs::write(&script, "wait 200\n").unwrap();
+        // carried over the ground, its limbs going back by this share of the way
+        let glide = |back: f32| {
+            let mut world = rigs(&[("anna", 0.0, 0.0, 0.0)]);
+            let mut gone = 0.0;
+            world.on_step(move |w| {
+                gone += 0.02;
+                w.move_thing("anna", rapier3d::prelude::Pose::from_translation(Vec3::X * gone));
+                w.set_bones("anna", vec![Mat4::from_translation(Vec3::X * -gone * back); 5]);
+            });
+            world
+        };
+        let run = |back: f32, accept: Accept| {
+            (run_file(glide(back), &script, accept, true), std::fs::read_to_string(&list).unwrap_or_default())
+        };
+        let as_was = "slide a=anna 0.7\n".to_string();
+        assert_eq!(run(0.3, Accept::New), (0, as_was.clone()));
+        assert_eq!(run(0.3, Accept::No).0, 0, "the same");
+        assert_eq!(run(0.2, Accept::No).0, 0, "0.8 is within a fifth of it");
+        assert_eq!(run(0.0, Accept::No).0, 1, "1.0 is not");
+        // --accept raises nothing, and lowers what has got better
+        assert_eq!(run(0.0, Accept::Less), (1, as_was.clone()));
+        assert_eq!(run(0.2, Accept::Less), (0, as_was));
+        assert_eq!(run(0.4, Accept::Less), (0, "slide a=anna 0.6\n".into()));
+        // a line from before there were measures accepts any, and is given one
+        std::fs::write(&list, "slide a=anna\n").unwrap();
+        assert_eq!(run(0.0, Accept::No).0, 0);
+        assert_eq!(run(0.3, Accept::Less), (0, "slide a=anna 0.7\n".into()));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

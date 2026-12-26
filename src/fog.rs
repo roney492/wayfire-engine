@@ -198,7 +198,8 @@ impl World {
 
     /// A step of the fog: some look about, and once all have, what they found is so.
     pub(crate) fn look_about(&mut self) {
-        if self.fog.sight.is_empty() {
+        // (once there is a fog it goes on: the last to look about may have gone)
+        if self.fog.sight.is_empty() && self.fog.count == 0 {
             return;
         }
         let Some(ground) = &self.terrain else {
@@ -310,6 +311,10 @@ mod tests {
         world.remove_thing("anna");
         steps(&mut world, 20);
         assert!(!world.sees(0, there) && world.has_seen(0, there));
+        world.remove_thing("bert");
+        steps(&mut world, 20);
+        assert!(!world.sees(1, Vec3::new(0.0, 0.0, 20.0)), "nobody is left to look");
+        world.add_walker("bert", Vec3::new(0.0, 0.0, 20.0), 0.0);
         assert!(world.mistakes.is_empty());
         world.set_sight("carl", 0, 5.0);
         world.set_sight("bert", 32, 5.0);

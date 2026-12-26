@@ -77,40 +77,62 @@ fn every_metre(points: &[Vec2]) -> Vec<Vec2> {
 }
 
 /// How high the road's top is at each point of `line`: the ground smoothed, never steeper than
-/// `GRADE`, and clear of the water.
-fn profile(line: &[Vec2], ground: &[f32], water: f32) -> Vec<f32> {
-    let mut y: Vec<f32> = ground.iter().map(|&h| h.max(water + DECK)).collect();
+/// `GRADE`, clear of the water, and at the height of a road already there where it runs on one.
+fn profile(line: &[Vec2], ground: &[f32], water: f32, laid: &[Option<f32>]) -> Vec<f32> {
+    let mut y: Vec<f32> = ground.iter().zip(laid).map(|(&h, laid)| laid.unwrap_or(h.max(water + DECK))).collect();
     for _ in 0..3 {
         let was = y.clone();
-        for i in 1..y.len() - 1 {
+        for i in (1..y.len() - 1).filter(|&i| laid[i].is_none()) {
             let half = 10.min(i).min(was.len() - 1 - i);
             y[i] = was[i - half..=i + half].iter().sum::<f32>() / (2 * half + 1) as f32;
         }
     }
-    for i in (1..y.len()).chain((0..y.len() - 1).rev()).collect::<Vec<_>>() {
-        // going up the line first, then down it
-        let before = if i > 0 && y[i - 1].is_finite() { i - 1 } else { i + 1 };
+    // up the line, then back down it
+    let up = (1..y.len()).map(|i| (i, i - 1));
+    let down = (0..y.len() - 1).rev().map(|i| (i, i + 1));
+    for (i, before) in up.chain(down).filter(|&(i, _)| laid[i].is_none()) {
         let rise = GRADE * line[i].distance(line[before]);
         y[i] = y[i].clamp(y[before] - rise, y[before] + rise);
     }
-    for (y, &ground) in y.iter_mut().zip(ground) {
-        if ground < water + 0.2 {
-            *y = y.max(water + DECK);
-        }
+    for i in (0..y.len()).filter(|&i| laid[i].is_none() && ground[i] < water + 0.2) {
+        y[i] = y[i].max(water + DECK);
     }
     y
+}
+
+/// How far `p` is from the middle line of a deck, over the ground; far if it is past its ends.
+fn off_deck(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+    let (p, a, b) = (Vec2::new(p.x, p.z), Vec2::new(a.x, a.z), Vec2::new(b.x, b.z));
+    let along = (p - a).dot(b - a) / (b - a).length_squared().max(1e-6);
+    if (-0.1..=1.1).contains(&along) { p.distance(a.lerp(b, along)) } else { f32::MAX }
 }
 
 impl Terrain {
     /// Level the ground along `road` and remember it, to be painted and bridged by
     /// `World::set_terrain`. Where the ground is under `water` it is left, and a bridge goes over.
-    pub fn lay_road(&mut self, road: &Road, water: f32) {
+    /// Gives the line it took down the middle, its corners rounded, a point every metre or so.
+    pub fn lay_road(&mut self, road: &Road, water: f32) -> Vec<Vec2> {
         if road.points.len() < 2 {
-            return;
+            return Vec::new();
         }
         let line = every_metre(&road.points);
         let ground: Vec<f32> = line.iter().map(|p| self.height_at(p.x, p.y)).collect();
-        let top = profile(&line, &ground, water);
+        // where it runs on one laid before, over ground or deck, it goes at that one's height
+        let laid: Vec<Option<f32>> = line
+            .iter()
+            .zip(&ground)
+            .map(|(&p, &ground)| {
+                let deck = self.roads.bridges.iter().find_map(|&(a, b, width)| {
+                    let at = Vec3::new(p.x, 0.0, p.y);
+                    (off_deck(at, a, b) < width * 0.5).then(|| {
+                        let (from, to) = (Vec2::new(a.x, a.z), Vec2::new(b.x, b.z));
+                        a.y + (b.y - a.y) * ((p - from).dot(to - from) / (to - from).length_squared().max(1e-6)).clamp(0.0, 1.0)
+                    })
+                });
+                deck.or_else(|| self.road_near(p.x, p.y, 0.0).then_some(ground))
+            })
+            .collect();
+        let top = profile(&line, &ground, water, &laid);
         let (half, n) = (road.width * 0.5, self.cells as isize);
         // flat a little past the edges, so that no wheel hangs off a cell that slopes
         let flat = half + self.cell * 0.75;
@@ -133,7 +155,8 @@ impl Terrain {
         self.roads.level.resize(self.heights.len(), false);
         for (k, (d, i)) in near {
             let natural = self.heights[k];
-            if self.roads.level[k] || natural < water + 0.2 {
+            // the bed of a river is left, to be bridged; marsh and shore are filled
+            if self.roads.level[k] || natural < water - 0.3 {
                 continue;
             }
             if d <= flat {
@@ -146,8 +169,10 @@ impl Terrain {
         }
         self.paint(&line, road);
         // deck wherever the ground has fallen away beneath it
-        let hollow: Vec<bool> = line.iter().zip(&top).map(|(p, &y)| self.height_at(p.x, p.y) < y - 0.45).collect();
+        let under: Vec<f32> = line.iter().zip(&top).map(|(p, &y)| y - self.height_at(p.x, p.y)).collect();
+        let hollow: Vec<bool> = under.iter().map(|&d| d > 0.35).collect();
         let at = |i: usize| Vec3::new(line[i].x, top[i], line[i].y);
+        let old = self.roads.bridges.len();
         let mut i = 0;
         while i < line.len() {
             if !hollow[i] {
@@ -155,14 +180,27 @@ impl Terrain {
                 continue;
             }
             let end = (i..line.len()).find(|&j| !hollow[j]).unwrap_or(line.len());
-            let (from, to) = (i.saturating_sub(3), (end + 2).min(line.len() - 1));
+            let (mut from, mut to) = (i.saturating_sub(3), (end + 2).min(line.len() - 1));
+            // out to where the ground comes up to the deck, or its end would be a step to hit
+            while from > 0 && under[from] > 0.08 {
+                from -= 1;
+            }
+            while to < line.len() - 1 && under[to] > 0.08 {
+                to += 1;
+            }
             let spans = (to - from).div_ceil(4).max(1);
             for s in 0..spans {
                 let (a, b) = (from + (to - from) * s / spans, from + (to - from) * (s + 1) / spans);
-                self.roads.bridges.push((at(a), at(b), road.width));
+                let (a, b) = (at(a), at(b));
+                // one road run along another crosses by the deck that is there
+                let decked = |p: Vec3| self.roads.bridges[..old].iter().any(|d| off_deck(p, d.0, d.1) < 0.6);
+                if ![a, (a + b) * 0.5, b].into_iter().all(decked) {
+                    self.roads.bridges.push((a, b, road.width));
+                }
             }
-            i = end;
+            i = to.max(end);
         }
+        line
     }
 
     fn paint(&mut self, line: &[Vec2], road: &Road) {
@@ -221,26 +259,32 @@ impl Terrain {
     }
 
     /// A way for a road from `from` to `to` that keeps to gentle ground, crosses as little water
-    /// as it can, takes to a road already laid, and stays out of where `blocked` says.
+    /// as it can, takes to a road already laid, turns no sharper than a car can, and stays out of
+    /// where `blocked` says.
     pub fn route(&self, from: Vec2, to: Vec2, water: f32, blocked: impl Fn(Vec2) -> bool) -> Option<Vec<Vec2>> {
+        use rapier3d::glamx::IVec2;
+        // round in order, so that the difference of two is how far it turns, in eighths
+        const WAYS: [(i32, i32); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
         let half = self.half() - STEP;
         let n = (2.0 * half / STEP) as i32 + 1;
-        let square = |p: Vec2| ((p + half) / STEP).round().as_ivec2().clamp(rapier3d::glamx::IVec2::ZERO, rapier3d::glamx::IVec2::splat(n - 1));
-        let middle = |id: rapier3d::glamx::IVec2| id.as_vec2() * STEP - half;
-        let index = |id: rapier3d::glamx::IVec2| (id.y * n + id.x) as usize;
-        let (start, goal) = (square(from), square(to));
-        let mut cost = vec![f32::MAX; (n * n) as usize];
-        let mut back = vec![usize::MAX; (n * n) as usize];
+        let square = |p: Vec2| ((p + half) / STEP).round().as_ivec2().clamp(IVec2::ZERO, IVec2::splat(n - 1));
+        let middle = |id: IVec2| id.as_vec2() * STEP - half;
+        let place = |state: usize| IVec2::new((state / 9) as i32 % n, (state / 9) as i32 / n);
+        // where it is and the way it came there; 8 for the start, which may set off any way
+        let state = |id: IVec2, way: usize| (id.y * n + id.x) as usize * 9 + way;
+        let (start, goal) = (state(square(from), 8), square(to));
+        let mut cost = vec![f32::MAX; (n * n) as usize * 9];
+        let mut back = vec![usize::MAX; (n * n) as usize * 9];
         let mut waiting = BinaryHeap::new();
-        cost[index(start)] = 0.0;
-        waiting.push((Reverse(0u64), index(start)));
+        cost[start] = 0.0;
+        waiting.push((Reverse(0u64), start));
         while let Some((_, at)) = waiting.pop() {
-            let id = rapier3d::glamx::IVec2::new(at as i32 % n, at as i32 / n);
+            let (id, came) = (place(at), at % 9);
             if id == goal {
                 let mut way = vec![to];
                 let mut k = back[at];
-                while k != usize::MAX && k != index(start) {
-                    way.push(middle(rapier3d::glamx::IVec2::new(k as i32 % n, k as i32 / n)));
+                while k != usize::MAX && k != start {
+                    way.push(middle(place(k)));
                     k = back[k];
                 }
                 way.push(from);
@@ -249,9 +293,12 @@ impl Terrain {
             }
             let here = middle(id);
             let low = self.height_at(here.x, here.y);
-            for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1)] {
-                let next = id + rapier3d::glamx::IVec2::new(dx, dz);
-                if next.x < 0 || next.y < 0 || next.x >= n || next.y >= n {
+            for (heading, (dx, dz)) in WAYS.into_iter().enumerate() {
+                let turn = if came == 8 { 0 } else { (heading + 8 - came) % 8 };
+                let turn = turn.min(8 - turn);
+                let next = id + IVec2::new(dx, dz);
+                // a square's step on and then back the way it came is no road
+                if turn > 2 || next.x < 0 || next.y < 0 || next.x >= n || next.y >= n {
                     continue;
                 }
                 let there = middle(next);
@@ -268,8 +315,8 @@ impl Terrain {
                 if self.road_near(there.x, there.y, 0.0) {
                     step *= 0.35;
                 }
-                let new = cost[at] + step;
-                let k = index(next);
+                let new = cost[at] + step + [0.0, 2.0, 12.0][turn];
+                let k = state(next, heading);
                 if new < cost[k] {
                     (cost[k], back[k]) = (new, at);
                     let left = new + there.distance(to) * 0.6;
@@ -292,13 +339,13 @@ impl World {
     pub(super) fn build_bridges(&mut self) {
         let Some(terrain) = &self.terrain else { return };
         let spans = terrain.roads.bridges.clone();
-        for (a, b, width) in spans {
+        for (i, &(a, b, width)) in spans.iter().enumerate() {
             let way = b - a;
             let (length, middle) = (way.length(), (a + b) * 0.5);
             let turn = Quat::from_rotation_y(way.x.atan2(way.z)) * Quat::from_rotation_x(-(way.y / length.max(0.01)).asin());
             let wood = [0.1, 0.062, 0.035];
             let dark = [0.055, 0.035, 0.022];
-            let half = Vec3::new(width * 0.5 + 0.35, 0.1, length * 0.5 + 0.06);
+            let half = Vec3::new(width * 0.5 + 0.6, 0.1, length * 0.5 + 0.06);
             let mut build = Build::default();
             let at = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
             // planks, with the gaps between them showing as darker ones
@@ -311,6 +358,15 @@ impl World {
             let mut solids = vec![(Pose::from_translation(Vec3::new(0.0, -0.15, 0.0)), SharedShape::cuboid(half.x, 0.15, half.z))];
             for side in [1.0, -1.0] {
                 let x = side * (half.x - 0.08);
+                // no rail where it would stand in the way over another deck, as where roads fork
+                let in_the_way = [-0.5, 0.0, 0.5].into_iter().any(|k| {
+                    let p = middle + turn * Vec3::new(x, 0.0, length * k);
+                    spans.iter().enumerate().any(|(j, d)| j != i && off_deck(p, d.0, d.1) < d.2 * 0.5 - 0.2 && (p.y - d.0.y).abs() < 1.5)
+                });
+                if in_the_way {
+                    build.boxed(at(side * width * 0.35, -0.3, 0.0), Vec3::new(0.1, 0.12, half.z), dark);
+                    continue;
+                }
                 build.boxed(at(x, 0.82, 0.0), Vec3::new(0.06, 0.05, half.z), dark);
                 build.boxed(at(x, 0.42, 0.0), Vec3::new(0.035, 0.035, half.z), dark);
                 build.boxed(at(x, 0.42, -length * 0.5 + 0.1), Vec3::new(0.07, 0.45, 0.07), dark);

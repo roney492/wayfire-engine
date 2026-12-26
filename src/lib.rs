@@ -9,6 +9,7 @@ mod day;
 mod front;
 mod garment;
 mod hair;
+mod hand_pose;
 mod hands;
 mod hud;
 mod live;
@@ -26,6 +27,7 @@ mod ways;
 mod weather;
 mod window;
 mod world;
+mod wrists;
 
 pub use assets::{load_model, simplified};
 pub use front::{Front, logo, use_terminal};

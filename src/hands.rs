@@ -176,6 +176,21 @@ fn like_most(rest: &[Vertex], faces: &[[usize; 3]], picture: Option<&RgbaImage>)
     Some(Vertex { color: (Vec3::from_array(like.color) * short).to_array(), ..like })
 }
 
+/// The bones of one hand, and the way it lies as the model stands.
+#[allow(dead_code)] // `upper` is for the wrists' own module
+pub(crate) struct HandBones {
+    pub upper: usize,
+    pub fore: usize,
+    pub hand: usize,
+    /// Thumb first, each from its root to its tip.
+    pub fingers: [[usize; 4]; 5],
+    /// Unit: from the wrist to the knuckles, from the index finger to the little one, and out of
+    /// the palm.
+    pub along: Vec3,
+    pub across: Vec3,
+    pub palm: Vec3,
+}
+
 /// `list` without what `kept` is false for.
 fn keep<T>(list: &mut Vec<T>, kept: &[bool]) {
     let mut next = kept.iter();
@@ -194,7 +209,7 @@ impl Skin {
         let picture = material.and_then(|m| (world.materials[m].color)());
         let bare: Vec<bool> = self.rest.iter().map(|v| bare(Vec3::from_array(v.pos))).collect();
         let tone = self.tone(&world.meshes[self.mesh].indices, &bare, picture.as_ref());
-        ["Left", "Right"].into_iter().filter(|side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count()
+        (0..2).filter(|&side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count()
     }
 
     /// The usual colour of the faces whose corners are all `bare`, and a vertex of theirs that comes
@@ -208,25 +223,36 @@ impl Skin {
         like_most(&self.rest, &faces, picture)
     }
 
-    fn remake_hand(&mut self, world: &mut World, side: &str, picture: Option<&RgbaImage>, tone: Option<Vertex>) -> Option<()> {
-        let find = |name: String| self.bones.iter().position(|b| b.name.ends_with(&name));
-        let hand = find(format!("{side}Hand"))?;
+    /// `side` 0 is the left hand and 1 the right; none unless its bones are named as Mixamo names
+    /// them.
+    pub(crate) fn hand_bones(&self, side: usize) -> Option<HandBones> {
+        let name = ["Left", "Right"][side];
+        let find = |end: String| self.bones.iter().position(|b| b.name.ends_with(&end));
+        let hand = find(format!("{name}Hand"))?;
         let fore = self.bones[hand].parent?;
-        let mut chains = [[0; 4]; 5];
-        for (chain, finger) in chains.iter_mut().zip(FINGERS) {
+        let mut fingers = [[0; 4]; 5];
+        for (chain, finger) in fingers.iter_mut().zip(FINGERS) {
             for (k, bone) in chain.iter_mut().enumerate() {
-                *bone = find(format!("{side}Hand{finger}{}", k + 1))?;
+                *bone = find(format!("{name}Hand{finger}{}", k + 1))?;
             }
         }
         let joint = |b: usize| self.bones[b].rest;
 
-        // the hand's own frame: along it, across it from index to little finger, out of its back
         let root = joint(hand);
-        let knuckles = chains[1..].iter().map(|c| joint(c[0])).sum::<Vec3>() / 4.0;
+        let knuckles = fingers[1..].iter().map(|c| joint(c[0])).sum::<Vec3>() / 4.0;
         let along = (knuckles - root).try_normalize()?;
-        let across = joint(chains[4][0]) - joint(chains[1][0]);
+        let across = joint(fingers[4][0]) - joint(fingers[1][0]);
         let across = (across - along * across.dot(along)).try_normalize()?;
-        let dorsal = along.cross(across) * if side == "Left" { 1.0 } else { -1.0 };
+        let palm = -along.cross(across) * if side == 0 { 1.0 } else { -1.0 };
+        let upper = self.bones[fore].parent.unwrap_or(fore);
+        Some(HandBones { upper, fore, hand, fingers, along, across, palm })
+    }
+
+    fn remake_hand(&mut self, world: &mut World, side: usize, picture: Option<&RgbaImage>, tone: Option<Vertex>) -> Option<()> {
+        let HandBones { fore, hand, fingers: chains, along, across, palm, .. } = self.hand_bones(side)?;
+        let joint = |b: usize| self.bones[b].rest;
+        // the hand's own frame: along it, across it from index to little finger, out of its back
+        let (root, dorsal) = (joint(hand), -palm);
         // a point as (across, out of the back, along)
         let local = |p: Vec3| Vec3::new((p - root).dot(across), (p - root).dot(dorsal), (p - root).dot(along));
         let placed = |x: f32, y: f32, z: f32| root + across * x + dorsal * y + along * z;
@@ -259,7 +285,7 @@ impl Skin {
             })
             .collect();
         let wrist = skin.iter().map(|v| v.0.z).fold(f32::MAX, f32::min);
-        let knuckle = local(knuckles).z;
+        let knuckle = (chains[1..].iter().map(|c| local(joint(c[0])).z).sum::<f32>()) / 4.0;
         let span = knuckle - wrist;
         if skin.is_empty() || span <= 0.0 {
             return None;

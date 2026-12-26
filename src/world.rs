@@ -803,6 +803,11 @@ fn fixed_groups() -> InteractionGroups {
     InteractionGroups::new(FIXED, Group::ALL, InteractionTestMode::And)
 }
 
+/// Metres that the two of a pair are into each other.
+fn depth_of(pair: &ContactPair) -> f32 {
+    pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max)
+}
+
 /// A yaw as degrees from -180 to 180.
 fn degrees(yaw: f32) -> f32 {
     (yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
@@ -2600,6 +2605,19 @@ impl World {
         self.physics.bodies[body].set_next_kinematic_translation(next);
     }
 
+    /// Metres that the walker or thing of this name was, at the last step, into whatever else is solid,
+    /// the ground aside: a clip is more than 3 cm of it for more than a frame or two.
+    pub fn how_far_in(&self, name: &str) -> f32 {
+        let Some(me) = self.names.iter().position(|n| n == name) else { return 0.0 };
+        // (what has been taken away since is in its pairs until the next step)
+        let whose = |c: ColliderHandle| self.physics.colliders.get(c).map(|c| c.user_data as usize);
+        let mine = self.physics.contact_pairs().filter(|pair| {
+            let both = [whose(pair.collider1), whose(pair.collider2)];
+            both.contains(&Some(me)) && !both.contains(&None) && !(self.ground.is_some() && both.contains(&self.ground))
+        });
+        mine.map(depth_of).fold(0.0, f32::max)
+    }
+
     fn check_clips(&mut self) {
         let mut now: BTreeMap<(usize, usize), f32> = BTreeMap::new();
         let mut note = |a: usize, b: usize, depth: f32| {
@@ -2607,7 +2625,7 @@ impl World {
             *worst = worst.max(depth);
         };
         for pair in self.physics.contact_pairs() {
-            let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max);
+            let depth = depth_of(pair);
             if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;

@@ -346,6 +346,31 @@ impl Terrain {
         (at + normal * push, much, normal, 1.0 + (lumps * 1.1).clamp(-0.45, 0.25) * much)
     }
 
+    /// See `World::relief_at`. `fine` cells are drawn in pieces; else a cell is its two triangles,
+    /// moved only at their corners.
+    fn relief(&self, x: f32, z: f32, fine: bool) -> f32 {
+        let (u, v) = ((x + self.half()) / self.cell, (z + self.half()) / self.cell);
+        let off = |u: f32, v: f32| {
+            let (drawn, _, normal, _) = self.crag(u, v);
+            let (x, z) = (u * self.cell - self.half(), v * self.cell - self.half());
+            (drawn - Vec3::new(x, self.height_at(x, z), z)).dot(normal)
+        };
+        if fine {
+            return off(u, v);
+        }
+        let top = self.cells as f32 - 0.001;
+        let (u, v) = (u.clamp(0.0, top), v.clamp(0.0, top));
+        let (i, j) = (u.floor(), v.floor());
+        let (a, b) = (u - i, v - j);
+        if a + b <= 1.0 {
+            let near = off(i, j);
+            near + (off(i + 1.0, j) - near) * a + (off(i, j + 1.0) - near) * b
+        } else {
+            let far = off(i + 1.0, j + 1.0);
+            far + (off(i, j + 1.0) - far) * (1.0 - a) + (off(i + 1.0, j) - far) * (1.0 - b)
+        }
+    }
+
     fn mesh(&self) -> Mesh {
         let side = self.cells + 1;
         let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
@@ -1280,6 +1305,13 @@ impl World {
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
+    }
+
+    /// How far the drawn ground stands off the solid ground here, along the way it faces: steep
+    /// ground is drawn broken, mostly set back, while what is walked and climbed on stays flat. A
+    /// hand or foot put on a rock face adds this to be seen touching it. 0 on level ground.
+    pub fn relief_at(&self, x: f32, z: f32) -> f32 {
+        self.terrain.as_ref().map_or(0.0, |t| t.relief(x, z, self.graphics == Graphics::High))
     }
 
     /// The height of whatever solid is under a point, the player aside: ground, a step, a crate.
@@ -2568,6 +2600,15 @@ mod tests {
         }
         assert!(off > 0.2, "the slope is still a plane: {off}");
         assert!(flat == 0.0, "the flat moved: {flat}");
+        // what takes hold of the face is told where it is drawn: at a grid point, the same both ways
+        for (k, v) in mesh.vertices.iter().take(65 * 65).enumerate() {
+            let (x, z) = ((k % 65) as f32 * 2.0 - 64.0, (k / 65) as f32 * 2.0 - 64.0);
+            let drawn = (Vec3::from_array(v.pos) - Vec3::new(x, ground.height_at(x, z), z)).length();
+            for fine in [true, false] {
+                let told = ground.relief(x, z, fine).abs();
+                assert!((told - drawn).abs() < 0.01, "at {x} {z}: told {told}, drawn {drawn}");
+            }
+        }
         // every cell is there both ways, and drawn plain it costs no more than before
         assert_eq!(mesh.chunks.iter().map(|c| c.coarse.len()).sum::<usize>(), 64 * 64 * 6);
         assert!(mesh.chunks.iter().any(|c| c.indices.len() > c.coarse.len()));

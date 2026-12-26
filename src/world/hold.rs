@@ -53,6 +53,8 @@ enum Kind {
     Both,
     /// A tool, in one.
     Hand(wield::Grip),
+    /// So long a ladder, at one's side.
+    Ladder(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -134,6 +136,7 @@ impl Held {
         match self.kind {
             Kind::Both => self.at(feet, face, NEAR, self.high()),
             Kind::Hand(grip) => grip.at_rest(feet, face),
+            Kind::Ladder(long) => ladder::carried(long, feet, face),
         }
     }
 
@@ -234,10 +237,13 @@ impl World {
             return None;
         }
         let w = self.walker(who)?;
-        if w.held || w.climbing.is_some() || self.swimming(who).is_some() {
+        if w.held || w.climbing.is_some() || self.on_ladder(who).is_some() || self.swimming(who).is_some() {
             return None;
         }
         let feet = self.feet_of(w);
+        if let Some(&long) = self.ladders.long.get(name) {
+            return self.reach_ladder(feet, w.facing, name, long);
+        }
         let thing = self.things.iter().find(|t| t.name == name)?;
         let body = &self.physics.bodies[thing.body];
         // what is pinned, or in other hands, is not loose; and what is well off is not looked at
@@ -312,19 +318,35 @@ impl World {
         let turn = ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter;
         let grips = grips_on(&self.meshes[mesh], local, middle, half, turn);
         let mass = self.physics.bodies[body].mass();
-        let kind = self.hands.tools.get(name).map_or(Kind::Both, |&grip| Kind::Hand(grip));
+        let kind = match (self.ladders.long.get(name), self.hands.tools.get(name)) {
+            (Some(&long), _) => Kind::Ladder(long),
+            (_, Some(&grip)) => Kind::Hand(grip),
+            _ => Kind::Both,
+        };
         self.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, true);
         for &c in self.physics.bodies[body].colliders() {
             // so that the clip check sees it meet a wall, which it should not
             self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::all());
         }
         self.hands.flying.retain(|f| f.body != body);
-        // a tool is small enough to pass what its holder passes
+        // a tool is small enough to pass what its holder passes, and a ladder is not met while it is
+        // being raised or laid down
         if !matches!(kind, Kind::Both) {
             for &c in self.physics.bodies[body].colliders() {
                 self.physics.colliders[c].set_enabled(false);
             }
         }
+        // a ladder wants room: they turn until it has some
+        if let Kind::Ladder(long) = kind
+            && let Some(i) = self.walkers.iter().position(|w| w.name == who)
+        {
+            let (holder, facing, feet) = (self.walkers[i].body, self.walkers[i].facing, self.feet_of(&self.walkers[i]));
+            let quarter = std::f32::consts::FRAC_PI_2;
+            let room = |turn: &f32| !self.load_blocked(body, holder, ladder::carried(long, feet, facing + turn), false);
+            let turn = [0.0, quarter, -quarter, 2.0 * quarter].into_iter().find(room).unwrap_or(0.0);
+            self.walkers[i].facing = facing + turn;
+        }
+        let face = self.walker(who).map_or(face, |w| w.facing);
         let held = Held { who: who.into(), name: name.into(), body, doing, kind, from, middle, half, turn, grips, mass, face };
         self.hands.held.push(held);
         true
@@ -341,7 +363,8 @@ impl World {
         Some(h.grips.map(|(point, out)| (at * point, at.rotation * out)))
     }
 
-    /// Where the right hand of one who holds a tool is closed on it, and the way the haft goes.
+    /// Where the right hand of one who carries a tool or a ladder is closed on it, and the way the
+    /// haft or the rail there goes.
     pub fn hand_grip(&self, who: &str) -> Option<(Vec3, Vec3)> {
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let at = *self.physics.bodies[h.body].position();
@@ -351,6 +374,8 @@ impl World {
                 let (hand, head) = grip.ends(at);
                 Some((hand, (head - hand).normalize_or_zero()))
             }
+            // its upper rail, by the hip
+            Kind::Ladder(long) => Some((at * Vec3::new(0.22, long * 0.5 - 0.1, 0.0), at.rotation * Vec3::Y)),
         }
     }
 
@@ -401,6 +426,9 @@ impl World {
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let w = self.walker(who)?;
         let feet = self.feet_of(w);
+        if let Kind::Ladder(long) = h.kind {
+            return self.lean_place(long, h.body, w.body, feet, w.facing).or_else(|| self.lay_place(h.body, w.body, feet, w.facing));
+        }
         if let Some(at) = self.place_seen(h, w.body, feet, w.facing) {
             return Some(at);
         }
@@ -433,6 +461,11 @@ impl World {
             return false;
         };
         (h.from, h.doing) = (*self.physics.bodies[h.body].position(), Doing::Lower(0.0, to));
+        if matches!(h.kind, Kind::Ladder(_)) {
+            for &c in self.physics.bodies[h.body].colliders() {
+                self.physics.colliders[c].set_enabled(false);
+            }
+        }
         true
     }
 
@@ -449,7 +482,8 @@ impl World {
     /// hands are not ready.
     pub fn throw_held(&mut self, who: &str) -> bool {
         let (yaw, pitch, energy) = (self.camera.yaw, self.camera.pitch, self.throw_energy);
-        let Some(h) = self.hands.held.iter_mut().find(|h| h.who == who && matches!(h.doing, Doing::Carry)) else {
+        let ready = |h: &&mut Held| h.who == who && matches!(h.doing, Doing::Carry) && !matches!(h.kind, Kind::Ladder(_));
+        let Some(h) = self.hands.held.iter_mut().find(ready) else {
             return false;
         };
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
@@ -531,7 +565,7 @@ impl World {
 
     /// Whether what is held would be, at `at`, in something that does not give way: what never moves,
     /// or somebody; and with `loose` anything loose too.
-    fn load_blocked(&self, body: RigidBodyHandle, holder: RigidBodyHandle, at: Pose, loose: bool) -> bool {
+    pub(super) fn load_blocked(&self, body: RigidBodyHandle, holder: RigidBodyHandle, at: Pose, loose: bool) -> bool {
         let stops = |_: ColliderHandle, c: &Collider| {
             let parent = c.parent();
             c.collision_groups().test(loose_groups())
@@ -587,13 +621,17 @@ impl World {
         let high = h.high();
         if matches!(h.doing, Doing::Lift(_) | Doing::Carry) && !matches!(h.kind, Kind::Hand(_)) {
             let mut face = self.walkers[i].facing;
-            let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.carried(to - down, face), false);
+            // a pot shoves what is loose out of its way; a ladder is long, and stops at a drum or a crate
+            let loose = matches!(h.kind, Kind::Ladder(_));
+            let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.carried(to - down, face), loose);
             if blocked(self, next, face) {
                 if !blocked(self, now, h.face) {
                     // the load stops them short of walls and people: they slide along if they can, or
                     // turn it aside, as little as will do, to get it by a post or a door frame
                     let slides = [(Vec3::new(next.x, next.y, now.z), face), (Vec3::new(now.x, next.y, next.z), face), (next, h.face)];
-                    let aside = [0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7].map(|turn| (next, h.face + turn));
+                    // (a ladder is not: walked into a wall end on, it stays end on, to be leaned there)
+                    let turns: &[f32] = if matches!(h.kind, Kind::Ladder(_)) { &[] } else { &[0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7] };
+                    let aside = turns.iter().map(|turn| (next, h.face + turn));
                     let mut ways = slides.into_iter().chain(aside).chain([(now, face)]);
                     (next, face) = ways.find(|&(to, f)| !blocked(self, to, f)).unwrap_or((now, h.face));
                 } else {
@@ -612,22 +650,37 @@ impl World {
             h.face = face;
         }
         let (feet, face) = (next - down, self.walkers[i].facing);
+        // a ladder is slower to raise and to lay down than a pot
+        let slow = if matches!(h.kind, Kind::Ladder(_)) { 3.2 } else { 1.0 };
         let pose = match h.doing {
             Doing::Lift(t) => {
-                let t = t + DT;
+                let t = t + DT / slow;
                 h.doing = if t < LIFT { Doing::Lift(t) } else { Doing::Carry };
-                part(h.from, h.carried(feet, face), t / LIFT)
+                if let Kind::Ladder(long) = h.kind {
+                    if t >= LIFT {
+                        for &c in self.physics.bodies[h.body].colliders() {
+                            self.physics.colliders[c].set_enabled(true);
+                        }
+                    }
+                    ladder::raised(h.carried(feet, face), long, h.from, 1.0 - t / LIFT)
+                } else {
+                    part(h.from, h.carried(feet, face), t / LIFT)
+                }
             }
             Doing::Carry => h.carried(feet, face),
             Doing::Lower(t, to) => {
-                let t = t + DT;
+                let t = t + DT / slow;
                 if t >= LOWER {
                     self.physics.bodies[h.body].set_position(to, true);
                     self.free(h.body, Vec3::ZERO);
+                    self.stand_ladder(&h.name);
                     return false;
                 }
                 h.doing = Doing::Lower(t, to);
-                part(h.from, to, t / LOWER)
+                match h.kind {
+                    Kind::Ladder(long) => ladder::raised(h.from, long, to, t / LOWER),
+                    _ => part(h.from, to, t / LOWER),
+                }
             }
             Doing::Swing(t, aim, last, mut met) => {
                 let Kind::Hand(grip) = h.kind else { unreachable!("only a tool is swung") };

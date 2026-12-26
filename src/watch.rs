@@ -355,6 +355,8 @@ impl Watch {
                     || world.is_person(thing.body)
                     // one that has been thrown at somebody is meant to meet them
                     || world.flies(thing.body)
+                    // whoever is on a ladder goes between its rails to step off its top
+                    || world.on_ladder(person.name) == Some(thing.name.as_str())
                 {
                     continue;
                 }

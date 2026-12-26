@@ -21,11 +21,13 @@ use crate::ways::Ways;
 
 mod furnish;
 mod hold;
+mod ladder;
 mod mover;
 mod swim;
 mod wield;
 pub use mover::{Mover, Stride};
 pub use swim::Swim;
+pub use ladder::Rungs;
 
 /// Metres between two people within which they are kept apart by `beside`.
 const BESIDE: f32 = 0.25;
@@ -931,6 +933,7 @@ pub struct World {
     hands: hold::Hands,
     /// Drawers and cupboards.
     stores: Vec<furnish::Store>,
+    ladders: ladder::Ladders,
     /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
     pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
@@ -1275,7 +1278,8 @@ impl World {
         self.walkers
             .iter()
             .map(|w| {
-                let (climbing, swimming) = (w.climbing.is_some(), self.swimming(&w.name).is_some());
+                let climbing = w.climbing.is_some() || self.on_ladder(&w.name).is_some();
+                let swimming = self.swimming(&w.name).is_some();
                 let middle = self.physics.bodies[w.body].translation();
                 let limbs = if climbing || swimming {
                     w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
@@ -1765,9 +1769,14 @@ impl World {
     /// Whether a person `radius` wide could stand with their feet at `feet`: nothing solid from knee
     /// to head. People and hinged things are not counted. Nothing is found before the first step.
     pub fn room_at(&self, feet: Vec3, radius: f32) -> bool {
+        self.room_but(feet, radius, None)
+    }
+
+    /// `room_at`, with the body `but` not counted.
+    fn room_but(&self, feet: Vec3, radius: f32, but: Option<RigidBodyHandle>) -> bool {
         let solid = |c: ColliderHandle, collider: &Collider| {
             let swings = collider.parent().is_some_and(|b| self.hinges.iter().any(|h| h.body == b));
-            !swings && !self.is_walker(c) && !self.in_hands(collider)
+            !swings && !self.is_walker(c) && !self.in_hands(collider) && but.is_none_or(|b| collider.parent() != Some(b))
         };
         let filter = QueryFilter::default().predicate(&solid);
         let person = Capsule::new(Vec3::Y * (0.35 + radius), Vec3::Y * (1.7 - radius), radius);
@@ -1871,6 +1880,7 @@ impl World {
                 self.still += 1;
             }
         }
+        self.stand_ladder(name);
         true
     }
 
@@ -2342,7 +2352,7 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
-        if self.swim(i, &order) {
+        if self.swim(i, &order) || self.climb_ladder(i, &order) {
             return;
         }
         // water drags at whoever wades: under half their pace with it up to the chest
@@ -2497,7 +2507,7 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max);
-            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) {
+            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -2658,7 +2668,7 @@ impl World {
             }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
-            "climbing" => return self.walker(thing).map(|w| w.climbing.is_some() as u8 as f32),
+            "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),

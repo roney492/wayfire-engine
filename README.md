@@ -131,6 +131,19 @@ engine's lock file, so what is built already is not built again, and it builds w
 has. An installed `wayfire` makes a game that fetches the engine from this repository instead: its first build
 needs the network, takes a few minutes and fills its own `target` folder.
 
+## Android
+
+```sh
+wayfire apk --run              # build, sign with the debug key, install over adb and start
+wayfire apk --keystore game.keystore --alias game --password-file key.txt   # to give out
+```
+
+It needs the Android SDK with an NDK, a JDK, and `rustup target add aarch64-linux-android`. The game's
+library says where it starts, `wayfire_engine::android_main!(build);`, and `Cargo.toml` what is
+packed; see the top of `cli/src/apk.rs`. A finger is the mouse, `touches()` gives all of them, and the
+back button is `Escape`. `--emulator` makes one for an x86_64 emulator instead. It makes an APK, not
+the bundle (`.aab`) that Google Play asks of a new app.
+
 ## Tests that answer in text
 
 ```text
@@ -426,6 +439,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `turn 90` | turn right, in degrees |
 | `mouse 640 360` | move the pointer there, in the units of the screen; `MouseLeft 1` clicks |
 | `wheel -1` | turn the wheel a notch towards you; takes a frame |
+| `touch 1 400 300`, `touch 1 off` | finger 1 on a touch screen there, or lifted; the first finger is also the mouse |
 | `stick left 0 -1`, `stick right 1 0` | push a stick, right and up positive, until told otherwise |
 | `read` | each line of text and each picture on screen: where, how big and what it says or is named |
 | `close` | what the window's close button does: one last step, then no more |

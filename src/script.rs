@@ -58,6 +58,8 @@ pub(crate) enum Step {
     ExpectImage { line: usize, name: String, there: bool },
     /// The pointer, a stick (0 left, 1 right) and the wheel, as a hand would move them.
     Mouse(Option<Vec2>),
+    /// A finger on a touch screen, down or moved to here, or with none lifted.
+    Touch(u64, Option<Vec2>),
     Stick(usize, Vec2),
     Wheel(f32),
     /// The mouse moved, in its own counts, which turns the camera.
@@ -172,6 +174,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["read"] => Step::Read,
             ["close"] => Step::Close,
             ["mouse", "off"] => Step::Mouse(None),
+            ["touch", id, "off"] => Step::Touch(id.parse().map_err(|_| bad())?, None),
+            ["touch", id, x, y] => Step::Touch(id.parse().map_err(|_| bad())?, Some(Vec2::new(number(x)?, number(y)?))),
             ["mouse", x, y] => Step::Mouse(Some(Vec2::new(number(x)?, number(y)?))),
             ["drag", x, y] => Step::Drag(Vec2::new(number(x)?, number(y)?)),
             ["tap", key] if is_key(key) => Step::Tap(key.to_string()),
@@ -777,6 +781,7 @@ fn play_noting(
                 world.tell(name, what);
             }
             Step::Mouse(at) => world.mouse = *at,
+            Step::Touch(id, at) => world.touch(*id, *at),
             Step::Drag(by) => world.drag_new += *by,
             Step::Tap(key) => {
                 world.release(key);

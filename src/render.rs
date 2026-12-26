@@ -703,6 +703,9 @@ impl Renderer {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             // so that `stats` can say what each pass took, on the cards that tell
             required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            // a phone's card may have less than is asked for by default, so ask for what it has
+            #[cfg(target_os = "android")]
+            required_limits: adapter.limits(),
             ..Default::default()
         };
         let (device, queue) =

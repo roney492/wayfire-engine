@@ -220,7 +220,7 @@ impl World {
 
     /// Where something of this box can stand in the drawer or cupboard `i`, clear of what is there:
     /// toward the front first, upright, turned along the width if it must be.
-    fn spot(&self, i: usize, middle: Vec3, half: Vec3) -> Option<Pose> {
+    fn spot(&self, i: usize, middle: Vec3, half: Vec3, held: Quat) -> Option<Pose> {
         let s = &self.stores[i];
         let base = self.base(i);
         let taken: Vec<(Vec3, Vec3)> = s
@@ -233,9 +233,14 @@ impl World {
                 Some((*at * middle, size))
             })
             .collect();
+        // turned as little as may be from how it is held, so that hands on it need not go round it
+        let mut quarters = [0.0, 1.0, 2.0, 3.0].map(|n: f32| n * std::f32::consts::FRAC_PI_2);
+        let off = |quarter: f32| Quat::from_rotation_y(quarter).angle_between(held);
+        quarters.sort_by(|&a, &b| off(a).total_cmp(&off(b)));
         // a drawer's things go at the front of it, which comes out of the furniture
-        for quarter in [0.0f32, std::f32::consts::FRAC_PI_2] {
-            let (ix, iz) = if quarter == 0.0 { (half.x, half.z) } else { (half.z, half.x) };
+        for quarter in quarters {
+            let across = (quarter / std::f32::consts::FRAC_PI_2) as u32 % 2 == 1;
+            let (ix, iz) = if across { (half.z, half.x) } else { (half.x, half.z) };
             let (spare_x, spare_z) = (s.half.x - ix, s.half.z - iz);
             if spare_x < -0.005 || spare_z < -0.005 || half.y * 2.0 > s.half.y {
                 continue;
@@ -262,7 +267,7 @@ impl World {
         let Some(i) = self.store(store) else { return false };
         let Some(found) = self.things.iter().find(|t| t.name == thing) else { return false };
         let (middle, half) = self.box_of(found);
-        let Some(at) = self.spot(i, middle, half) else { return false };
+        let Some(at) = self.spot(i, middle, half, Quat::IDENTITY) else { return false };
         self.take_from_hands(thing);
         self.keep(i, thing, at);
         true
@@ -304,7 +309,9 @@ impl World {
             return Err("Open it first.");
         }
         let (middle, half) = self.held_box(who).ok_or("Your hands are empty.")?;
-        let at = self.spot(i, middle, half).ok_or("That won't go in there.")?;
+        let turned = self.holding(who).and_then(|held| self.thing_pose(held)).map(|p| p.rotation);
+        let held = self.base(i).rotation.inverse() * turned.unwrap_or_default();
+        let at = self.spot(i, middle, half, held).ok_or("That won't go in there.")?;
         let s = &self.stores[i];
         // in from above to a drawer, from the front to a cupboard
         let way = match s.drawer {

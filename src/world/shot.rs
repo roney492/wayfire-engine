@@ -334,6 +334,18 @@ impl World {
         }
     }
 
+    /// The flash, smoke and light of a gun going off at `at`, pointing `way`.
+    pub fn muzzle_flash(&mut self, at: Vec3, way: Vec3) {
+        let way = way.normalize_or_zero();
+        self.scatter("flash", at, way * 4.0);
+        self.scatter("smoke", at, way * 0.7);
+        if let Some((_, was)) = self.harm.flash.replace((self.frame, at)) {
+            self.lamps.retain(|l| l.at != was);
+        }
+        let round = Vec3::splat(5.0);
+        self.lamps.push(Lamp { at, color: [7.0, 4.2, 1.6], reach: 5.0, room: [at - round, at + round], sky: 1.0 });
+    }
+
     /// Let go one of the kinds of bits a shot throws up: `chips`, `grit`, `soil`, `dust`, `sparks`,
     /// `shards`, `crock`, `drops`, `leaves`, `twigs`, `fluff`, `smoke`, `flash` or `birds`, from `from`
     /// and thrown `way` metres a second.
@@ -400,6 +412,56 @@ mod tests {
         world.add_walker("bob", Vec3::new(-2.0, 0.0, 4.0), 0.0);
         world.add_player(Vec3::ZERO, 0.0);
         world
+    }
+
+    #[test]
+    fn a_posed_body_is_met_on_its_skin_and_the_part_is_named() {
+        let mut world = range();
+        let (bones, skin) = crate::body::tests::rig();
+        let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
+        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
+        mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
+        let mesh = world.add_mesh(mesh);
+        world.add_static("anna", mesh, Mat4::from_translation(Vec3::new(5.0, 0.0, 4.0)), None);
+        // the arm let down by the side from the shoulder
+        let at = Mat4::from_translation(bones[1].rest);
+        let down = at * Mat4::from_rotation_z((-90f32).to_radians()) * at.inverse();
+        world.set_bones("anna", vec![Mat4::IDENTITY, down, down, down, down]);
+        world.on_step(|w| {
+            let from = Vec3::new(5.0, 1.2, 0.0);
+            let part = |w: &World, x: f32, y: f32| {
+                let hit = w.shoot("player", from, Vec3::new(x, y, 4.0) - from, 50.0);
+                hit.filter(|h| h.name == "anna" && h.matter == Matter::Flesh).map(|h| h.part)
+            };
+            let chest = part(w, 5.0, 1.2).is_some_and(|p| p.ends_with("Spine"));
+            w.report("chest", f32::from(u8::from(chest)));
+            let arm = part(w, 5.16, 1.0).is_some_and(|p| p.ends_with("ForeArm"));
+            w.report("arm", f32::from(u8::from(arm)));
+            // where the arm was as the model was made there is now nothing
+            w.report("air", f32::from(u8::from(part(w, 5.6, 1.4).is_none())));
+        });
+        assert_eq!(run_script(world, "wait 5\nexpect chest 1\nexpect arm 1\nexpect air 1"), 0);
+    }
+
+    #[test]
+    fn a_script_aims_over_the_shoulder_and_what_is_in_the_middle_is_shot() {
+        let mut world = range();
+        world.on_step(|w| {
+            w.camera.aside = 0.5;
+            if w.pressed("MouseLeft") {
+                let (eye, way) = w.aim();
+                let jug = w.shoot("player", eye, way, 50.0).is_some_and(|hit| hit.name == "jug");
+                w.report("jug", f32::from(u8::from(jug)));
+                w.muzzle_flash(Vec3::new(0.3, 1.4, 0.3), way);
+                w.report("lamps", w.lamps.len() as f32);
+            }
+            if w.frame == 50 {
+                w.report("out", w.lamps.len() as f32);
+            }
+        });
+        let script = "wait 10\naim 2.0 1.0 3.85\nwait 2\nMouseLeft 1\nwait 1\nexpect jug 1\nexpect lamps 1\n\
+                      expect shot_flash.drops > 1\nwait 45\nexpect out 0";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

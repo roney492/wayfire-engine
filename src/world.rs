@@ -733,11 +733,15 @@ pub struct Camera {
     pub height: f32,
     /// Where it is and what it looks at, in place of following the player.
     pub fixed: Option<(Vec3, Vec3)>,
+    /// Metres it stands to the right of the player, as over a shoulder to aim.
+    pub aside: f32,
+    /// How many times nearer things look, as through a sight: 1 is the eye's own.
+    pub zoom: f32,
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None }
+        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0 }
     }
 }
 
@@ -2943,6 +2947,9 @@ impl World {
         };
         let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        // over the shoulder, but not through a wall that is at it
+        let right = Vec3::new(-yaw.cos(), 0.0, yaw.sin()) * camera.aside.signum();
+        let target = if camera.aside == 0.0 { target } else { target + right * self.clear_behind(target, right, camera.aside.abs()) };
         // a car is seen from further off
         let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
@@ -2953,6 +2960,24 @@ impl World {
             eye.y = eye.y.max(ground + 0.3);
         }
         (eye, target)
+    }
+
+    /// Where the game's camera is and the way it looks, a unit long: what is at the middle of the
+    /// screen is along this. A shot is aimed by it.
+    pub fn aim(&self) -> (Vec3, Vec3) {
+        let (eye, target) = self.games_camera();
+        (eye, (target - eye).normalize_or(Vec3::Z))
+    }
+
+    /// Turn the game's camera to have a point in the middle of the screen, as far up and down as it
+    /// goes.
+    pub fn aim_at(&mut self, at: Vec3) {
+        // the camera moves as it turns, so go by turns towards it
+        for _ in 0..16 {
+            let want = (at - self.games_camera().0).normalize_or(Vec3::Z);
+            self.camera.yaw = want.x.atan2(want.z);
+            self.camera.pitch = want.y.asin().clamp(-1.2, 0.6);
+        }
     }
 
     /// The point a script's camera looks at for a walker or a thing: the chest, or where it is drawn.
@@ -2998,6 +3023,7 @@ impl World {
         match name {
             "frame" => return Some(self.frame as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
+            "camera.zoom" => return Some(self.camera.zoom),
             "marks" | "holes" | "cracks" | "patches" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),

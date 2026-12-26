@@ -474,9 +474,15 @@ fn adapter(
 }
 
 pub(crate) fn projection(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
+    zoomed(eye, target, aspect, 1.0)
+}
+
+/// The same with things `zoom` times as near.
+pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
     // a camera taken over may look straight down, where "up the screen" cannot be up
     let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
-    camera::rh::proj::directx::perspective(60f32.to_radians(), aspect, 0.1, 2000.0)
+    let fov = 2.0 * (30f32.to_radians().tan() / zoom.max(0.1)).atan();
+    camera::rh::proj::directx::perspective(fov, aspect, 0.1, 2000.0)
         * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
@@ -1510,7 +1516,7 @@ impl Renderer {
     ) {
         self.upload(world);
         let (eye, target) = world.camera();
-        let view_proj = projection(eye, target, width as f32 / height as f32);
+        let view_proj = zoomed(eye, target, width as f32 / height as f32, world.camera.zoom);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;

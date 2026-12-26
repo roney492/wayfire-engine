@@ -19,6 +19,7 @@ use crate::{Look, World};
 
 mod gait;
 mod notice;
+mod soles;
 
 /// The body as `through` measures it: this far round the middle, from this far over the feet to the
 /// top of the head.
@@ -93,12 +94,14 @@ pub(crate) struct Watch {
     /// Where the player was when they last got anywhere, and the frames they have tried since, by way.
     spot: Vec3,
     tried: [u32; 4],
+    /// It was paused when last looked at.
+    paused: bool,
     told: BTreeSet<(&'static str, String, String)>,
     /// Pairs of parts looked at and found apart: how far in their capsules were, and when.
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
     gaits: HashMap<String, gait::Gait>,
-    /// The worst so far of each `slide` and `snap`, by kind and name: they are told only once.
+    /// The worst so far of each `slide`, `snap` and `sunk`, by kind and name: they are told only once.
     pub(crate) worst: BTreeMap<(&'static str, String), f32>,
 }
 
@@ -114,6 +117,7 @@ impl Watch {
             self.tried = [0; 4];
             // what a menu loads or resets is not seen to happen
             self.notice.hush(world.frame);
+            self.paused = true;
             return out;
         }
         if world.crowded && self.told.insert(("posed", String::new(), String::new())) {
@@ -131,6 +135,10 @@ impl Watch {
         // after `through`, which files the scenery
         if world.frame % POSED_EVERY == 0 {
             self.body(world, &mut out);
+        }
+        // whom a load out of a menu moved is only posed there the step after
+        if !std::mem::take(&mut self.paused) {
+            self.soles(world, &mut out);
         }
         self.notice(world, &mut out);
         // after `notice`, which knows when the script has just moved things
@@ -423,6 +431,8 @@ struct Drawn<'a> {
     mesh: usize,
     model: Mat4,
     takes_up: (Vec3, Vec3),
+    /// It stays where it is, whoever walks into it.
+    stays: bool,
 }
 
 /// How deep the skin of part `i` of `me` is in the skin of another body, near a capsule of theirs,
@@ -567,7 +577,8 @@ impl Watch {
             }
             let model = model_of(world, i);
             let takes_up = self.takes_up(world, thing.mesh, model);
-            drawn.push(Drawn { name: &thing.name, mesh: thing.mesh, model, takes_up });
+            let stays = world.physics.bodies[thing.body].is_fixed();
+            drawn.push(Drawn { name: &thing.name, mesh: thing.mesh, model, takes_up, stays });
         }
         drawn
     }

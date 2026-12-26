@@ -10,6 +10,7 @@ text script with no window and answers in text.
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet
+- `src/world/stand.rs` soles put on what is under them, in any pose
 - `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)

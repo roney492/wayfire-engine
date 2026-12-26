@@ -262,7 +262,7 @@ pub(crate) mod tests {
     }
 
     /// A skin round the line from `from` to `to`, all pulled by one bone.
-    fn tube(rig: &mut Rigged, bone: usize, from: Vec3, to: Vec3, radius: f32) {
+    pub(crate) fn tube(rig: &mut Rigged, bone: usize, from: Vec3, to: Vec3, radius: f32) {
         const ROUND: u32 = 16;
         const RINGS: u32 = 24;
         let (u, v) = (to - from).normalize().any_orthonormal_pair();

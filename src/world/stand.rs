@@ -1,0 +1,511 @@
+//! Soles on what is under them. Whatever pose a game gives a character that is on its feet, none of
+//! its soles goes through the ground as it is drawn, a floor or a step, and a foot that stands is on it:
+//! the foot lies along what is under it, the knee bends or straightens, and the hips come down for
+//! the lower foot.
+
+use super::*;
+use crate::Skin;
+
+/// Something solid that stands more than this over the place a character is at is no step: the rail
+/// of a chair, which a boot goes under.
+pub(crate) const STEP: f32 = 0.25;
+/// And over that of one who sits or crouches, whose feet are among the legs of what they sit on.
+pub(crate) const LOW_STEP: f32 = 0.2;
+/// Of a leg's length: with the hips lower than the first over the foot one lies, and with them higher
+/// than the second one stands. Between them one sits, and only what is under the foot counts.
+const LIES: f32 = 0.25;
+const STANDS: f32 = 0.6;
+/// A foot this high over its pose's own floor, or this fast, in metres and metres a second, is on its
+/// way somewhere; at half of either and less it stands.
+const LIFTED: f32 = 0.05;
+const MOVES: f32 = 0.8;
+/// The furthest a standing foot is let down, in metres.
+const DOWN: f32 = 0.25;
+/// What is done to a foot changes by no more than this in a frame, in metres and radians, or a knee
+/// that is nearly straight snaps, and by `SWINGS` of what the foot goes in that frame, as the knee of
+/// one that swings is bent; a sole that would be more than `SLACK` in the ground is out of it at once
+/// all the same.
+const EASES: f32 = 0.015;
+const SWINGS: f32 = 0.2;
+const TURNS: f32 = 0.15;
+const SLACK: f32 = 0.01;
+/// So a foot on its way is lifted before it meets a step: it looks this many frames ahead, and metres.
+const AHEAD: usize = 12;
+const REACH: f32 = 0.4;
+
+/// `t` of the way from `low` to `high`, 0 to 1, slow at either end.
+fn smooth(low: f32, high: f32, t: f32) -> f32 {
+    let t = ((t - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A point of a skin at rest, the four bones that pull it, and how hard each does.
+type Point = (Vec3, [usize; 4], [f32; 4]);
+
+/// One leg of a skinned character, for [`World::put_feet_down`].
+pub struct Leg {
+    /// Of each bone of the skin: 1 goes with the upper part of this leg, 2 with the lower, 3 with the
+    /// foot, and 0 with none of them.
+    part: Vec<u8>,
+    /// The hip, the knee and the ankle at rest, and the bones that begin there.
+    joints: [Vec3; 3],
+    bones: [usize; 3],
+    /// The skin of the foot: the lowest in each small square of it, and what comes to lie lowest when it
+    /// is tipped.
+    sole: Vec<Point>,
+    /// Which of them are furthest left, right, back and front, and how high the lowest is.
+    ends: [usize; 4],
+    floor: f32,
+}
+
+impl Leg {
+    /// The leg of `skin` whose upper part, lower part and foot begin at these bones; bones between
+    /// the lower part and the foot, as an animal's hock, go with the lower part. Call it after
+    /// `Skin::transform`; none if no skin goes with it. A hoof whose bone is only the point of it is
+    /// the lowest skin of the lower part.
+    pub fn of(skin: &Skin, bones: [usize; 3]) -> Option<Leg> {
+        let mut part = vec![0u8; skin.bones.len()];
+        for (i, bone) in skin.bones.iter().enumerate() {
+            let own = bones.iter().position(|&b| b == i).map(|k| k as u8 + 1);
+            part[i] = own.or(bone.parent.map(|p| part[p])).unwrap_or(0);
+        }
+        let strongest = |w: &[f32; 4]| (1..4).fold(0, |best, k| if w[k] > w[best] { k } else { best });
+        let skinned = skin.rest.iter().zip(&skin.pulls).map(|(v, &(by, w))| (part[by[strongest(&w)]], (Vec3::from_array(v.pos), by, w)));
+        let lower: Vec<(u8, Point)> = skinned.filter(|&(part, _)| part >= 2).collect();
+        let bottom = lower.iter().map(|(_, p)| p.0.y).fold(f32::MAX, f32::min);
+        let sole = bottom + 0.06 * (skin.bones[bones[0]].rest.y - bottom);
+        let foot: Vec<Point> = lower.into_iter().filter(|&(part, p)| part == 3 || p.0.y < sole).map(|(_, p)| p).collect();
+        let furthest = |of: &[Point], way: Vec3| {
+            (0..of.len()).max_by(|&a, &b| of[a].0.dot(way).total_cmp(&of[b].0.dot(way)))
+        };
+        // straight down, and to every side, down and up
+        let mut found = vec![furthest(&foot, Vec3::NEG_Y)?];
+        for down in [-0.6, 0.0, 0.6, 2.0] {
+            for turn in 0..8 {
+                let side = Quat::from_rotation_y(turn as f32 * std::f32::consts::FRAC_PI_4) * Vec3::X;
+                found.extend(furthest(&foot, side - Vec3::Y * down));
+            }
+        }
+        // and the lowest in each square of it, for what is under its middle and its edges
+        let (low, high) = foot.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+        let mut squares: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        for (i, (p, ..)) in foot.iter().enumerate() {
+            let at = (*p - low) / (high - low).max_element().max(1e-6) * 16.0;
+            let lowest = squares.entry((at.x as i32, at.z as i32)).or_insert(i);
+            if p.y < foot[*lowest].0.y {
+                *lowest = i;
+            }
+        }
+        found.extend(squares.into_values());
+        found.sort_unstable();
+        found.dedup();
+        let sole: Vec<_> = found.into_iter().map(|i| foot[i]).collect();
+        let floor = sole.iter().map(|p| p.0.y).fold(f32::MAX, f32::min);
+        // the ends of what is walked on, not of a toe cap over it
+        let ends = [Vec3::NEG_X, Vec3::X, Vec3::Z, Vec3::NEG_Z].map(|way| furthest(&sole, way - Vec3::Y * 2.0).unwrap_or(0));
+        let joints = bones.map(|b| skin.bones[b].rest);
+        Some(Leg { part, joints, bones, sole, ends, floor })
+    }
+}
+
+/// What was done to one foot: where the pose had its ankle, how far it went up, and how it was turned.
+#[derive(Clone, Copy)]
+struct Foot {
+    ankle: Vec3,
+    by: f32,
+    turn: Quat,
+}
+
+/// The feet of one character and how far its body went up, as last put down and the frame before that.
+#[derive(Default)]
+pub(crate) struct Stood {
+    frame: u64,
+    now: (Vec<Foot>, f32),
+    before: (Vec<Foot>, f32),
+}
+
+/// Two bones from `hip` that reach for `to`, the joint between them on the side of `pole`: where that
+/// joint and the far end come to be.
+fn reaches(hip: Vec3, to: Vec3, (upper, lower): (f32, f32), pole: Vec3) -> (Vec3, Vec3) {
+    let along = (to - hip).normalize_or(Vec3::NEG_Y);
+    let far = hip.distance(to).clamp((upper - lower).abs() + 0.001, upper + lower);
+    let near = (upper * upper - lower * lower + far * far) / (2.0 * far);
+    let aside = (pole - along * pole.dot(along)).normalize_or_zero();
+    (hip + along * near + aside * (upper * upper - near * near).max(0.0).sqrt(), hip + along * far)
+}
+
+impl World {
+    /// What `at` stands on, unless that is the ground or nothing: a crate is stood on by who is on it,
+    /// and is no step for who is beside it.
+    pub(crate) fn stood_on(&self, at: Vec3) -> Option<RigidBodyHandle> {
+        let (collider, y) = self.solid_below(at + Vec3::Y * 0.2)?;
+        (y > at.y - 0.2).then(|| self.physics.colliders[collider].parent()).flatten()
+    }
+
+    /// Whether a collider is a floor or a step to somebody who stands on `base`: it stays where it is,
+    /// and is not the ground, which is stood on as it is drawn.
+    fn is_floor(&self, c: ColliderHandle, collider: &Collider, base: Option<RigidBodyHandle>) -> bool {
+        collider.parent().is_none_or(|b| self.physics.bodies[b].is_fixed() || Some(b) == base)
+            && !collider.is_sensor()
+            && !collider.collision_groups().memberships.contains(UNSEEN)
+            && self.ground.is_none_or(|ground| collider.user_data != ground as u128)
+            && !self.is_walker(c)
+            && !self.in_hands(collider)
+    }
+
+    /// The floors but the ground within `reach` metres of `at`, of somebody who stands on `base`.
+    pub(crate) fn floors_near(&self, at: Vec3, reach: f32, base: Option<RigidBodyHandle>) -> Vec<&Collider> {
+        let half = Vec3::new(reach, 1.0, reach);
+        let near = Aabb::new(at - half, at + half);
+        let within = self.physics.intersect_aabb_conservative(near, QueryFilter::default());
+        within.filter(|&(c, collider)| self.is_floor(c, collider, base)).map(|(_, collider)| collider).collect()
+    }
+
+    /// How high what a sole at `p` would stand on is, of somebody at `at`: the ground as it is drawn, or
+    /// one of `floors`, `step` over `at` at most.
+    pub(crate) fn underfoot(&self, p: Vec3, at: Vec3, step: f32, floors: &[&Collider]) -> f32 {
+        let ground = self.terrain.as_ref().filter(|t| t.covers(p.x, p.z)).map(|t| t.drawn_at(p.x, p.z, self.graphics == Graphics::High));
+        // ground far over them is that over a cellar
+        let ground = ground.filter(|&y| y < at.y + 1.5).unwrap_or(f32::MIN);
+        let down = Ray::new(Vec3::new(p.x, at.y + step, p.z), Vec3::NEG_Y);
+        let hits = floors.iter().filter_map(|c| c.shape().cast_ray(c.position(), &down, step + 1.0, true));
+        // what the way down begins inside of is beside them
+        hits.filter(|&far| far > 0.0).fold(ground, |high, far| high.max(down.origin.y - far))
+    }
+
+    /// `moves`, where each bone of a skinned character is taken from rest (`Skin::bend`), with its
+    /// soles put on what is under them, whatever the pose had them do: the last thing done to a pose
+    /// before it is shown. `at` is what its model is drawn at, whose floor the pose was made for. One
+    /// who lies is left as they are, as is one who climbs, swims or rides.
+    pub fn put_feet_down(&mut self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
+        if self.climbing(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
+            return;
+        }
+        let (origin, up, into) = (at.w_axis.truncate(), at.y_axis.truncate().normalize_or(Vec3::Y), at.inverse());
+        let world: Vec<Mat4> = moves.iter().map(|&m| at * m).collect();
+        let joints: Vec<[Vec3; 3]> =
+            legs.iter().map(|leg| std::array::from_fn(|k| world[leg.bones[k]].transform_point3(leg.joints[k]))).collect();
+        // how high the hips are over the lower foot, as a share of the leg
+        let tall = joints.iter().map(|[hip, knee, ankle]| (hip.y - ankle.y) / (hip.distance(*knee) + knee.distance(*ankle)).max(0.01));
+        let tall = tall.fold(0.0, f32::max);
+        let (counts, stands) = (smooth(LIES, LIES + 0.1, tall), smooth(STANDS, STANDS + 0.15, tall));
+        if counts == 0.0 {
+            return;
+        }
+        // what was done the frame before, unless they were somewhere else; posed twice in a frame, as
+        // by their day and then by what is done to them, only the last is seen
+        let mut stood = self.stood.remove(name).unwrap_or_default();
+        if stood.frame != self.frame {
+            stood.before = if stood.frame + 1 == self.frame { std::mem::take(&mut stood.now) } else { Default::default() };
+            stood.frame = self.frame;
+        }
+        let near = |(foot, [.., ankle]): (&Foot, &[Vec3; 3])| foot.ankle.distance(*ankle) < 0.4;
+        let last = Some(&stood.before).filter(|b| b.0.len() == legs.len() && b.0.iter().zip(&joints).all(near));
+        let step = LOW_STEP + (STEP - LOW_STEP) * stands;
+        let base = self.stood_on(origin);
+        let reach = joints.iter().map(|[.., ankle]| Vec2::new(ankle.x - origin.x, ankle.z - origin.z).length()).fold(0.0, f32::max);
+        let floors = self.floors_near(origin, reach + 0.4, base);
+        let under = |p: Vec3| self.underfoot(p, origin, step, &floors);
+        // for each foot: how it is turned from how it was, how far its ankle goes up or down, and how
+        // much it stands
+        let mut feet = Vec::with_capacity(legs.len());
+        for (k, (leg, [_, _, ankle])) in legs.iter().zip(&joints).enumerate() {
+            let last = last.map(|l| l.0[k]);
+            let shown = |&(p, by, w): &Point| -> Vec3 { (0..4).map(|k| world[by[k]].transform_point3(p) * w[k]).sum() };
+            let sole: Vec<Vec3> = leg.sole.iter().map(shown).collect();
+            let low = sole.iter().map(|&p| into.transform_point3(p).y).fold(f32::MAX, f32::min) - leg.floor;
+            let goes = last.map_or(Vec3::ZERO, |l| *ankle - l.ankle);
+            let fast = goes.length() / DT;
+            let planted = stands * (1.0 - smooth(LIFTED * 0.5, LIFTED, low)) * (1.0 - smooth(MOVES * 0.5, MOVES, fast));
+            let mut turn = Quat::IDENTITY;
+            if planted > 0.0 {
+                let [left, right, back, front] = leg.ends.map(|i| Vec3::new(sole[i].x, under(sole[i]), sole[i].z));
+                let middle = (left + right + back + front) * 0.25;
+                let lies = (front - back).cross(left - right).normalize_or(Vec3::Y);
+                let lies = if lies.y < 0.0 { -lies } else { lies };
+                // the edge of a step does not pass through the middle: a foot lies flat on top of it
+                let even = (under(middle) - middle.y).abs() < 0.03 && lies.y > 0.6;
+                let faces = (Quat::from_mat4(&world[leg.bones[2]]) * Vec3::Y).normalize_or(up);
+                // a foot as made for level floor is laid along this one; one that is up on its toes is not
+                let off = faces.angle_between(up) + faces.angle_between(lies) - up.angle_between(lies);
+                if even {
+                    let share = planted * (1.0 - smooth(0.05, 0.17, off));
+                    turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(faces, lies), share);
+                }
+            }
+            if let Some(l) = last {
+                turn = l.turn.slerp(turn, (TURNS / l.turn.angle_between(turn).max(1e-4)).min(1.0));
+            }
+            // what the lower part pulls does not turn with the foot
+            let turned = sole.iter().zip(&leg.sole).map(|(&p, (_, by, w))| {
+                let foot: f32 = (0..4).filter(|&k| leg.part[by[k]] == 3).map(|k| w[k]).sum();
+                p.lerp(*ankle + turn * (p - *ankle), foot)
+            });
+            let deep = turned.map(|p| under(p) - p.y).fold(f32::MIN, f32::max);
+            // and how deep the ends of it will be, less what it can be lifted by then
+            let eases = EASES + SWINGS * goes.length();
+            let mut soon = deep;
+            for n in (2..=AHEAD).step_by(2).filter(|&n| goes.length() * n as f32 <= REACH && fast > MOVES * 0.5) {
+                for p in leg.ends.map(|i| sole[i] + goes * n as f32) {
+                    soon = soon.max(under(p) - p.y - eases * n as f32);
+                }
+            }
+            let mut by = if soon >= 0.0 { soon * counts } else { deep * planted * (1.0 - smooth(DOWN * 0.6, DOWN, -deep)) };
+            if let Some(l) = last {
+                by = by.clamp(l.by - eases, l.by + eases).max((deep - SLACK) * counts);
+            }
+            feet.push((turn, by, planted));
+        }
+        // the ground is higher than the pose has it under every foot: the whole body goes up
+        let raise = feet.iter().map(|f| f.1).fold(f32::MAX, f32::min).max(0.0) * stands;
+        // and it comes down as far as a standing foot is out of reach
+        let drop = legs.iter().zip(&joints).zip(&feet).fold(0.0f32, |drop, ((_, [hip, knee, ankle]), &(_, by, planted))| {
+            let to = *ankle + Vec3::Y * by;
+            // no straighter than nearly, unless it was
+            let full = hip.distance(*knee) + knee.distance(*ankle);
+            let long = hip.distance(*ankle).max(full * 0.995);
+            let aside = Vec2::new(to.x - hip.x, to.z - hip.z).length();
+            let need = hip.y + raise - to.y - (long * long - aside * aside).max(0.0).sqrt();
+            drop.max(need.min(DOWN) * planted)
+        });
+        let lift = last.map_or(raise - drop, |l| (raise - drop).clamp(l.1 - EASES, l.1 + EASES));
+        let kept = feet.iter().zip(&joints).map(|(&(turn, by, _), [.., ankle])| Foot { ankle: *ankle, by, turn }).collect();
+        stood.now = (kept, lift);
+        self.stood.insert(name.into(), stood);
+        let body = Vec3::Y * lift;
+        if body.length() < 1e-4 && feet.iter().all(|&(turn, by, _)| by.abs() < 1e-4 && turn.w.abs() > 0.99999) {
+            return;
+        }
+        let whole = into * Mat4::from_translation(body);
+        let about = |from: Vec3, to: Vec3, turn: Quat| into * Mat4::from_translation(to) * Mat4::from_quat(turn) * Mat4::from_translation(-from);
+        let mut takes: Vec<Mat4> = vec![whole; moves.len()];
+        for ((leg, &[hip, knee, ankle]), &(turn, by, _)) in legs.iter().zip(&joints).zip(&feet) {
+            let from = hip + body;
+            let long = (hip.distance(knee), knee.distance(ankle));
+            // the knee keeps to the side it is on, and goes the way the foot points when it is on neither
+            let middle = leg.sole.iter().map(|p| p.0).sum::<Vec3>() / leg.sole.len() as f32 - leg.joints[2];
+            let ahead = Quat::from_mat4(&world[leg.bones[2]]) * Vec3::new(middle.x, 0.0, middle.z).normalize_or_zero();
+            let line = hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared().max(1e-6));
+            // out of reach it stays over its place, or it would slide
+            let to = ankle + Vec3::Y * by;
+            let aside = Vec2::new(to.x - from.x, to.z - from.z).length();
+            let lowest = from.y - ((long.0 + long.1).powi(2) - aside * aside).max(0.0).sqrt();
+            let (bent, end) = reaches(from, Vec3::new(to.x, to.y.max(lowest), to.z), long, knee - line + ahead * 0.01);
+            let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
+            let parts = [
+                about(hip, from, swung(knee - hip, bent - from)),
+                about(knee, bent, swung(ankle - knee, end - bent)),
+                about(ankle, end, turn),
+            ];
+            for (take, &part) in takes.iter_mut().zip(&leg.part) {
+                if part > 0 {
+                    *take = parts[part as usize - 1];
+                }
+            }
+        }
+        for ((m, take), was) in moves.iter_mut().zip(takes).zip(world) {
+            *m = take * was;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::tests::{Rigged, tube};
+    use crate::{Bone, run_script};
+
+    /// Hips on two legs, 0.2 apart, with boots 0.3 long whose soles are at 0.
+    fn legged(world: &mut World) -> (Skin, Vec<Leg>) {
+        let mut rig = Rigged::default();
+        let mut bones = vec![Bone { name: "Hips".into(), parent: None, rest: Vec3::Y * 0.95 }];
+        tube(&mut rig, 0, Vec3::Y * 0.95, Vec3::Y * 1.7, 0.12);
+        for x in [-0.1, 0.1] {
+            let first = bones.len();
+            for (name, parent, y, z) in [("Leg", 0, 0.92, 0.0), ("Shin", first, 0.5, -0.01), ("Foot", first + 1, 0.09, 0.0)] {
+                bones.push(Bone { name: format!("{name}{first}"), parent: Some(parent), rest: Vec3::new(x, y, z) });
+            }
+            tube(&mut rig, first, bones[first].rest, bones[first + 1].rest, 0.06);
+            tube(&mut rig, first + 1, bones[first + 1].rest, bones[first + 2].rest, 0.05);
+            tube(&mut rig, first + 2, Vec3::new(x, 0.04, 0.08), Vec3::new(x, 0.04, -0.22), 0.04);
+        }
+        let mut mesh = Mesh::new(rig.rest.clone(), rig.faces.clone(), None);
+        mesh.parts = crate::body::fit(&bones, &rig.rest, &rig.pulls);
+        mesh.pulled = rig.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
+        let skin = Skin::of(world.add_mesh(mesh), bones, rig.rest, rig.pulls);
+        let legs = [[1, 2, 3], [4, 5, 6]].map(|leg| Leg::of(&skin, leg).expect("a boot"));
+        (skin, legs.into())
+    }
+
+    /// Each bone turned so on the one above it, and the hips moved by `root`.
+    fn posed(skin: &Skin, root: Vec3, turns: &[Quat]) -> Vec<Mat4> {
+        let mut moves: Vec<Mat4> = Vec::new();
+        for (bone, &turn) in skin.bones.iter().zip(turns) {
+            let above = bone.parent.map_or(Mat4::from_translation(root), |p| moves[p]);
+            moves.push(above * Mat4::from_translation(bone.rest) * Mat4::from_quat(turn) * Mat4::from_translation(-bone.rest));
+        }
+        moves
+    }
+
+    /// How far each boot's skin is under what is there at the most, below nothing when over it. The side
+    /// of a step is `aside` into a boot before it counts.
+    fn deep(world: &World, skin: &Skin, legs: &[Leg], at: Mat4, moves: &[Mat4], aside: f32) -> Vec<f32> {
+        let origin = at.w_axis.truncate();
+        let floors = world.floors_near(origin, 2.0, None);
+        let of = |leg: &Leg| {
+            let own = skin.rest.iter().zip(&skin.pulls).filter(|(_, (by, _))| by[0] == leg.bones[2]);
+            let points = own.map(|(v, (by, _))| (at * moves[by[0]]).transform_point3(Vec3::from_array(v.pos)));
+            let round = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+            let under = |p: Vec3| round.map(|way| world.underfoot(p + way * aside, origin, STEP, &floors)).into_iter().fold(f32::MAX, f32::min);
+            points.map(|p| under(p) - p.y).fold(f32::MIN, f32::max)
+        };
+        legs.iter().map(of).collect()
+    }
+
+    #[test]
+    fn no_sole_goes_into_the_ground_in_any_pose_and_a_standing_foot_is_on_it() {
+        // level, a slope of 22 degrees, and one that steepens until it is drawn broken
+        let grounds: [fn(f32, f32) -> f32; 3] = [|_, _| 0.0, |x, z| 0.1 * x + 0.4 * z, |_, z| 0.75 * z + 0.02 * z * z];
+        for (g, ground) in grounds.into_iter().enumerate() {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(32, 2.0, ground));
+            // a step 0.16 high, and a wall
+            world.add_box("step", Vec3::new(20.0, 0.08, 0.0), Vec3::new(1.0, 0.08, 0.5), [1.0; 3], false);
+            world.add_box("wall", Vec3::new(20.0, 1.0, 1.2), Vec3::new(1.0, 1.0, 0.2), [1.0; 3], false);
+            world.step(&Input::default());
+            let (skin, legs) = legged(&mut world);
+            let places = [(0.0, 0.0), (3.3, 5.1), (-7.7, 8.2), (20.0, -0.55), (20.4, 0.8)];
+            for (k, &(x, z)) in places.iter().enumerate().filter(|&(k, _)| g == 0 || k < 3) {
+                for step in 0..60 {
+                    let wave = |by: f32, far: f32| (step as f32 * by + by * 7.0).sin() * far;
+                    let stood = step == 0;
+                    let far = if stood { 0.0 } else { 1.0 };
+                    let mut turns = vec![Quat::from_rotation_x(wave(0.7, 0.5) * far)];
+                    for side in 0..2 {
+                        let s = side as f32 + 1.0;
+                        turns.push(Quat::from_rotation_x(wave(0.31 * s, 0.6) * far) * Quat::from_rotation_z(wave(0.43 * s, 0.2) * far));
+                        turns.push(Quat::from_rotation_x(-(wave(0.57 * s, 0.4) + 0.4) * far));
+                        turns.push(Quat::from_rotation_x(wave(0.83 * s, 0.5) * far));
+                    }
+                    let floor = world.floor_below(Vec3::new(x, world.height_at(x, z).unwrap().max(0.0) + 0.3, z)).unwrap();
+                    let at = Mat4::from_rotation_translation(Quat::from_rotation_y(step as f32 * 0.4), Vec3::new(x, floor, z));
+                    let root = Vec3::Y * (wave(0.9, 0.1) - 0.05) * far;
+                    let given = posed(&skin, root, &turns);
+                    let mut moves = given.clone();
+                    world.put_feet_down("nobody", &legs, at, &mut moves);
+                    let deep = deep(&world, &skin, &legs, at, &moves, if k < 3 { 0.0 } else { 0.02 });
+                    let what = format!("ground {g}, place {k}, step {step}: {deep:.4?}");
+                    assert!(deep.iter().all(|&d| d < 0.01), "in it: {what}");
+                    if stood && g < 2 {
+                        assert!(deep.iter().all(|&d| d > -0.012), "over it: {what}");
+                    }
+                    for leg in &legs {
+                        let joint = |moves: &[Mat4], k: usize| moves[leg.bones[k]].transform_point3(leg.joints[k]);
+                        for k in 0..2 {
+                            // where the part above ends is where the next begins, and none is longer
+                            let end = moves[leg.bones[k]].transform_point3(leg.joints[k + 1]);
+                            assert!(end.distance(joint(&moves, k + 1)) < 0.002, "a joint comes apart: {what}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_step_is_walked_up_and_down_with_no_knee_that_snaps() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| 0.0));
+        world.add_box("step", Vec3::new(0.0, 0.08, 0.0), Vec3::new(1.0, 0.08, 0.5), [1.0; 3], false);
+        let (skin, legs) = legged(&mut world);
+        let mut was: Option<Vec<Mat4>> = None;
+        for k in 0..240 {
+            world.step(&Input::default());
+            // 1.4 m/s, a step every 0.7 m
+            let z = 1.6 - k as f32 * 1.4 * DT;
+            let phase = z / 1.4 * std::f32::consts::TAU;
+            let mut turns = vec![Quat::IDENTITY];
+            for side in [0.0, std::f32::consts::PI] {
+                let (swing, lifts) = ((phase + side).sin() * 0.4, (-(phase + side).cos()).max(0.0) * 0.9);
+                turns.extend([Quat::from_rotation_x(swing + lifts * 0.5), Quat::from_rotation_x(-lifts), Quat::from_rotation_x(lifts * 0.5 - swing)]);
+            }
+            // the body goes up onto it as a walker does, over a few frames
+            let up = 0.16 * smooth(0.75, 0.55, z.abs());
+            let at = Mat4::from_translation(Vec3::new(0.0, up, z));
+            let mut moves = posed(&skin, Vec3::ZERO, &turns);
+            world.put_feet_down("anna", &legs, at, &mut moves);
+            let deep = deep(&world, &skin, &legs, at, &moves, 0.02);
+            assert!(deep.iter().all(|&d| d < 0.015), "in it at {z:.2}: {deep:.3?}");
+            for (i, (a, b)) in was.iter().flatten().zip(&moves).enumerate() {
+                let turned = Quat::from_mat4(a).angle_between(Quat::from_mat4(b)).to_degrees();
+                assert!(turned < 30.0, "{} turns {turned:.0} degrees in a frame at {z:.2}", skin.bones[i].name);
+            }
+            was = Some(moves);
+        }
+    }
+
+    #[test]
+    fn who_lies_is_left_as_they_are() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+        let (skin, legs) = legged(&mut world);
+        let mut turns = vec![Quat::IDENTITY; 7];
+        turns[0] = Quat::from_rotation_x(1.57);
+        let given = posed(&skin, Vec3::NEG_Y * 0.9, &turns);
+        let mut moves = given.clone();
+        world.put_feet_down("nobody", &legs, Mat4::IDENTITY, &mut moves);
+        assert_eq!(moves, given);
+    }
+
+    #[test]
+    fn a_sole_in_the_ground_is_told_and_one_put_on_it_is_not() {
+        let run = |ground: fn(f32, f32) -> f32, stands: bool, script: &str| {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(16, 2.0, ground));
+            // a floor that is drawn 4 cm over what it is solid at
+            let mesh = world.add_mesh(Mesh::cuboid(Vec3::new(1.0, 0.05, 1.0), [1.0; 3]));
+            let at = Mat4::from_translation(Vec3::new(6.0, -0.01, 0.0));
+            world.add_static("boards", mesh, at, None);
+            let (skin, legs) = legged(&mut world);
+            world.add_static("anna", skin.mesh, Mat4::IDENTITY, None);
+            world.add_player(Vec3::new(8.0, 0.0, 8.0), 0.0);
+            let mut moves = posed(&skin, Vec3::ZERO, &[Quat::IDENTITY; 7]);
+            if stands {
+                world.put_feet_down("anna", &legs, Mat4::IDENTITY, &mut moves);
+            }
+            skin.bend(&mut world, "anna", &moves);
+            run_script(world, script)
+        };
+        let slope: fn(f32, f32) -> f32 = |_, z| 0.3 * z;
+        assert_eq!(run(|_, _| 0.0, false, "wait 10\nexpect warnings 0"), 0);
+        assert_eq!(run(slope, false, "wait 10\nexpect warnings.sunk 2\nexpect warnings 2"), 0);
+        assert_eq!(run(slope, true, "wait 10\nexpect warnings 0"), 0);
+        assert_eq!(run(|_, _| 0.0, false, "wait 10\nput anna 6 0 0 0\nwait 10\nexpect warnings.sunk 2"), 0, "a floor as drawn");
+    }
+
+    #[test]
+    fn the_drawn_height_is_that_of_the_drawn_mesh() {
+        use rapier3d::parry::query::RayCast;
+        use rapier3d::parry::shape::TriMesh;
+        let ground = Terrain::from_fn(32, 2.0, |x, z| (x * 0.9).max(0.0) + (z * 0.35).sin() * 1.5);
+        let mesh = ground.mesh();
+        let points: Vec<Vec3> = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
+        let faces = |coarse: bool| {
+            let of = mesh.chunks.iter().flat_map(|c| if coarse { c.coarse.clone() } else { c.indices.clone() });
+            let of: Vec<u32> = of.map(|i| mesh.indices[i as usize]).collect();
+            TriMesh::new(points.clone(), of.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect()).expect("a mesh")
+        };
+        let mut broken = 0.0f32;
+        for (fine, drawn) in [(true, faces(false)), (false, faces(true))] {
+            for i in 0..3000 {
+                let (x, z) = ((i as f32 * 0.377) % 56.0 - 28.0, (i as f32 * 0.719) % 56.0 - 28.0);
+                let ray = Ray::new(Vec3::new(x, 90.0, z), Vec3::NEG_Y);
+                let far = drawn.cast_ray(&Pose::IDENTITY, &ray, 200.0, false).expect("ground everywhere");
+                let told = ground.drawn_at(x, z, fine);
+                broken = broken.max((told - ground.height_at(x, z)).abs());
+                assert!((90.0 - far - told).abs() < 0.02, "at {x} {z}, fine {fine}: drawn {}, told {told}", 90.0 - far);
+            }
+        }
+        assert!(broken > 0.1, "nothing here is drawn broken: {broken}");
+    }
+}

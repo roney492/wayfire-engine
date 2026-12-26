@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3};
@@ -11,6 +12,15 @@ use crate::world::Picture;
 use crate::{Mesh, Surface, Vertex, World};
 
 pub(crate) const TEXTURE_LIMIT: u32 = 1024;
+
+/// The side models' pictures are kept to, `limit_textures`.
+static SIDE: AtomicU32 = AtomicU32::new(TEXTURE_LIMIT);
+
+/// Keep every model's picture to this many pixels a side, as on a phone with little memory. Call it
+/// before the first frame: a picture already on the card stays as it is.
+pub fn limit_textures(side: u32) {
+    SIDE.store(side.clamp(1, TEXTURE_LIMIT), Ordering::Relaxed);
+}
 
 /// A .gltf or .glb file with the bytes of its buffers.
 pub(crate) fn open(path: &Path) -> Result<(gltf::Gltf, Vec<Vec<u8>>), Box<dyn Error>> {
@@ -95,13 +105,18 @@ fn carried(path: &Path, bytes: Vec<u8>) -> Picture {
     })
 }
 
-/// No side longer than `TEXTURE_LIMIT`: the card refuses a picture past a size.
+/// No side longer than `TEXTURE_LIMIT`, past which the card refuses a picture, or than the game has
+/// asked for.
 pub(crate) fn shrunk(picture: RgbaImage) -> RgbaImage {
+    within(picture, SIDE.load(Ordering::Relaxed))
+}
+
+fn within(picture: RgbaImage, side: u32) -> RgbaImage {
     let (width, height) = picture.dimensions();
-    if width <= TEXTURE_LIMIT && height <= TEXTURE_LIMIT {
+    if width <= side && height <= side {
         return picture;
     }
-    image::imageops::thumbnail(&picture, width.min(TEXTURE_LIMIT), height.min(TEXTURE_LIMIT))
+    image::imageops::thumbnail(&picture, width.min(side), height.min(side))
 }
 
 /// How to read one of a model's pictures later; none when its file is not there.
@@ -287,6 +302,12 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
 mod tests {
     use super::*;
     use crate::Skin;
+
+    #[test]
+    fn a_picture_is_kept_to_the_side_asked() {
+        assert_eq!(within(RgbaImage::new(32, 4), 8).dimensions(), (8, 4));
+        assert_eq!(within(RgbaImage::new(8, 4), 8).dimensions(), (8, 4));
+    }
 
     /// A triangle three times over, coloured by its material and vertex colours, by a picture, and
     /// by nothing, hung on one bone; all it needs is inside the file.

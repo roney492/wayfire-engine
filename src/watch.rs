@@ -19,6 +19,7 @@ use crate::{Look, World};
 
 mod gait;
 mod notice;
+mod soles;
 
 /// The body as `through` measures it: this far round the middle, from this far over the feet to the
 /// top of the head.
@@ -96,7 +97,7 @@ pub(crate) struct Watch {
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
     gaits: HashMap<String, gait::Gait>,
-    /// The worst so far of each `slide` and `snap`, by kind and name: they are told only once.
+    /// The worst so far of each `slide`, `snap` and `sunk`, by kind and name: they are told only once.
     pub(crate) worst: BTreeMap<(&'static str, String), f32>,
 }
 
@@ -129,6 +130,7 @@ impl Watch {
         if world.frame % POSED_EVERY == 0 {
             self.body(world, &mut out);
         }
+        self.soles(world, &mut out);
         self.notice(world, &mut out);
         // after `notice`, which knows when the script has just moved things
         self.gait(world, self.notice.quiet(world.frame), &mut out);

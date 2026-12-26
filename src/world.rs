@@ -25,7 +25,9 @@ mod hold;
 mod ladder;
 mod mover;
 mod road;
+mod stand;
 mod swim;
+pub use stand::Leg;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
 mod tumble;
 pub use tumble::{Sent, Tumble};
@@ -427,6 +429,44 @@ impl Terrain {
             let far = off(i + 1.0, j + 1.0);
             far + (off(i, j + 1.0) - far) * (1.0 - a) + (off(i + 1.0, j) - far) * (1.0 - b)
         }
+    }
+
+    /// The height of the ground over a point as it is drawn, where `height_at` has it as it is walked
+    /// on. In pieces when `fine`, as `relief`.
+    fn drawn_at(&self, x: f32, z: f32, fine: bool) -> f32 {
+        let cut = if fine { self.cell.round().max(1.0) } else { 1.0 };
+        let top = self.cells as f32 * cut - 0.001;
+        // where the point of the solid ground at `x`, `z` is drawn
+        let drawn = |x: f32, z: f32| {
+            let u = ((x + self.half()) / self.cell * cut).clamp(0.0, top);
+            let v = ((z + self.half()) / self.cell * cut).clamp(0.0, top);
+            let (i, j) = (u.floor(), v.floor());
+            let (a, b) = (u - i, v - j);
+            let (ci, cj) = ((i / cut) as isize, (j / cut) as isize);
+            if [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(x, z)| self.steep(ci + x, cj + z) == 0.0) {
+                return Vec3::new(x, self.height_at(x, z), z);
+            }
+            let at = |i: f32, j: f32| self.crag(i / cut, j / cut).0;
+            if a + b <= 1.0 {
+                let near = at(i, j);
+                near + (at(i + 1.0, j) - near) * a + (at(i, j + 1.0) - near) * b
+            } else {
+                let far = at(i + 1.0, j + 1.0);
+                far + (at(i, j + 1.0) - far) * (1.0 - a) + (at(i + 1.0, j) - far) * (1.0 - b)
+            }
+        };
+        // steep ground is moved along the way it faces, so what is drawn over a point is from beside it
+        let mut from = Vec2::new(x, z);
+        let mut at = drawn(x, z);
+        for _ in 0..8 {
+            let off = Vec2::new(at.x - x, at.z - z);
+            if off.length_squared() < 1e-6 {
+                break;
+            }
+            from -= off;
+            at = drawn(from.x, from.y);
+        }
+        at.y
     }
 
     fn mesh(&self) -> Mesh {
@@ -1175,7 +1215,7 @@ impl World {
     /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
     /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
     /// meant to stand on steep ground; `pop`: it comes, goes or leaps in view; `float`: it stays in
-    /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
+    /// the air; `waded`: the bushes of this name are walked into; `sunk`: its soles go into the ground. What may be walked through may be
     /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.entry(kind.into()).or_default().insert(name.into());
@@ -1524,6 +1564,11 @@ impl World {
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
+    }
+
+    /// The height of the ground here as it is drawn, which on steep ground is not that of the solid one.
+    pub fn drawn_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.drawn_at(x, z, self.graphics == Graphics::High))
     }
 
     /// How far the drawn ground stands off the solid ground here, along the way it faces: steep

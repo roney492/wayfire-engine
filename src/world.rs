@@ -19,6 +19,7 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod furnish;
 mod hold;
 mod mover;
 mod swim;
@@ -927,6 +928,8 @@ pub struct World {
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
+    /// Drawers and cupboards.
+    stores: Vec<furnish::Store>,
     /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
     pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
@@ -2036,6 +2039,7 @@ impl World {
             let input = self.controlled(input);
             self.walk(&input);
             self.carry();
+            self.work_stores();
             self.float();
             self.physics.step();
             self.keep_in_range();
@@ -2641,6 +2645,9 @@ impl World {
         match axis {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
+            "open" => return self.opened(thing),
+            "kept" => return self.store(thing).map(|_| self.contents(thing).len() as f32),
+            "stowed" => return found.map(|_| self.kept_in(thing).is_some() as u8 as f32),
             "struck" => return found.map(|_| *self.hands.struck.get(thing).unwrap_or(&0) as f32),
             "tilt" => {
                 let body = &self.physics.bodies[self.things[found?].body];

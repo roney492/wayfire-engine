@@ -103,6 +103,25 @@ world.on_step(|w| {
 - `move_thing`, `pin` (refused), `hold_walker`, swimming and climbing all end a hold.
 - Scripts: `expect player.holding 1`, `expect crate.tilt < 5` (degrees from upright), `expect anna.struck 1`.
 
+## Drawers
+
+```rust
+let parts = load_parts(&mut world, path)?;                 // nodes named ..._drawer, ..._door
+let made = world.add_furniture("cabinet", &parts, pose);   // ["cabinet_door1", "cabinet_drawer1", ..]
+world.on_step(|w| {
+    if w.pressed("KeyE") {
+        if let Some(store) = w.container_ahead("player").map(String::from) {
+            let open = w.opened(&store).unwrap_or(0.0) > 0.5;
+            if !open { w.set_open(&store, true); }
+            else if w.holding("player").is_some() { let _ = w.put_in("player", &store); }
+            else if w.take_out("player", &store).is_none() { w.set_open(&store, false); }
+        }
+    }
+});
+```
+
+- Save `containers_state()` and set it again after the loose things are where they were.
+
 ## Clothes over a character
 
 `world.mesh(skin.mesh).garment(&[&|vertex, bone| ...])` cuts a mesh from a character's own: say where each vertex

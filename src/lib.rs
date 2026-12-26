@@ -28,7 +28,7 @@ mod weather;
 mod window;
 mod world;
 
-pub use assets::{load_model, simplified};
+pub use assets::{Part, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.

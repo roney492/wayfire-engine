@@ -283,6 +283,9 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
+| `add_drawer("desk", mesh, at)`, `add_cupboard("larder", mesh, hinge, depth)`, `add_furniture("cabinet", &parts, at)` | a drawer that slides out, a door with room behind it, or a model whose parts are named `drawer` and `door` made into them (`load_parts`) |
+| `set_open(name, true)`, `opened(name)`, `container_ahead("player")`, `put_in("player", name)`, `take_out("player", name)`, `stow(name, "hammer")`, `contents(name)` | open and shut it, put what is held inside and take it out again; what is inside rides with the drawer |
+| `containers_state()`, `set_containers_state(&state)` | how far each stands open and what is in it, as one string for a save |
 | `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room (on the table or shelf the player looks down at), throw it (the heavier the less far: `throw_energy`), or drop it |
 | `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
 | `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
@@ -423,7 +426,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

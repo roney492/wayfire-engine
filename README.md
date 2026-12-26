@@ -309,6 +309,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
 | `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
 | `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
+| `at_their_door("player")`, `haul_out("player", "anna")`, `unhand("player")` | one stood outside hauls somebody out of their seat through the open door, out over the sill and onto their feet; `seat(..).hauled` says how far along, and driving off early breaks the hold |
 | `load_boot("car", "crate")`, `stowed("car")`, `take_from_boot("car", "player")`, `unload_boot("car")` | a loose thing into the boot and out again, never a walker; `boot_spot("crate")` is where to save it |
 | `headlights("car", Some(true))`, `honk("car")` | lamps (head, tail, brake, reverse) by themselves or as asked, and the horn |
 | `damage_car("car", at, speed)`, `repair_car("car")` | dent it where it is struck, and mend it |

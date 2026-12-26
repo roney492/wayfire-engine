@@ -390,9 +390,10 @@ impl Terrain {
         .normalize()
     }
 
-    /// How much of a crag the ground is at a grid point: none where it can be walked at ease.
+    /// How much of a crag the ground is at a grid point: none where one can stand, so that what is
+    /// stood on is drawn where it is.
     fn steep(&self, i: isize, j: isize) -> f32 {
-        let t = ((0.80 - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
+        let t = ((HANDS.to_radians().cos() - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 

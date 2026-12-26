@@ -51,7 +51,8 @@ pub struct Leg {
 impl Leg {
     /// The leg of `skin` whose upper part, lower part and foot begin at these bones; bones between
     /// the lower part and the foot, as an animal's hock, go with the lower part. Call it after
-    /// `Skin::transform`; none if no skin goes with the foot.
+    /// `Skin::transform`; none if no skin goes with it. A hoof whose bone is only the point of it is
+    /// the lowest skin of the lower part.
     pub fn of(skin: &Skin, bones: [usize; 3]) -> Option<Leg> {
         let mut part = vec![0u8; skin.bones.len()];
         for (i, bone) in skin.bones.iter().enumerate() {
@@ -59,13 +60,11 @@ impl Leg {
             part[i] = own.or(bone.parent.map(|p| part[p])).unwrap_or(0);
         }
         let strongest = |w: &[f32; 4]| (1..4).fold(0, |best, k| if w[k] > w[best] { k } else { best });
-        let foot: Vec<Point> = skin
-            .rest
-            .iter()
-            .zip(&skin.pulls)
-            .filter(|(_, (by, w))| part[by[strongest(w)]] == 3)
-            .map(|(v, &(by, w))| (Vec3::from_array(v.pos), by, w))
-            .collect();
+        let skinned = skin.rest.iter().zip(&skin.pulls).map(|(v, &(by, w))| (part[by[strongest(&w)]], (Vec3::from_array(v.pos), by, w)));
+        let lower: Vec<(u8, Point)> = skinned.filter(|&(part, _)| part >= 2).collect();
+        let bottom = lower.iter().map(|(_, p)| p.0.y).fold(f32::MAX, f32::min);
+        let sole = bottom + 0.06 * (skin.bones[bones[0]].rest.y - bottom);
+        let foot: Vec<Point> = lower.into_iter().filter(|&(part, p)| part == 3 || p.0.y < sole).map(|(_, p)| p).collect();
         let furthest = |of: &[Point], way: Vec3| {
             (0..of.len()).max_by(|&a, &b| of[a].0.dot(way).total_cmp(&of[b].0.dot(way)))
         };
@@ -206,8 +205,12 @@ impl World {
                     turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(faces, lies), share);
                 }
             }
-            let turned = |p: Vec3| *ankle + turn * (p - *ankle);
-            let deep = sole.iter().map(|&p| turned(p)).map(|p| under(p) - p.y).fold(f32::MIN, f32::max);
+            // what the lower part pulls does not turn with the foot
+            let turned = sole.iter().zip(&leg.sole).map(|(&p, (_, by, w))| {
+                let foot: f32 = (0..4).filter(|&k| leg.part[by[k]] == 3).map(|k| w[k]).sum();
+                p.lerp(*ankle + turn * (p - *ankle), foot)
+            });
+            let deep = turned.map(|p| under(p) - p.y).fold(f32::MIN, f32::max);
             let by = if deep >= 0.0 { deep * counts } else { deep * planted * (1.0 - smooth(DOWN * 0.6, DOWN, -deep)) };
             feet.push((turn, by, planted));
         }

@@ -22,8 +22,8 @@ const LOWER: f32 = 0.45;
 const PUT: f32 = 0.6;
 const WIND: f32 = 0.25;
 /// The most that is picked up, in kilograms, and the longest half of its box, in metres.
-const HEAVIEST: f32 = 60.0;
-const BIGGEST: f32 = 0.8;
+pub(super) const HEAVIEST: f32 = 60.0;
+pub(super) const BIGGEST: f32 = 0.8;
 /// From this weight one walks with it, and neither runs nor jumps.
 const LUMBER: f32 = 15.0;
 /// The slowest and fastest a throw leaves the hands, metres a second.
@@ -275,7 +275,12 @@ impl World {
 
     /// `who` takes `name` in their hands. False if they cannot from where they are.
     pub fn pick_up(&mut self, who: &str, name: &str) -> bool {
-        self.reach_to(who, name).is_some() && self.take(who, name, Doing::Lift(0.0))
+        self.reach_to(who, name).is_some() && self.take_up(who, name)
+    }
+
+    /// The lift itself: `pick_up` asks first whether it is within reach.
+    pub(super) fn take_up(&mut self, who: &str, name: &str) -> bool {
+        self.take(who, name, Doing::Lift(0.0))
     }
 
     /// The box of what `who` carries, as its mesh has it: the middle and half the size.

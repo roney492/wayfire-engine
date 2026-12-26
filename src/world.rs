@@ -19,13 +19,17 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod car;
 mod furnish;
 mod hold;
 mod ladder;
 mod mover;
+mod road;
 mod swim;
+pub use car::{Car, CarHit, CarState, Drive, Seat};
 mod wield;
 pub use mover::{Mover, Stride};
+pub use road::Road;
 pub use swim::Swim;
 pub use ladder::Rungs;
 
@@ -310,6 +314,8 @@ pub struct Terrain {
     pub cells: usize,
     pub cell: f32,
     heights: Vec<f32>,
+    /// What roads laid over it have left: where they are, and their bridges.
+    roads: road::Roads,
 }
 
 impl Terrain {
@@ -321,7 +327,7 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        Terrain { cells, cell, heights }
+        Terrain { cells, cell, heights, roads: Default::default() }
     }
 
     fn half(&self) -> f32 {
@@ -727,6 +733,13 @@ pub struct Controls {
     pub jump: Vec<String>,
     /// Goes under water, for one who swims.
     pub dive: Vec<String>,
+    /// Gets into a car, and out of it.
+    pub enter: Vec<String>,
+    /// At the wheel: the throttle and the brake, besides forward and back, the horn and the lights.
+    pub gas: Vec<String>,
+    pub brake: Vec<String>,
+    pub horn: Vec<String>,
+    pub lights: Vec<String>,
 }
 
 impl Default for Controls {
@@ -743,6 +756,11 @@ impl Default for Controls {
             run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
             jump: names(&["Space", "PadSouth"]),
             dive: names(&["KeyC", "ControlLeft", "PadEast"]),
+            enter: names(&["KeyE", "PadNorth"]),
+            gas: names(&["PadRightTrigger2"]),
+            brake: names(&["PadLeftTrigger2"]),
+            horn: names(&["KeyH", "PadLeftThumb"]),
+            lights: names(&["KeyL", "PadDPadRight"]),
         }
     }
 }
@@ -933,6 +951,7 @@ pub struct World {
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
+    cars: car::Cars,
     /// Drawers and cupboards.
     stores: Vec<furnish::Store>,
     ladders: ladder::Ladders,
@@ -1463,6 +1482,7 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+        self.build_bridges();
     }
 
     /// Make the ground's mesh if it was left out, before the first thing is drawn.
@@ -1873,6 +1893,7 @@ impl World {
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
         self.take_from_hands(name);
+        self.eject(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };
@@ -1914,6 +1935,13 @@ impl World {
         };
         self.let_go(name);
         self.take_from_hands(name);
+        // out of its car's seat or boot
+        self.eject(name);
+        // a car goes whole, by any of its parts
+        if self.is_car(self.things[at].body) {
+            self.remove_car(self.things[at].body);
+            return true;
+        }
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -2093,6 +2121,7 @@ impl World {
             // what was struck has been told, and is not struck again
             self.hits.clear();
             self.hush_water();
+            self.hush_cars();
         } else {
             if let Some(hour) = &mut self.hour {
                 if self.day_seconds > 0.0 {
@@ -2104,8 +2133,10 @@ impl World {
             self.carry();
             self.work_stores();
             self.float();
+            self.drive_cars(&input);
             self.physics.step();
             self.keep_in_range();
+            self.cars_after(&input);
             self.raise_camera();
             self.check_clips();
             self.find_hits();
@@ -2200,7 +2231,8 @@ impl World {
         for z in cz - r..=cz + r {
             for x in cx - r..=cx + r {
                 if !grass.patches.contains_key(&(x, z)) {
-                    let tufts = (grass.place)(self, x, z);
+                    let mut tufts = (grass.place)(self, x, z);
+                    tufts.retain(|at| !self.road_near(at.w_axis.x, at.w_axis.z, 0.15));
                     grass.patches.insert((x, z), tufts);
                 }
             }
@@ -2592,6 +2624,10 @@ impl World {
     /// What the camera looks at, as it follows the player.
     fn camera_target(&self) -> Option<Vec3> {
         let player = self.walker("player")?;
+        // at the wheel it is the car that is followed, from over its roof
+        if let Some(car) = self.riding("player").and_then(|c| self.car(c)) {
+            return Some(car.at.translation + Vec3::Y * (self.camera.height + 0.7));
+        }
         Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
@@ -2646,7 +2682,8 @@ impl World {
         };
         let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        let far = camera.distance.max(0.01);
+        // a car is seen from further off
+        let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
         if let Some(level) = self.water_level() {
             eye.y = crate::under::same_side(eye.y, target.y, level, far);
@@ -2693,6 +2730,9 @@ impl World {
         if let Some(sound) = name.strip_prefix("loop.") {
             return self.loop_volume(sound);
         }
+        if let Some(sound) = name.strip_prefix("pitch.") {
+            return self.pitch(sound);
+        }
         match name {
             "frame" => return Some(self.frame as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
@@ -2718,6 +2758,9 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
+        if let Some(value) = self.car_value(thing, axis) {
+            return Some(value);
+        }
         match axis {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),

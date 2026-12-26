@@ -1,0 +1,87 @@
+# The car: get in, drive the gravel road, turn off it over the rough, brake, back up and get out.
+# cargo run --release --example drive -- --run examples/drive/drive.txt
+wait 120
+expect car.parked 1
+expect car.wheels 4
+expect car.road 1
+expect player.driving 0
+camera at car 40 -12 6.5
+shot drive-parked.png 1280x720
+camera at car -90 -5 5.5
+shot drive-side.png 1280x720
+camera 18 14 -14 -14 1 30
+shot drive-roads.png 1280x720
+camera -36 6 6 -46 0 30
+shot drive-bridge.png 1280x720
+# every door open, then shut again
+tell door fl
+wait 1
+tell door rl
+wait 1
+tell door back
+wait 40
+expect car.door_back > 0.9
+camera at car 130 -14 6
+shot drive-doors.png 1280x720
+camera at car 12 -10 5
+shot drive-boot.png 1280x720
+tell shut all
+wait 40
+expect car.door_back < 0.1
+camera follow
+
+tap KeyE
+wait 60
+expect player.driving 1
+expect car.occupied 1
+forward 150
+expect car.speed > 9
+expect car.gear >= 2
+expect car.road 1
+camera at car -60 -12 8
+shot drive-moving.png 1280x720
+camera follow
+shot drive-chase.png 1280x720
+
+# off the road to the right, then stop and back up
+forward+right 70
+expect car.facing < -10
+back 180
+expect car.speed < -0.5
+jump 200
+expect car.speed < 0.5
+expect car.speed > -0.5
+
+forward 300
+print car.x
+print car.z
+print car.speed
+print car.wheels
+shot drive-hills.png 1280x720
+jump 180
+# the lamps at night
+hour 22
+wait 2
+expect car.lights 1
+tap KeyL
+wait 2
+tap KeyL
+wait 30
+expect car.lights 1
+camera at car 0 -12 9
+shot drive-night.png 1280x720
+camera follow
+shot drive-night-chase.png 1280x720
+back 120
+expect car.reversing 1
+camera at car 20 -8 5
+shot drive-reversing.png 1280x720
+camera follow
+jump 180
+tap KeyE
+wait 200
+expect player.driving 0
+expect grounded true
+camera at car 120 -15 8
+shot drive-out.png 1280x720
+expect clips 0

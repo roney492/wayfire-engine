@@ -34,8 +34,8 @@ impl Footing {
         let by = self.facing.replace(facing).map_or(0.0, |was| (facing - was + PI).rem_euclid(TAU) - PI);
         self.lag = self.lag.map(|lag| (lag - by).clamp(-MOST, MOST));
         if busy {
+            // eased back, and a foot already lifted still comes down: dropping it would snap the leg
             self.lag = self.lag.map(|lag| lag * (1.0 - 8.0 * DT));
-            self.stepping = None;
         } else if self.stepping.is_none() {
             let side = usize::from(self.lag[1].abs() > self.lag[0].abs());
             self.stepping = (self.lag[side].abs() > BEHIND).then_some((side, 0.0));
@@ -80,5 +80,12 @@ mod tests {
         }
         assert!(lifted.iter().all(|&high| high > 0.08), "both feet step: {lifted:?}");
         assert!(footing.update(2.0 - PI, false).iter().all(|&(round, high)| round.abs() <= BEHIND && high == 0.0));
+        // taken over mid-step, the foot in the air is put down and not dropped
+        let mut feet = footing.update(3.0 - PI, false);
+        for _ in 0..30 {
+            let next = footing.update(3.0 - PI, true);
+            assert!((0..2).all(|side| (next[side].1 - feet[side].1).abs() < 0.035), "{feet:?} to {next:?}");
+            feet = next;
+        }
     }
 }

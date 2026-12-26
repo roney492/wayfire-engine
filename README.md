@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates to a cabin door, then turns round to look at the woods">
+  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates in front of a cabin, then the camera goes round him to the woods">
 </p>
 
 <p align="center"><sub>Every frame here was made by a text script, with no window open.</sub></p>
@@ -37,7 +37,7 @@
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
-| 🌊 **Water** | Moving waves over a bed that shows through and fades with depth, mirrored sky, foam at the shores, rings and spray round whoever wades or whatever falls in, and wading slows them |
+| 🌊 **Water** | Ripples over a bed that shows through and darkens with depth, the banks and sky mirrored, shores that curve, with foam and damp sand where the waves run up, rings and spray round whoever wades or whatever falls in, and wading slows them |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
@@ -166,11 +166,11 @@ placed. It is for comparing runs made by one version of the engine.
 ## The valley
 
 <p align="center">
-  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a log cabin, pine woods and rocky hills">
+  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a wooden cabin, pine woods, rocky hills and a lake">
 </p>
 
 <p align="center">
-  <img src="docs/lake.webp" width="800" alt="A hiker at a lake shore, with woods on the far bank">
+  <img src="docs/lake.webp" width="800" alt="A hiker walks over the sand and into a lake that mirrors the woods on the far bank, ringing the water as he wades">
 </p>
 
 The first game on the engine is the valley from *Farpost*, the game it is being built for. The ground is
@@ -470,7 +470,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## License
 
-[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0.
+[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0,
+and so is the hand built into the engine, from MPFB2's base mesh ([where from](src/hand/CC0.txt)).
 
 The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
 Apache. If you give a game to others, give them that file with it.

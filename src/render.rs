@@ -361,7 +361,7 @@ fn mirrored(view_proj: Mat4, level: f32) -> (Mat4, Mat4) {
 fn water_shows(world: &World, frustum: &[Vec4; 6], eye: Vec3, runs: &[Run]) -> bool {
     runs.iter().filter(|r| r.water).any(|run| {
         let vertices = &world.meshes[run.mesh].vertices;
-        let skip = (vertices.len() / 600).max(1);
+        let skip = (vertices.len() / 3000).max(1);
         vertices.iter().step_by(skip).any(|v| {
             // the surface is where the thing is, and its points lie as they are in the world
             let at = Vec3::from_array(v.pos);

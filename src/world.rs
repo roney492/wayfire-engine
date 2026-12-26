@@ -136,6 +136,12 @@ impl Mesh {
         Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None }
     }
 
+    /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
+    pub fn sheet(color: [f32; 3]) -> Mesh {
+        let corner = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], color, uv: [0.0; 2] };
+        Mesh::new(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], vec![0, 1, 2, 0, 2, 3], None)
+    }
+
     /// A box; its picture repeats every two metres.
     pub fn cuboid(half: Vec3, color: [f32; 3]) -> Mesh {
         let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
@@ -280,6 +286,9 @@ pub enum Look {
     /// Swimming along its own +Z: its picture and colour, wagging from side to side by `uv.y`, 0 at the
     /// nose and 1 at the tail.
     Fish = 8,
+    /// Smoke, dust or steam, for a batch of [`Mesh::sheet`]: each instance is a [`Batch::puff`], a soft
+    /// ragged see-through sheet turned to the eye, in the mesh's colour. It casts no shadow.
+    Smoke = 9,
 }
 
 /// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one
@@ -292,6 +301,14 @@ pub struct Batch {
     pub instances: Vec<Mat4>,
     pub look: Look,
     pub shadows: bool,
+}
+
+impl Batch {
+    /// An instance of a [`Look::Smoke`] batch: where, how big round in metres, how thick (0 to 1), and a
+    /// number of its own from 0 to 1, which keeps two puffs from looking alike.
+    pub fn puff(at: Vec3, radius: f32, thick: f32, own: f32) -> Mat4 {
+        Mat4::from_translation(at) * Mat4::from_scale(Vec3::new(radius, radius * thick, radius * (1.0 + own)))
+    }
 }
 
 /// Grass that exists only round the player.

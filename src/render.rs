@@ -250,6 +250,8 @@ struct Run {
     glass: bool,
     /// Drawn after all that is solid, over it, and before the glass.
     water: bool,
+    /// Drawn last of all, soft and turned to the eye.
+    smoke: bool,
     /// Which of the mesh's indices, when not all of them.
     part: Option<std::ops::Range<u32>>,
     /// Bent by its bones as it is drawn.
@@ -379,6 +381,7 @@ pub struct Renderer {
     ground_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
+    smoke_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     mirror_layout: wgpu::BindGroupLayout,
@@ -905,6 +908,8 @@ impl Renderer {
             pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
         let spray_pipeline =
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
+        let smoke_pipeline =
+            pipeline(&frame_layout, "vs_smoke", "fs_smoke", &buffers, spray, false, less, flat, samples, false);
         let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
             pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
         });
@@ -1014,6 +1019,7 @@ impl Renderer {
             ground_pipeline,
             mesh_pipeline,
             glass_pipeline,
+            smoke_pipeline,
             sky_pipeline,
             water_pipeline,
             mirror_layout,
@@ -1212,7 +1218,7 @@ impl Renderer {
         let mut shown = Vec::new();
         // what is mirrored stands over the water, and is solid
         let in_water = |look: Look, center: Vec3, radius: f32| {
-            !matches!(look, Look::Water | Look::Glass | Look::Grass | Look::Fish)
+            !matches!(look, Look::Water | Look::Glass | Look::Grass | Look::Fish | Look::Smoke)
                 // small things and far ones are lost among the ripples
                 && center.distance(eye) - radius < MIRROR_REACH
                 && radius > MIRROR_LEAST
@@ -1223,7 +1229,7 @@ impl Renderer {
                 let from = all.len() as u32;
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, part: None, skinned: false, bends });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, skinned: false, bends });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1234,7 +1240,7 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish);
+            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
@@ -1360,7 +1366,7 @@ impl Renderer {
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
-                        && batch.look != Look::Glass
+                        && !matches!(batch.look, Look::Glass | Look::Smoke)
                         && casts(side, place, radius, k)
                         && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
                     {
@@ -1378,6 +1384,7 @@ impl Renderer {
                 push(&mut visible, mesh, false, found);
                 visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
+                visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
             }
             // a ripple hides what the coarsest level lacks
             push(&mut shown, batch.levels[batch.levels.len() - 1].0, false, reflected);
@@ -1691,7 +1698,7 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // the ground last: it costs the most to colour, and most of it is behind something
-            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && r.ground == ground);
+            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.ground == ground);
             for run in solid(false).chain(solid(true)) {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
@@ -1722,6 +1729,10 @@ impl Renderer {
             }
             pass.set_pipeline(&self.glass_pipeline);
             for run in visible.iter().filter(|r| r.glass) {
+                draw(&mut pass, run);
+            }
+            pass.set_pipeline(&self.smoke_pipeline);
+            for run in visible.iter().filter(|r| r.smoke) {
                 draw(&mut pass, run);
             }
         }
@@ -2097,6 +2108,25 @@ mod tests {
         assert!(seen.ids[90 * 320 + 80] == lit.ids[90 * 320 + 80], "what is behind is what is seen");
         let red = |f: &Frame| i32::from(f.rgba[4 * (90 * 320 + 80)]) - i32::from(f.rgba[4 * (90 * 320 + 80) + 2]);
         assert!(red(&seen) > red(&lit) + 5, "tinted: {} {}", red(&seen), red(&lit));
+    }
+
+    /// Smoke is soft: it greys what is behind its middle, and not what is behind its sheet's corners.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn smoke_is_soft_and_seen_through() {
+        let mut world = World::new();
+        world.add_box("wall", Vec3::new(0.0, 0.0, 4.0), Vec3::new(4.0, 3.0, 0.1), [0.8, 0.0, 0.0], false);
+        world.camera.fixed = Some((Vec3::ZERO, Vec3::Z));
+        let mut renderer = Renderer::offscreen();
+        let clear = renderer.capture(&world, 320, 180);
+        let mesh = world.add_mesh(crate::Mesh::sheet([0.3; 3]));
+        let instances = vec![crate::Batch::puff(Vec3::Z * 3.0, 0.8, 0.6, 0.3)];
+        world.add_batch(crate::Batch { name: "smoke".into(), levels: vec![(mesh, 50.0)], instances, look: Look::Smoke, shadows: true });
+        let seen = renderer.capture(&world, 320, 180);
+        let red = |f: &Frame, x: usize, y: usize| i32::from(f.rgba[4 * (y * 320 + x)]);
+        let (before, after) = (red(&clear, 160, 90), red(&seen, 160, 90));
+        assert!(after < before - 10 && after > before / 5, "greyed, not hidden: {before} {after}");
+        assert_eq!(red(&clear, 188, 62), red(&seen, 188, 62), "the sheet's corner shows");
     }
 
     #[test]

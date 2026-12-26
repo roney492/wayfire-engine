@@ -182,7 +182,7 @@ impl Soak {
 
     fn into_scenery(&mut self, world: &World) -> Option<String> {
         let names: BTreeSet<&str> =
-            world.batches.iter().filter(|b| !b.instances.is_empty() && b.look != Look::Glass).map(|b| b.name.as_str()).collect();
+            world.batches.iter().filter(|b| !b.instances.is_empty() && !matches!(b.look, Look::Glass | Look::Smoke)).map(|b| b.name.as_str()).collect();
         // each kind as often as the next, however few there are of it
         let least = names.iter().map(|n| self.cover.get(*n).copied().unwrap_or(0)).min()?;
         let names: Vec<&str> = names.into_iter().filter(|n| self.cover.get(*n).copied().unwrap_or(0) == least).collect();

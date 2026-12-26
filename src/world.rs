@@ -58,7 +58,7 @@ const HINGED: Group = Group::GROUP_2;
 /// And of what is solid to people and loose things but not to the camera.
 pub(crate) const UNSEEN: Group = Group::GROUP_3;
 /// Props and loose things: a thicket lets them in.
-const LOOSE: Group = Group::GROUP_4;
+pub(crate) const LOOSE: Group = Group::GROUP_4;
 /// The camera is a ball of this size, so that it does not see past the corner of a wall.
 const CAMERA_RADIUS: f32 = 0.22;
 /// How fast a hinged thing loses its swing.
@@ -840,7 +840,7 @@ pub struct World {
     pub(crate) frame: u64,
     /// Names of everything solid, so a clip can say what went into what.
     names: Vec<String>,
-    ground: Option<usize>,
+    pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.
     pub(crate) clips: BTreeMap<(usize, usize), f32>,

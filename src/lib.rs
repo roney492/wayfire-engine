@@ -17,6 +17,7 @@ mod render;
 mod report;
 mod scenery;
 mod script;
+mod shortcuts;
 mod skin;
 mod soak;
 mod sound;

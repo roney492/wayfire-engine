@@ -24,6 +24,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 use crate::front::{self, Art, Front, Moment};
 use crate::hud::{Painter, on_screen, screen_of};
 use crate::report::{self, Recorder};
+use crate::shortcuts::Shortcuts;
 use crate::sound::Output;
 use crate::{DT, Input, Renderer, World};
 
@@ -285,6 +286,8 @@ struct App {
     reports: PathBuf,
     /// WAYFIRE_FRAMES=N closes after N frames and prints the frame rate, for checks.
     stop_after: Option<u32>,
+    /// The system shortcuts that playing would set off, put away while the game has the focus.
+    shortcuts: Shortcuts,
     drawn: u32,
     started: Instant,
     /// How long the first picture of the game took: the world is made and goes to the card by then.
@@ -300,6 +303,7 @@ impl App {
             moving: None,
             fade: None,
             waited: 0,
+            shortcuts: Shortcuts::default(),
             splashed: 0.0,
             splash_frames: 0,
             splash_gap: 0.0,
@@ -613,7 +617,14 @@ impl ApplicationHandler for App {
                 events.exit();
             }
             // a check run plays on whatever has the focus
-            WindowEvent::Focused(has) => self.world.focus(has || self.stop_after.is_some()),
+            WindowEvent::Focused(has) => {
+                self.world.focus(has || self.stop_after.is_some());
+                if has && self.stop_after.is_none() {
+                    self.shortcuts.quiet();
+                } else {
+                    self.shortcuts.restore();
+                }
+            }
             // `begin` looks at the size once the window is its own again
             WindowEvent::Resized(_) if self.moving.is_some() => {}
             WindowEvent::Resized(size) => {
@@ -629,8 +640,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorLeft { .. } => self.world.mouse = None,
             WindowEvent::MouseWheel { delta, .. } => self.world.wheel_new += notches(delta),
-            WindowEvent::KeyboardInput { event, .. } => {
+            // a key "pressed" as the window comes forward is one the system thinks is down, not a press:
+            // one stuck so would walk the player off on its own
+            WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
+                    && !(is_synthetic && event.state == ElementState::Pressed)
                     && key(&mut self.world, code, event.state == ElementState::Pressed)
                 {
                     self.world.close();
@@ -657,6 +671,10 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
+    }
+
+    fn exiting(&mut self, _: &ActiveEventLoop) {
+        self.shortcuts.restore();
     }
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {

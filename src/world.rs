@@ -1891,6 +1891,11 @@ impl World {
         self.hud.screen = screen_of(width, height);
     }
 
+    /// Steps taken since the world began: for what must know whether it was asked at the last one.
+    pub fn frame(&self) -> u64 {
+        self.frame
+    }
+
     /// The seconds since 1970, for the time of a saved game: a replay is told the same as the player
     /// was, where the system's own clock would not. A script starts at 0.
     pub fn clock(&self) -> u64 {

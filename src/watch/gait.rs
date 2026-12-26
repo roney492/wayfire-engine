@@ -26,6 +26,8 @@ const LOW: f32 = 0.15;
 pub(super) struct Gait {
     turns: Vec<Quat>,
     at: Vec3,
+    /// The way its model is stood.
+    stood: Quat,
     /// The lowest foot and where it was.
     foot: Option<(usize, Vec3)>,
     slid: f32,
@@ -43,13 +45,16 @@ impl Watch {
             let thing = &world.things[body.thing];
             let turns: Vec<Quat> =
                 body.parts.iter().map(|p| thing.bones.get(p.bone).map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1)).collect();
-            let at = model_of(world, body.thing).w_axis.truncate();
+            let (_, stood, at) = model_of(world, body.thing).to_scale_rotation_translation();
             let was = self.gaits.remove(body.name).filter(|g| g.turns.len() == turns.len() && g.at.distance(at) < 0.4);
             let fresh = was.is_none();
             let mut gait = was.unwrap_or_default();
             if !fresh {
                 for (part, (a, b)) in body.parts.iter().zip(gait.turns.iter().zip(&turns)) {
-                    let turned = a.angle_between(*b).to_degrees();
+                    // in the model and in the world: one lain down the other way round in the same
+                    // place has not moved, and nor has one put to face another way
+                    let seen = (gait.stood * *a).angle_between(stood * *b);
+                    let turned = a.angle_between(*b).min(seen).to_degrees();
                     if turned <= SNAP {
                         continue;
                     }
@@ -93,7 +98,7 @@ impl Watch {
                 }
                 (gait.went, gait.slid) = (0.0, 0.0);
             }
-            (gait.turns, gait.at, gait.foot) = (turns, at, foot);
+            (gait.turns, gait.at, gait.stood, gait.foot) = (turns, at, stood, foot);
             now.insert(body.name.to_string(), gait);
         }
         self.gaits = now;

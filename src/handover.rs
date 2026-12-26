@@ -12,7 +12,7 @@ use crate::skin::Bone;
 /// [`Handover::over`] on its way to the skin.
 #[derive(Clone, Default)]
 pub struct Handover {
-    /// The pose as last seen.
+    /// The pose as last seen, in the world.
     last: Vec<Mat4>,
     /// For each bone, how far it was from where the new pose has it, turned and moved, against its parent.
     off: Vec<(Quat, Vec3)>,
@@ -41,27 +41,34 @@ impl Handover {
         (self.takes, self.begins) = (seconds, true);
     }
 
-    /// `moves`, where each of `bones` is taken from rest, as they are to be shown at this step.
-    pub fn over(&mut self, bones: &[Bone], mut moves: Vec<Mat4>) -> Vec<Mat4> {
+    /// `moves`, where each of `bones` is taken from rest by a body stood `at` this place, as they are to
+    /// be shown at this step. It is the body in the world that does not jump, also where the place does:
+    /// one who has lain with the head one way may get up facing the other.
+    pub fn over(&mut self, bones: &[Bone], at: Mat4, mut moves: Vec<Mat4>) -> Vec<Mat4> {
         if std::mem::take(&mut self.begins) && self.last.len() == moves.len() {
-            let pairs = hinges(bones, &self.last).into_iter().zip(hinges(bones, &moves));
+            let back = at.inverse();
+            let last: Vec<Mat4> = self.last.iter().map(|&m| back * m).collect();
+            let pairs = hinges(bones, &last).into_iter().zip(hinges(bones, &moves));
             self.off = pairs.map(|(was, now)| ((was.0 * now.0.inverse()).normalize(), was.1 - now.1)).collect();
-            self.left = self.takes;
+            // put somewhere else altogether it is simply there
+            self.left = if self.off[0].1.length() < 1.0 { self.takes } else { 0.0 };
         }
         if self.left > 0.0 {
             let share = self.left / self.takes;
             let share = share * share * (3.0 - 2.0 * share);
             let mut world: Vec<(Quat, Vec3)> = Vec::with_capacity(moves.len());
-            for (i, (turned, at)) in hinges(bones, &moves).into_iter().enumerate() {
+            for (i, (turned, joint)) in hinges(bones, &moves).into_iter().enumerate() {
                 let (off, moved) = self.off[i];
-                let (turned, at) = (Quat::IDENTITY.slerp(off, share) * turned, at + moved * share);
-                let (turned, at) = bones[i].parent.map_or((turned, at), |p| (world[p].0 * turned, world[p].1 + world[p].0 * at));
-                moves[i] = Mat4::from_rotation_translation(turned, at - turned * bones[i].rest);
-                world.push((turned, at));
+                let (turned, joint) = (Quat::IDENTITY.slerp(off, share) * turned, joint + moved * share);
+                let on = |p: usize| (world[p].0 * turned, world[p].1 + world[p].0 * joint);
+                let (turned, joint) = bones[i].parent.map_or((turned, joint), on);
+                moves[i] = Mat4::from_rotation_translation(turned, joint - turned * bones[i].rest);
+                world.push((turned, joint));
             }
             self.left -= DT;
         }
-        self.last.clone_from(&moves);
+        self.last.clear();
+        self.last.extend(moves.iter().map(|&m| at * m));
         moves
     }
 }
@@ -88,21 +95,25 @@ mod tests {
         let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
         let bones: Vec<Bone> = (0..3).map(bone).collect();
         let mut body = Handover::default();
-        let mut was = body.over(&bones, arm(&bones, 0.2));
+        // and it is stood elsewhere and the other way round from that step on
+        let (before, after) = (Mat4::from_translation(Vec3::X * 3.0), Mat4::from_rotation_translation(Quat::from_rotation_z(3.0), Vec3::X * 3.2));
+        let mut was = body.over(&bones, before, arm(&bones, 0.2));
         assert_eq!(was, arm(&bones, 0.2), "left alone it is shown as it is given");
-        body.begin(0.2);
-        for step in 0..16 {
+        was.iter_mut().for_each(|m| *m = before * *m);
+        body.begin(0.25);
+        for step in 0..20 {
             // the new pose goes on moving meanwhile
             let given = arm(&bones, -0.7 - 0.01 * step as f32);
-            let now = body.over(&bones, given.clone());
+            let now: Vec<Mat4> = body.over(&bones, after, given.clone()).into_iter().map(|m| after * m).collect();
             for i in 0..3 {
                 let turned = Quat::from_mat4(&was[i]).angle_between(Quat::from_mat4(&now[i])).to_degrees();
-                assert!(turned < 25.0, "bone {i} turns {turned} degrees at step {step}");
+                assert!(turned < 35.0, "bone {i} turns {turned} degrees at step {step}");
             }
             let long = now[1].transform_point3(bones[1].rest).distance(now[2].transform_point3(bones[2].rest));
             assert!((long - 0.3).abs() < 1e-4, "the bone is {long} long");
-            if step > 12 {
-                assert!(now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(*b, 1e-5)), "it ends as given");
+            assert!(was[0].transform_point3(Vec3::ZERO).distance(now[0].transform_point3(Vec3::ZERO)) < 0.12, "nor does it leap");
+            if step > 16 {
+                assert!(now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(after * *b, 1e-4)), "it ends as given");
             }
             was = now;
         }

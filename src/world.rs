@@ -43,6 +43,10 @@ const CLIMB: [f32; 3] = [0.75, 0.95, 0.6];
 const CLEAR: f32 = 0.3 + HOVER + 0.01;
 /// Overlap a player would see, in metres.
 const CLIP_DEPTH: f32 = 0.03;
+/// Steps that the wake of something that moved is remembered for.
+const WAKE: u64 = 72;
+/// The most capsules of one posed thing that plants give way to.
+const POSED_LIMBS: usize = 14;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
 const CLIP_FRAMES: u32 = 3;
 /// A loose thing whose contact pushes this much harder than a frame ago, over its mass, was struck.
@@ -501,6 +505,14 @@ pub(crate) struct Thing {
 }
 
 /// A person who walks: the player, or one the game steers.
+struct Wake {
+    body: RigidBodyHandle,
+    a: Vec3,
+    b: Vec3,
+    r: f32,
+    frame: u64,
+}
+
 struct Walker {
     name: String,
     body: RigidBodyHandle,
@@ -876,6 +888,10 @@ pub struct World {
     pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
     soft: BTreeSet<String>,
+    /// Where what moves was a moment ago, for what bends to swing back through.
+    wakes: Vec<Wake>,
+    /// Where each mover last left a wake.
+    left: HashMap<RigidBodyHandle, Vec3>,
     /// Warnings the game has said it does not want: the kind and what is met.
     allowed: BTreeSet<(String, String)>,
     pub(crate) eye: Option<Eye>,
@@ -1062,7 +1078,7 @@ impl World {
     }
 
     pub(crate) fn gives_way(&self, name: &str, look: Look) -> bool {
-        look == Look::Foliage || self.soft.contains(name)
+        matches!(look, Look::Foliage | Look::Grass) || self.soft.contains(name)
     }
 
     /// Say that what has this name is meant to be where it is, so a script does not warn of it.
@@ -1123,6 +1139,89 @@ impl World {
                 }
             })
             .collect()
+    }
+
+    /// What moves and is not a walker, and fast enough to stir what it meets: thrown, rolling or
+    /// falling, as a ball round it.
+    fn stirring(&self) -> impl Iterator<Item = (RigidBodyHandle, Vec3, f32)> + '_ {
+        self.things.iter().filter_map(|t| {
+            let body = self.physics.bodies.get(t.body)?;
+            if !body.is_dynamic() || body.is_sleeping() || body.linvel().length() < 0.8 {
+                return None;
+            }
+            let bounds = self.physics.colliders.get(*body.colliders().first()?)?.compute_aabb();
+            let half = bounds.half_extents();
+            Some((t.body, bounds.center(), half.x.max(half.z).min(0.6)))
+        })
+    }
+
+    /// What has bones and is posed, and is no walker's body (that is told by `set_limbs`): the
+    /// parts of it that are lowest, where the plants are, each where its bone has it.
+    fn posed_limbs(&self) -> impl Iterator<Item = (RigidBodyHandle, Vec3, Vec<(Vec3, Vec3, f32)>)> + '_ {
+        self.things.iter().enumerate().filter_map(|(i, thing)| {
+            let parts = &self.meshes[thing.mesh].parts;
+            if parts.is_empty() || thing.bones.is_empty() || self.walker(&thing.name).is_some() {
+                return None;
+            }
+            let model = crate::render::model_of(self, i);
+            let mut limbs: Vec<(Vec3, Vec3, f32)> = parts
+                .iter()
+                .filter_map(|part| {
+                    let by = model * *thing.bones.get(part.bone)?;
+                    let size = [by.x_axis, by.y_axis, by.z_axis].map(|a| a.truncate().length());
+                    let r = part.radius * size[0].max(size[1]).max(size[2]);
+                    (r > 0.001).then(|| (by.transform_point3(part.a), by.transform_point3(part.b), r))
+                })
+                .collect();
+            limbs.sort_by(|a, b| a.0.y.min(a.1.y).total_cmp(&b.0.y.min(b.1.y)));
+            limbs.truncate(POSED_LIMBS);
+            Some((thing.body, model.w_axis.truncate(), limbs))
+        })
+    }
+
+    /// Note where everything that moves is, each time it has gone a little way.
+    fn leave_wakes(&mut self) {
+        let frame = self.frame;
+        self.wakes.retain(|w| frame - w.frame < WAKE);
+        let walkers = self.walkers.iter().map(|w| {
+            let at = self.physics.bodies[w.body].translation();
+            (w.body, at, 0.25, 0.6)
+        });
+        let things = self.stirring().map(|(body, at, r)| (body, at, r, 0.0));
+        let posed = self.posed_limbs().map(|(body, at, _)| (body, at + Vec3::Y * 0.4, 0.3, 0.4));
+        let movers: Vec<_> = walkers.chain(things).chain(posed).collect();
+        for (body, at, r, tall) in movers {
+            let was = *self.left.entry(body).or_insert(at);
+            if was.distance(at) > 0.2 {
+                self.wakes.push(Wake { body, a: at - Vec3::Y * tall, b: at + Vec3::Y * tall, r, frame });
+                self.left.insert(body, at);
+            }
+        }
+    }
+
+    /// Everything that what bends gives way to, a body at a time: walkers, what is thrown or
+    /// falling, and the wake of each, which pushes less and less and swings back. A capsule, and how
+    /// hard it pushes: 1 for what is there now.
+    pub(crate) fn pushers(&self) -> Vec<Vec<(Vec3, Vec3, f32, f32)>> {
+        let whole = |v: Vec<(Vec3, Vec3, f32)>| v.into_iter().map(|(a, b, r)| (a, b, r, 1.0)).collect::<Vec<_>>();
+        let mut all: Vec<(RigidBodyHandle, _)> =
+            self.walkers.iter().map(|w| w.body).zip(self.bodies().into_iter().map(whole)).collect();
+        all.extend(self.posed_limbs().map(|(body, _, limbs)| (body, whole(limbs))));
+        all.extend(self.stirring().map(|(body, at, r)| (body, vec![(at, at, r, 1.0)])));
+        for wake in &self.wakes {
+            let age = (self.frame - wake.frame) as f32 * crate::DT;
+            // (while it is so new the body itself is still there)
+            if age < 0.1 {
+                continue;
+            }
+            let strength = (-3.0 * age).exp() * (10.0 * (age - 0.1)).cos();
+            let ghost = (wake.a, wake.b, wake.r, strength.min(0.99));
+            match all.iter_mut().find(|(body, _)| *body == wake.body) {
+                Some((_, of)) => of.push(ghost),
+                None => all.push((wake.body, vec![ghost])),
+            }
+        }
+        all.into_iter().map(|(_, of)| of).collect()
     }
 
     pub(crate) fn people(&self) -> Vec<Person<'_>> {
@@ -1893,6 +1992,7 @@ impl World {
             self.raise_camera();
             self.check_clips();
             self.find_hits();
+            self.leave_wakes();
             self.blows();
             self.wade();
         }
@@ -2522,6 +2622,23 @@ mod tests {
 
     use super::*;
     use crate::run_script;
+
+    #[test]
+    fn what_has_gone_by_leaves_a_wake_that_swings_and_dies_away() {
+        let mut world = flat();
+        world.add_walker("anna", Vec3::ZERO, 0.0);
+        let strengths = |world: &World| world.pushers().concat().iter().map(|l| l.3).filter(|&k| k < 1.0).collect::<Vec<_>>();
+        for i in 0..60 {
+            world.hold_walker("anna", Vec3::X * i as f32 * 0.05, 0.0, &[]);
+            world.step(&Input::default());
+        }
+        let moving = strengths(&world);
+        assert!(moving.iter().any(|&k| k > 0.3) && moving.iter().any(|&k| k < -0.05), "{moving:?}");
+        for _ in 0..90 {
+            world.step(&Input::default());
+        }
+        assert_eq!(strengths(&world), Vec::<f32>::new(), "still swinging");
+    }
 
     fn flat() -> World {
         let mut world = World::new();

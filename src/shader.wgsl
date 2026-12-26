@@ -76,6 +76,7 @@ struct In {
     @location(6) m2: vec4f,
     @location(7) m3: vec4f,
     @location(8) thing: vec2u,  // id for `look`, and how to treat the surface
+    @location(13) piece: vec3f,  // the middle of the leaf or blade this is part of
 }
 
 struct Out {
@@ -94,32 +95,79 @@ fn nearest(p: vec3f, limb: Limb) -> vec3f {
     return limb.a.xyz + along * t;
 }
 
-// Out of any limb it is in or near, to the side it is already
-// on, and down a little, but not into the ground the plant at `root` grows from.
-fn aside(start: vec3f, root: vec3f) -> vec3f {
-    var p = start;
+// The nearest points of two stretches of line: how far along the first, and the point on each.
+struct Near { s: f32, on: vec3f, at: vec3f }
+fn closest(p: vec3f, u: vec3f, q: vec3f, v: vec3f) -> Near {
+    let r = p - q;
+    let a = max(dot(u, u), 0.000001);
+    let e = max(dot(v, v), 0.000001);
+    let b = dot(u, v);
+    let c = dot(u, r);
+    let f = dot(v, r);
+    let d = a * e - b * b;
+    var s = 0.0;
+    if d > 0.000001 {
+        s = clamp((b * f - c * e) / d, 0.0, 1.0);
+    }
+    let t = clamp((b * s + f) / e, 0.0, 1.0);
+    s = clamp((b * t - c) / a, 0.0, 1.0);
+    return Near(s, p + u * s, q + v * t);
+}
+
+// A frond, a leaf or a blade goes out of the way of limbs as one piece: it is taken for the line
+// through its middle from toward the root, and that line is pushed sideways, clear of them. What
+// is nearer the root than where they meet it goes less far, and the root not at all.
+fn aside(start: vec3f, root: vec3f, mid: vec3f) -> vec3f {
+    let out = mid - root;
+    let len = length(out);
+    if len < 0.001 {
+        return start;
+    }
+    let u = out / len;
+    let base = mid - u * min(len, 0.6);
+    let spine = u * (min(len, 0.6) + min(len, 0.5));
+    let upright = abs(u.y) > 0.8;
+    var side = vec2f(1.0, 0.0);
+    if !upright {
+        side = normalize(vec2f(-u.z, u.x));
+    }
+    var push = vec2f(0.0);
+    var met = 1.0;
     for (var g = 0u; g < frame.people.x; g++) {
-        if distance(p, frame.balls[g].xyz) > frame.balls[g].w + CLEAR {
+        if distance(mid, frame.balls[g].xyz) > frame.balls[g].w + 0.6 + CLEAR {
             continue;
         }
         let span = frame.spans[g];
         for (var i = span.x; i < span.x + span.y; i++) {
             let limb = frame.limbs[i];
-            let on = nearest(p, limb);
-            let off = p - on;
-            let r = limb.a.w + CLEAR;
-            if dot(off, off) >= r * r {
+            // (most are nowhere near the piece: seen at a glance)
+            let half = (limb.b.xyz - limb.a.xyz) * 0.5;
+            let gap = limb.a.xyz + half - mid;
+            let far = length(half) + 0.6 + limb.a.w + CLEAR;
+            if dot(gap, gap) > far * far {
                 continue;
             }
-            var away = off.xz;
-            if dot(away, away) < 0.000001 {
-                away = p.xz - root.xz + vec2f(0.001, 0.0);
+            let near = closest(base + vec3f(push.x, 0.0, push.y), spine, limb.a.xyz, limb.b.xyz - limb.a.xyz);
+            let d = near.on - near.at;
+            let r = limb.a.w + CLEAR;
+            if dot(d, d) >= r * r {
+                continue;
             }
-            let to = on.xz + normalize(away) * sqrt(max(r * r - off.y * off.y, 0.0));
-            let moved = distance(to, p.xz);
-            p = vec3f(to.x, max(p.y - moved * 0.55, min(p.y, root.y + 0.02)), to.y);
+            var way = side;
+            if upright {
+                way = normalize(d.xz + vec2f(0.0001, 0.0));
+            }
+            let off = dot(d.xz, way);
+            let need = sqrt(max(r * r - d.y * d.y, 0.0)) - abs(off);
+            push += way * select(1.0, -1.0, off < 0.0) * max(need, 0.0) * limb.b.w;
+            met = min(met, max(near.s, 0.2));
         }
     }
+    let reach = max(dot(base + spine * met - root, u), 0.15);
+    let w = clamp(dot(start - root, u) / reach, 0.0, 1.0);
+    var p = start;
+    let moved = push * w;
+    p = vec3f(p.x + moved.x, max(p.y - length(moved) * 0.3, min(p.y, root.y + 0.02)), p.z + moved.y);
     return p;
 }
 
@@ -131,7 +179,8 @@ fn inside(p: vec3f) -> bool {
         }
         let span = frame.spans[g];
         for (var i = span.x; i < span.x + span.y; i++) {
-            if distance(p, nearest(p, frame.limbs[i])) < frame.limbs[i].a.w {
+            // (what is only the wake of one gone by hides nothing)
+            if frame.limbs[i].b.w >= 1.0 && distance(p, nearest(p, frame.limbs[i])) < frame.limbs[i].a.w {
                 return true;
             }
         }
@@ -155,7 +204,8 @@ fn placed(in: In) -> vec3f {
         world += normalize(in.m0.xyz) * wag * length(in.m2.xyz) * 0.12;
     }
     if (in.thing.y & BENDS) != 0u {
-        world = aside(world, in.m3.xyz);
+        let mid = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.piece, 1.0)).xyz;
+        world = aside(world, in.m3.xyz, mid);
     }
     return world;
 }

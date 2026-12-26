@@ -9,7 +9,7 @@ use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Chunk, Material, Picture, Pulled};
-use crate::{Graphics, Lamp, Look, Vertex, World};
+use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -109,8 +109,62 @@ struct Uniforms {
 /// Those nearest the eye, as `Uniforms` takes them.
 type Bodies = ([u32; 4], [[f32; 4]; PEOPLE], [[u32; 4]; PEOPLE], [[[f32; 4]; 2]; LIMBS]);
 
-fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32)>>, eye: Vec3) -> Bodies {
-    let far = |body: &[(Vec3, Vec3, f32)]| body.first().map_or(f32::MAX, |&(a, ..)| a.distance(eye));
+/// A vertex as the card has it: what a mesh says of it, and the middle of the piece it is part of.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Drawn {
+    vertex: Vertex,
+    piece: [f32; 3],
+}
+
+/// Each vertex with the middle of its piece: what hangs together by its triangles, vertices in one
+/// place being one. A frond, a leaf or a blade of grass is such a piece, and bends as one. The
+/// ground and what has bones bend by other means and are not looked into.
+fn drawn(mesh: &Mesh) -> Vec<Drawn> {
+    let whole = !mesh.chunks.is_empty() || !mesh.pulled.is_empty();
+    let n = mesh.vertices.len();
+    let mut up: Vec<usize> = (0..n).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut middles = vec![(Vec3::ZERO, 0.0f32); n];
+    if !whole {
+        let mut at = std::collections::HashMap::new();
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            up[i] = *at.entry(v.pos.map(f32::to_bits)).or_insert(i);
+        }
+        for t in mesh.indices.chunks_exact(3) {
+            for k in [1, 2] {
+                let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
+                up[a] = b;
+            }
+        }
+        for (i, v) in mesh.vertices.iter().enumerate() {
+            let r = root(&mut up, i);
+            middles[r].0 += Vec3::from_array(v.pos);
+            middles[r].1 += 1.0;
+        }
+    }
+    (0..n)
+        .map(|i| {
+            let vertex = mesh.vertices[i];
+            let piece = if whole {
+                vertex.pos
+            } else {
+                let (sum, count) = middles[root(&mut up, i)];
+                (sum / count).to_array()
+            };
+            Drawn { vertex, piece }
+        })
+        .collect()
+}
+
+fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32, f32)>>, eye: Vec3) -> Bodies {
+    let far = |body: &[(Vec3, Vec3, f32, f32)]| body.first().map_or(f32::MAX, |&(a, ..)| a.distance(eye));
     bodies.retain(|body| far(body) < NEAR_PEOPLE);
     bodies.sort_by(|a, b| far(a).total_cmp(&far(b)));
     let (mut balls, mut spans) = ([[0.0; 4]; PEOPLE], [[0; 4]; PEOPLE]);
@@ -121,11 +175,11 @@ fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32)>>, eye: Vec3) -> Bodies {
         if count == 0 {
             continue;
         }
-        let middle = body.iter().map(|&(a, b, _)| (a + b) * 0.5).sum::<Vec3>() / body.len() as f32;
+        let middle = body.iter().map(|&(a, b, ..)| (a + b) * 0.5).sum::<Vec3>() / body.len() as f32;
         let mut reach = 0.0f32;
-        for (to, &(a, b, r)) in limbs[used..].iter_mut().zip(&body[..count]) {
+        for (to, &(a, b, r, strength)) in limbs[used..].iter_mut().zip(&body[..count]) {
             reach = reach.max(a.distance(middle).max(b.distance(middle)) + r);
-            *to = [a.extend(r).to_array(), b.extend(0.0).to_array()];
+            *to = [a.extend(r).to_array(), b.extend(strength).to_array()];
         }
         balls[people] = middle.extend(reach).to_array();
         spans[people] = [used as u32, count as u32, 0, 0];
@@ -718,14 +772,15 @@ impl Renderer {
 
         let mirror_layout = layout(&[entry(5, flat_picture)]);
 
-        let vertex = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2];
+        let vertex =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
         let per_thing = wgpu::vertex_attr_array![
             4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
         ];
         let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
         let buffers = [
             Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
+                array_stride: size_of::<Drawn>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &vertex,
             }),
@@ -1094,7 +1149,6 @@ impl Renderer {
             let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
         }
         for (i, mesh) in world.meshes.iter().enumerate() {
-            let vertices: &[u8] = bytemuck::cast_slice(&mesh.vertices);
             let span = |v: &[Vertex]| v.iter().fold([f32::MAX, f32::MIN], |[l, h], v| [l.min(v.pos[1]), h.max(v.pos[1])]);
             let radius = |v: &[Vertex]| v.iter().map(|v| Vec3::from_array(v.pos).length_squared()).fold(0.0, f32::max).sqrt();
             if i == self.meshes.len() {
@@ -1113,7 +1167,7 @@ impl Renderer {
                     (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
                 }
                 if let Some((on_card, ..)) = &self.meshes[i].buffers {
-                    self.queue.write_buffer(on_card, 0, vertices);
+                    self.queue.write_buffer(on_card, 0, bytemuck::cast_slice(&drawn(mesh)));
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].span = span(&mesh.vertices);
@@ -1330,15 +1384,29 @@ impl Renderer {
         }
         if let Some(grass) = &world.grass {
             let id = world.things.len() + 1 + world.batches.len();
-            let mut found = Vec::new();
+            // (the few tufts by somebody are drawn apart: the rest keep the quick way of what bends
+            // for nobody. Low, grass stands still.)
+            let (mut found, mut beside) = (Vec::new(), Vec::new());
+            let bends = !low && world.gives_way("grass", Look::Grass);
             for (&(x, z), tufts) in &grass.patches {
                 let (x, z) = ((x as f32 + 0.5) * grass.cell, (z as f32 + 0.5) * grass.cell);
                 let middle = Vec3::new(x, world.height_at(x, z).unwrap_or(0.0), z);
                 if seen(&frustum, middle, grass.cell * 1.5) {
-                    found.extend(tufts.iter().map(|&m| instance(m, id, Look::Grass, false)));
+                    let near = |m: Mat4| bends && beside_people(bodies, m.w_axis.truncate(), 0.6);
+                    for &m in tufts {
+                        let near = near(m);
+                        if near { &mut beside } else { &mut found }.push(instance(m, id, Look::Grass, near));
+                    }
                 }
             }
             push(&mut visible, grass.mesh, false, found);
+            // (their corners move, and that is all: nothing of them is cut out where it is in a body,
+            // which would cost the quick way for the tufts that fill most of the view)
+            let any = !beside.is_empty();
+            push(&mut visible, grass.mesh, false, beside);
+            if let Some(run) = visible.last_mut().filter(|_| any) {
+                run.bends = false;
+            }
         }
         (all, visible, casters, bones, shown)
     }
@@ -1374,7 +1442,14 @@ impl Renderer {
         let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
-        let bodies = people_near(world.bodies(), eye);
+        // (low, only what is there now pushes: wakes would be more to go through for every vertex)
+        let mut pushers = world.pushers();
+        if world.graphics == Graphics::Low {
+            for body in &mut pushers {
+                body.retain(|limb| limb.3 >= 1.0);
+            }
+        }
+        let bodies = people_near(pushers, eye);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
         let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
         if kept.is_none() {
@@ -1398,7 +1473,8 @@ impl Renderer {
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
             if self.meshes[run.mesh].buffers.is_none() {
                 let mesh = &world.meshes[run.mesh];
-                let vertices = bytemuck::cast_slice(&mesh.vertices);
+                let vertices = drawn(mesh);
+                let vertices = bytemuck::cast_slice(&vertices);
                 let indices = bytemuck::cast_slice(&mesh.indices);
                 let pulled = (!mesh.pulled.is_empty())
                     .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
@@ -2136,6 +2212,70 @@ mod tests {
         for (i, what) in ["leaves", "grass"].into_iter().enumerate() {
             assert!(white[i] < green[i] * 0.5, "{what}: {:.2} green, {:.2} snowed on", green[i], white[i]);
         }
+    }
+
+    /// A frond with a leg standing across it goes to one side of the leg as a whole, its root where
+    /// it was, and comes back when the leg has gone.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_plant_gives_way_to_a_leg_as_one_piece() {
+        let mut world = World::new();
+        world.hour = Some(12.0);
+        world.camera.fixed = Some((Vec3::new(0.5, 3.0, -0.01), Vec3::new(0.5, 0.0, 0.0)));
+        // a strip 0.9 long and 0.06 wide from the root along +x, in ten joined lengths
+        let mut mesh = crate::Mesh::new(Vec::new(), Vec::new(), None);
+        for i in 0..=10 {
+            let x = i as f32 * 0.09;
+            for z in [-0.03, 0.03] {
+                mesh.vertices.push(Vertex { pos: [x, 0.02, z], normal: [0.0, 1.0, 0.0], color: [0.1, 0.5, 0.1], uv: [0.0; 2] });
+            }
+        }
+        for i in 0..10 {
+            let a = i * 2;
+            mesh.indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+        }
+        assert!(super::drawn(&mesh).iter().all(|v| (v.piece[0] - 0.45).abs() < 0.001), "one piece");
+        let mesh = world.add_mesh(mesh);
+        world.add_batch(crate::Batch {
+            name: "frond".into(),
+            levels: vec![(mesh, 100.0)],
+            instances: vec![Mat4::IDENTITY],
+            look: Look::Foliage,
+            shadows: false,
+        });
+        world.add_walker("leg", Vec3::new(50.0, 0.0, 0.0), 0.0);
+        let mut renderer = Renderer::offscreen();
+        // the mean row of the strip's pixels in each fifth of its length, root end first
+        let mut rows = |world: &World| {
+            let frame = renderer.capture(world, 320, 320);
+            let of: Vec<(usize, usize)> =
+                (0..frame.ids.len()).filter(|&i| frame.ids[i] != 0).map(|i| (i % 320, i / 320)).collect();
+            assert!(of.len() > 300, "not seen: {}", of.len());
+            let (low, high) = of.iter().fold((320, 0), |(l, h), p| (l.min(p.0), h.max(p.0)));
+            let root_right = of.iter().any(|p| p.0 == high) && world_x_grows_leftward(world);
+            let mut sums = [(0.0f32, 0.0f32); 5];
+            for (x, y) in of {
+                let k = ((x - low) * 5 / (high - low + 1)).min(4);
+                let k = if root_right { 4 - k } else { k };
+                sums[k] = (sums[k].0 + y as f32, sums[k].1 + 1.0);
+            }
+            sums.map(|(s, n)| s / n.max(1.0))
+        };
+        fn world_x_grows_leftward(world: &World) -> bool {
+            let (eye, at) = world.camera();
+            (at - eye).cross(Vec3::Y).x < 0.0
+        }
+        let free = rows(&world);
+        // a shin across the outer part of it, a little to one side of its middle
+        world.set_limbs("leg", &[(Vec3::new(0.55, 0.0, 0.02), Vec3::new(0.55, 0.8, 0.02), 0.05)]);
+        let shoved = rows(&world);
+        assert!((shoved[0] - free[0]).abs() < 4.0, "the root moved: {free:?} {shoved:?}");
+        let tip = shoved[4] - free[4];
+        assert!(tip.abs() > 8.0, "it did not give way: {free:?} {shoved:?}");
+        assert!((shoved[3] - free[3]) * tip > 0.0, "it was torn: {free:?} {shoved:?}");
+        world.set_limbs("leg", &[(Vec3::new(9.0, 0.0, 0.0), Vec3::new(9.0, 0.8, 0.0), 0.05)]);
+        let back = rows(&world);
+        assert!((back[4] - free[4]).abs() < 1.0, "it did not come back: {free:?} {back:?}");
     }
 
     /// A skinned thing is drawn where its bones put it, and the others sharing its mesh are not moved.

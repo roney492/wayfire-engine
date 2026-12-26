@@ -336,7 +336,7 @@ impl Watch {
     }
 
     /// Which (batch, instance) may reach into the box.
-    fn scenery_near(&self, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
+    fn scenery_near(&self, world: &World, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
         let square = |v: f32| (v / CELL).floor() as i32;
         let mut near = BTreeSet::new();
         for x in square(low.x)..=square(high.x) {
@@ -344,6 +344,8 @@ impl Watch {
                 near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
             }
         }
+        // a batch moved since it was filed may have lost copies
+        near.retain(|&(b, i)| i < world.batches[b].instances.len());
         near
     }
 
@@ -403,11 +405,9 @@ impl Watch {
                     found.push(thing.name.as_str());
                 }
             }
-            for (b, i) in self.scenery_near(low, high) {
+            for (b, i) in self.scenery_near(world, low, high) {
                 let batch = &world.batches[b];
-                // a batch moved since it was filed may have lost copies
-                let Some(&model) = batch.instances.get(i) else { continue };
-                let mesh = batch.levels[0].0;
+                let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
                     found.push(batch.name.as_str());
                 }
@@ -599,10 +599,9 @@ impl Watch {
         let (low, high) = (a.min(b) - radius, a.max(b) + radius);
         let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
-        for (batch, i) in self.scenery_near(low, high) {
+        for (batch, i) in self.scenery_near(world, low, high) {
             let batch = &world.batches[batch];
-            let Some(&model) = batch.instances.get(i) else { continue };
-            let mesh = batch.levels[0].0;
+            let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
             near.push((batch.name.as_str(), mesh, model));
         }
         for (what, mesh, model) in near {

@@ -124,6 +124,26 @@ fn line(font: &FontRef, text: &str, size: f32) -> (Vec<Glyph>, Vec2) {
     (glyphs, Vec2::new(wide, y + scaled.height()))
 }
 
+/// A heart, which the font lacks, standing on the baseline at `from` in the `room` its letter takes:
+/// the curve (x² + y² - 1)³ = x²y³, filled, four by four points to a pixel.
+fn heart(cover: &mut [u8], width: u32, from: (f32, f32), room: f32, px: f32) {
+    // as wide as the room but for a little at each side; the curve is 2.28 wide and 2.24 high
+    let unit = (room * 0.9).min(px * 0.75) / 2.28;
+    let (middle, centre) = (from.0 + room * 0.5, from.1 - unit * 1.0);
+    let height = cover.len() as u32 / width;
+    for y in (centre - 1.3 * unit).max(0.0) as u32..((centre + 1.1 * unit).ceil() as u32).min(height) {
+        for x in (middle - 1.2 * unit).max(0.0) as u32..((middle + 1.2 * unit).ceil() as u32).min(width) {
+            let inside = (0..16).filter(|i| {
+                let u = (x as f32 + (i % 4) as f32 * 0.25 + 0.125 - middle) / unit;
+                let v = (centre - (y as f32 + (i / 4) as f32 * 0.25 + 0.125)) / unit;
+                (u * u + v * v - 1.0).powi(3) <= u * u * v * v * v
+            });
+            let at = &mut cover[(y * width + x) as usize];
+            *at = at.saturating_add((inside.count() * 255 / 16) as u8);
+        }
+    }
+}
+
 /// How much of each pixel the letters of a line cover, `px` pixels to the em, with `pad` pixels to
 /// spare all round for letters that lean out of their box. Gives the pixels, width, height and pad.
 fn cut(text: &str, px: f32) -> (Vec<u8>, u32, u32, u32) {
@@ -133,9 +153,15 @@ fn cut(text: &str, px: f32) -> (Vec<u8>, u32, u32, u32) {
     let width = (size.x.ceil() as u32 + 2 * pad).min(WIDEST);
     let height = (size.y.ceil() as u32 + 2 * pad).min(WIDEST);
     let mut cover = vec![0u8; (width * height) as usize];
-    for mut glyph in glyphs {
+    let letters = text.chars().filter(|&c| c != '\n' && c != '\r');
+    for (letter, mut glyph) in letters.zip(glyphs) {
         glyph.position.x += pad as f32;
         glyph.position.y += pad as f32;
+        if letter == '♥' {
+            let room = font.as_scaled(glyph.scale).h_advance(glyph.id);
+            heart(&mut cover, width, (glyph.position.x, glyph.position.y), room, px);
+            continue;
+        }
         let Some(outline) = font.outline_glyph(glyph) else { continue };
         let from = outline.px_bounds().min;
         outline.draw(|x, y, share| {
@@ -517,6 +543,13 @@ mod tests {
         }
         assert_eq!(font().glyph_id('\u{25b6}').0, 0);
         assert!(cut("\u{25b6}", 24.0).0.iter().any(|&v| v > 0));
+        // the heart it lacks is drawn: two rounds with a dip between them, and a point below
+        let (ink, width, height, _) = cut("♥", 100.0);
+        let rows: Vec<&[u8]> = ink.chunks(width as usize).take(height as usize).filter(|r| r.iter().any(|&v| v > 127)).collect();
+        let runs = |row: &[u8]| row.chunk_by(|a, b| (*a > 127) == (*b > 127)).filter(|run| run[0] > 127).count();
+        let wide = |row: &[u8]| row.iter().filter(|&&v| v > 127).count();
+        assert!(runs(rows[0]) == 2 && runs(rows[rows.len() / 2]) == 1, "not a heart's top");
+        assert!(wide(rows[rows.len() - 1]) * 4 < wide(rows[rows.len() / 2]), "not a heart's point");
     }
 
     #[test]

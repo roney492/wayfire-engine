@@ -2,13 +2,14 @@
 
 mod flora;
 mod hiker;
+mod rogue;
 mod sounds;
 
 use std::path::{Path, PathBuf};
 
 use fastnoise_lite::{FastNoiseLite, FractalType, NoiseType};
 use wayfire_engine::math::{Mat4, Quat, Vec2, Vec3};
-use wayfire_engine::{ColliderBuilder, Front, Mesh, Pose, SharedShape, Terrain, Vertex, World, load_model};
+use wayfire_engine::{ColliderBuilder, DT, Front, Mesh, Pose, SharedShape, Terrain, Vertex, World, load_model};
 
 const CELLS: usize = 512;
 const CELL: f32 = 2.0;
@@ -185,9 +186,35 @@ fn props(world: &mut World, assets: &Path, home: Vec3) {
     }
 }
 
+const CREDIT: &str = "Made with \u{2665} by Roney Dsilva";
+
+/// The folder that holds `assets` and `textures`, and whether it is a download's: beside the program
+/// if they are there, else this one in the source.
+fn files() -> (PathBuf, bool) {
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    match beside.filter(|at| at.join("assets/sky.hdr").is_file()) {
+        Some(at) => (at, true),
+        None => (Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/valley"), false),
+    }
+}
+
+/// This demo's author, at the foot of the screen while its first ten seconds go by.
+fn credit(world: &mut World) {
+    world.on_step(|world| {
+        let left = 10.0 - world.frame() as f32 * DT;
+        if left <= 0.0 {
+            return;
+        }
+        let wide = world.text_size(CREDIT, 22.0).x;
+        let at = Vec2::new((world.screen().x - wide) * 0.5, world.screen().y - 46.0);
+        world.draw_text(CREDIT, at + Vec2::splat(1.5), 22.0, [0.0, 0.0, 0.0, 0.7 * left.min(1.0)]);
+        world.draw_text(CREDIT, at, 22.0, [1.0, 1.0, 1.0, left.min(1.0)]);
+    });
+}
+
 fn main() {
     // made behind the splash, which moves while it is
-    wayfire_engine::run_with(Front::default(), build);
+    wayfire_engine::run_with(Front { note: CREDIT.into(), ..Front::default() }, build);
 }
 
 fn build() -> World {
@@ -197,7 +224,7 @@ fn build() -> World {
     world.add_water(0.0, CELLS as f32 * CELL * 0.5);
 
     // Pictures and models from polyhaven.com (CC0).
-    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/valley");
+    let (here, download) = files();
     let (textures, assets) = (here.join("textures"), here.join("assets"));
     let ground_set = |kind: &str| ["moss", "rock", "sand", "snow"].map(|n| textures.join(format!("{n}_{kind}.jpg")));
     world.textures = Some(ground_set("color"));
@@ -212,8 +239,9 @@ fn build() -> World {
     let start = home + Vec3::new(0.0, 0.0, -11.0);
     let feet = world.height_at(start.x, start.z).unwrap_or(0.0);
     world.add_player(Vec3::new(start.x, feet, start.z), 0.0);
-    hiker::add(&mut world);
+    hiker::add(&mut world, &assets, download);
     sounds::add(&mut world, &assets, &trees, home + Vec3::new(1.6, 1.0, -0.2));
+    credit(&mut world);
     world
 }
 

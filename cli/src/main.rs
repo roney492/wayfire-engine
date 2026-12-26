@@ -43,6 +43,8 @@ const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05
 const IDLE: Duration = Duration::from_secs(15 * 60);
 const ABOUT: &str = "Play the Wayfire Engine game of this folder. `play` runs script lines in a world that \
     stays live between calls; after editing the code, `build` compiles and plays the same lines again.";
+/// Said by this program about itself; the games made with it say nothing of the kind.
+const CREDIT: &str = "Wayfire Engine, made with ♥ by Roney Dsilva";
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -53,6 +55,14 @@ fn main() {
         Some("apk") => std::process::exit(apk::apk(args.collect())),
         Some("test") => std::process::exit(test(&args.collect::<Vec<_>>())),
         Some("bench") => std::process::exit(bench(args.collect())),
+        Some("--version" | "-V" | "version") => {
+            println!("wayfire {}\n{CREDIT}", env!("CARGO_PKG_VERSION"));
+            std::process::exit(0);
+        }
+        Some("--help" | "-h" | "help") => {
+            println!("{}", help());
+            std::process::exit(0);
+        }
         _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
@@ -351,8 +361,12 @@ fn why(told: &str) -> Vec<&str> {
     lines
 }
 
+fn help() -> String {
+    format!("{CREDIT}\n\nusage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]\n       wayfire --help | --version", apk::USAGE)
+}
+
 fn usage() -> ! {
-    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]", apk::USAGE);
+    eprintln!("{}", help());
     std::process::exit(2);
 }
 

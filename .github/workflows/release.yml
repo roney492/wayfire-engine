@@ -1,0 +1,38 @@
+# A tag such as v0.1.0 publishes the Windows download: the valley demo and the `wayfire` tool.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # the C runtime built in, so that a PC needs nothing installed
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked --workspace --bin wayfire --example valley
+      - run: bash .github/package.sh dist/wayfire-engine target/release
+      - name: The packed demo plays its script
+        run: |
+          dist/wayfire-engine/wayfire.exe --version
+          dist/wayfire-engine/valley.exe --run examples/valley/walk.txt
+      - name: Zip and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zip="wayfire-engine-$GITHUB_REF_NAME-windows.zip"
+          (cd dist && 7z a -tzip "$zip" wayfire-engine)
+          gh release create "$GITHUB_REF_NAME" "dist/$zip" --verify-tag \
+            --title "Wayfire Engine $GITHUB_REF_NAME" \
+            --notes 'Unzip and run `valley.exe`. If Windows SmartScreen stops it: "More info", then "Run anyway". Made with ♥ by Roney Dsilva.'

@@ -1,6 +1,6 @@
 //! The person you play: Farpost's hiker, moving as its recorded people do.
 //! The model and the clips belong to Farpost and are read from its folder; without them the
-//! player stays a capsule. The retargeting follows farpost/skin.gd. On top of the recording,
+//! player is the rogue of `rogue.rs`. The retargeting follows farpost/skin.gd. On top of the recording,
 //! the legs are bent to put each boot on what is under it, and a jump has its own poses.
 
 use std::error::Error;
@@ -532,16 +532,25 @@ impl Hiker {
     }
 }
 
-pub fn add(world: &mut World) {
+/// Farpost's hiker for who has that game, where `FARPOST` says or else, from the source folder,
+/// beside it: a download looks nowhere it is not told to. Anyone else gets the rogue in `assets`.
+pub fn add(world: &mut World, assets: &Path, download: bool) {
     let farpost = std::env::var_os("FARPOST")
-        .map_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../farpost"), PathBuf::from);
-    match Hiker::load(world, &farpost) {
-        Ok(mut hiker) => {
-            world.set_player_model(hiker.skin.mesh);
-            hiker.animate(world);
-            world.on_step(move |world| hiker.animate(world));
+        .map(PathBuf::from)
+        .or_else(|| (!download).then(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../farpost")));
+    if let Some(farpost) = farpost.filter(|f| f.is_dir()) {
+        match Hiker::load(world, &farpost) {
+            Ok(mut hiker) => {
+                world.set_player_model(hiker.skin.mesh);
+                hiker.animate(world);
+                world.on_step(move |world| hiker.animate(world));
+                return;
+            }
+            Err(e) => eprintln!("no hiker: {e}"),
         }
-        Err(e) => eprintln!("no hiker, the player stays a capsule: {e}"),
+    }
+    if let Err(e) = crate::rogue::add(world, assets) {
+        eprintln!("the player stays a capsule: {e}");
     }
 }
 

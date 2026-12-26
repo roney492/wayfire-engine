@@ -113,7 +113,9 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
                 _ if has("--accept") => script::Accept::Less,
                 _ => script::Accept::No,
             };
-            let code = script::run_file(build(), Path::new(path), accept, !has("--no-pictures"));
+            let pictures = !has("--no-pictures");
+            world::UNDRAWN.set(!pictures);
+            let code = script::run_file(build(), Path::new(path), accept, pictures);
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }

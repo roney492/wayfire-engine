@@ -912,6 +912,9 @@ pub struct World {
     /// The left and right stick, past their dead zone.
     pub(crate) sticks: [Vec2; 2],
     pub(crate) mouse: Option<Vec2>,
+    /// The fingers on a touch screen, the first laid down first, and the one that is the mouse.
+    fingers: Vec<(u64, Vec2)>,
+    pointer: Option<u64>,
     /// The wheel's notches for this step, and those turned since.
     wheel: f32,
     pub(crate) wheel_new: f32,
@@ -2027,6 +2030,8 @@ impl World {
         self.unfocused = !has;
         if !has {
             self.keys_down.clear();
+            self.fingers.clear();
+            self.pointer = None;
         }
     }
 
@@ -2101,6 +2106,41 @@ impl World {
     /// Its buttons are read with `held` and `pressed`.
     pub fn mouse(&self) -> Option<Vec2> {
         self.mouse
+    }
+
+    /// Where the fingers on a touch screen are, in the units of `screen`, the first laid down
+    /// first. A finger laid on a bare screen is the mouse and its left button too, so that what is
+    /// made for a mouse can be tapped; what takes two, to pan or pinch, looks here. A script says
+    /// `touch 1 400 300` and `touch 1 off`.
+    pub fn touches(&self) -> impl ExactSizeIterator<Item = Vec2> + '_ {
+        self.fingers.iter().map(|f| f.1)
+    }
+
+    /// A finger came down or moved to `at`, or with none was lifted.
+    // ponytail: a bug report replays the mouse only, so not a pinch
+    pub(crate) fn touch(&mut self, id: u64, at: Option<Vec2>) {
+        if self.fingers.is_empty() && at.is_some() {
+            self.pointer = Some(id);
+        }
+        match at {
+            Some(at) => match self.fingers.iter_mut().find(|f| f.0 == id) {
+                Some(finger) => finger.1 = at,
+                None => self.fingers.push((id, at)),
+            },
+            None => self.fingers.retain(|f| f.0 != id),
+        }
+        if self.pointer == Some(id) {
+            match at {
+                Some(at) => {
+                    self.mouse = Some(at);
+                    self.hold("MouseLeft");
+                }
+                None => {
+                    self.release("MouseLeft");
+                    self.pointer = None;
+                }
+            }
+        }
     }
 
     /// The notches the wheel was turned for this step, away from you positive.

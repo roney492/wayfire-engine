@@ -1,5 +1,7 @@
 //! `wayfire new <folder>` starts a game (`new.rs`).
 //!
+//! `wayfire apk` packs the game into a signed APK for Android and installs it (`apk.rs`).
+//!
 //! `wayfire mcp [cargo build arguments]`: an MCP server over stdio with which a coding agent plays
 //! the game it is working on. It is started in the game's folder, and the arguments go to
 //! `cargo build --release` to say which game: `wayfire mcp --example valley`.
@@ -16,6 +18,7 @@
 //! `wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]`:
 //! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
 
+mod apk;
 mod game;
 mod new;
 
@@ -44,6 +47,7 @@ fn main() {
         Some("mcp") => {}
         Some("soak") => std::process::exit(soak(args.collect())),
         Some("new") => std::process::exit(start(args.collect())),
+        Some("apk") => std::process::exit(apk::apk(args.collect())),
         Some("test") => std::process::exit(test(&args.collect::<Vec<_>>())),
         _ => usage(),
     }
@@ -315,7 +319,7 @@ fn why(told: &str) -> Vec<&str> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}", apk::USAGE);
     std::process::exit(2);
 }
 

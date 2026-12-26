@@ -19,6 +19,7 @@ pub(crate) enum Kind {
     Other,
 }
 
+#[derive(Clone)]
 pub(crate) struct Part {
     /// The bone that carries it, as `set_bones` counts them.
     pub bone: usize,

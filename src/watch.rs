@@ -15,6 +15,7 @@ use rapier3d::prelude::Pose;
 
 use crate::body::{Kind, Part, bent, deep, limb, overlap};
 use crate::render::model_of;
+use crate::world::Thing;
 use crate::{Look, World};
 
 mod gait;
@@ -374,6 +375,7 @@ impl Watch {
             if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
+                || elsewhere(world, thing)
                 // one that has been thrown at somebody is meant to meet them
                 || world.flies(thing.body)
             {
@@ -415,6 +417,12 @@ impl Watch {
             }
         }
     }
+}
+
+/// Whether a thing is not to be met where its mesh lies: not drawn, or a skin bent away from how it
+/// was made, as clothes on somebody are. A posed body is measured by its limbs.
+fn elsewhere(world: &World, thing: &Thing) -> bool {
+    thing.hidden || (!thing.bones.is_empty() && !world.meshes[thing.mesh].pulled.is_empty())
 }
 
 /// A skinned character as posed: each part's capsule in the world, none for a part put away.
@@ -572,6 +580,7 @@ impl Watch {
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()
+                || elsewhere(world, thing)
             {
                 continue;
             }
@@ -752,6 +761,22 @@ mod tests {
         // the arm hanging into someone standing close, and not into one an arm's width off
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.24, 90.0, 0.0)]), told), 0);
         assert_eq!(run_script(rigs(&[("anna", 0.0, -90.0, 0.0), ("bo", 0.6, 90.0, 0.0)]), quiet), 0);
+    }
+
+    #[test]
+    fn a_hidden_body_is_still_measured_and_clothes_are_not_met_where_their_mesh_lies() {
+        let told = "wait 10\nexpect warnings.body 1\nexpect warnings 1";
+        let mut world = rigs(&[("anna", 0.0, -90.0, -90.0)]);
+        world.set_hidden("anna", true);
+        assert_eq!(run_script(world, told), 0, "her forearm still lies through her chest");
+        // a skin with no limbs of its own, bent: as a sleeve worn over somebody's arm
+        let mut world = rigs(&[("anna", 0.0, -90.0, 0.0)]);
+        let body = world.things.iter().find(|t| t.name == "anna").expect("anna").mesh;
+        let sleeve = world.mesh(body).part(|_, _| true);
+        let sleeve = world.add_mesh(sleeve);
+        world.add_static("sleeve", sleeve, Mat4::IDENTITY, None);
+        world.set_bones("sleeve", vec![Mat4::IDENTITY; 5]);
+        assert_eq!(run_script(world, "wait 10\nexpect warnings 0"), 0);
     }
 
     #[test]

@@ -1306,7 +1306,7 @@ impl Renderer {
         // casts in each of the squares, and what is mirrored
         const SHOWN: usize = 4;
         let mut sorted = Sorted::default();
-        for (i, thing) in world.things.iter().enumerate().filter(|(i, _)| !world.hides(*i)) {
+        for (i, thing) in world.things.iter().enumerate().filter(|(i, thing)| !thing.hidden && !world.hides(*i)) {
             let model = model_of(world, i);
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
             let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());

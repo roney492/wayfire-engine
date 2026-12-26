@@ -626,6 +626,8 @@ pub(crate) struct Thing {
     pub local: Mat4,
     /// A fixed thing that has been moved: it may again, so it casts no far shadow.
     pub moved: bool,
+    /// Not drawn, by `set_hidden`.
+    pub hidden: bool,
     /// Where a skinned mesh's bones have gone, from `set_bones`; none is as the mesh stands.
     pub bones: Vec<Mat4>,
     /// What a character's clothes have been through.
@@ -1473,7 +1475,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
         self.still += 1;
     }
 
@@ -1482,7 +1484,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -1509,7 +1511,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -1765,7 +1767,7 @@ impl World {
             .active_collision_types(ActiveCollisionTypes::all())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -1857,6 +1859,18 @@ impl World {
         thing.local = Mat4::from_rotation_translation(*body.rotation(), body.translation()).inverse() * at;
         if body.is_fixed() && !thing.moved {
             thing.moved = true;
+            self.still += 1;
+        }
+    }
+
+    /// Draw a thing, or not. One that is not drawn keeps its place and the pose `set_bones` gave it,
+    /// so whatever asks after those still finds it: the checks of a script on a body's own hands, and
+    /// rays at it. A character who is drawn as something else for a while, as out of their coat, is
+    /// hidden this way and not scaled to nothing.
+    pub fn set_hidden(&mut self, name: &str, on: bool) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("set_hidden", name) };
+        // one that stays put is in the far shadow and in what the rain reaches
+        if std::mem::replace(&mut thing.hidden, on) != on && !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
         }
     }

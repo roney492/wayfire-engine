@@ -2294,7 +2294,8 @@ impl World {
         }
         // water drags at whoever wades: under half their pace with it up to the chest
         let feet = self.physics.bodies[self.walkers[i].body].translation() - Vec3::Y * (0.9 + HOVER);
-        let under = ((self.water_depth(feet) - 0.1) / 1.1).clamp(0.0, 1.0);
+        let depth = self.water_depth(feet);
+        let under = ((depth - 0.1) / 1.1).clamp(0.0, 1.0);
         let drag = 1.0 - 0.55 * under * under * (3.0 - 2.0 * under);
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
         let let_go = self.take_hold(i, wish, order.jump);
@@ -2365,7 +2366,9 @@ impl World {
                 && (own.is_none() || collider.parent() != own)
         };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
-        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired - lift, |hit| hits.push(hit));
+        // (only wading: on dry ground the lift is left in, or a step up onto a floor is missed)
+        let asked = if depth > 0.0 { desired - lift } else { desired };
+        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, asked, |hit| hits.push(hit));
         moved.translation += lift;
         // what never moves is not gone any further into
         for side in inside.iter().filter_map(|(_, side)| *side) {

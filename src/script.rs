@@ -1,6 +1,6 @@
 //! Play a game from a text file and answer in text.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 use std::path::Path;
 use std::time::Instant;
@@ -295,14 +295,22 @@ mod tests {
             world.set_bones("crowd", vec![Mat4::IDENTITY; crate::render::POSABLE + 1]);
             world
         };
-        assert_eq!(super::run_file(world(), &script, false), 1, "a warning nobody accepted");
-        assert_eq!(super::run_file(world(), &script, true), 0);
+        use super::Accept;
+        assert_eq!(super::run_file(world(), &script, Accept::No, true), 1, "a warning nobody accepted");
+        assert_eq!(super::run_file(world(), &script, Accept::Less, true), 1);
+        assert!(!folder.join("crowd.warnings").exists(), "--accept adds no line");
+        assert_eq!(super::run_file(world(), &script, Accept::New, true), 0);
         assert_eq!(std::fs::read_to_string(folder.join("crowd.warnings")).unwrap(), "posed\n");
-        assert_eq!(super::run_file(world(), &script, false), 0, "accepted");
+        assert_eq!(super::run_file(world(), &script, Accept::No, true), 0, "accepted");
         // a script that judges its warnings is left to do so
         std::fs::remove_file(folder.join("crowd.warnings")).unwrap();
         std::fs::write(&script, "wait 3\nexpect warnings 1\n").unwrap();
-        assert_eq!(super::run_file(world(), &script, false), 0);
+        assert_eq!(super::run_file(world(), &script, Accept::No, true), 0);
+        // one kind judged leaves the others to the list
+        std::fs::write(&script, "wait 3\nexpect warnings.posed 1\n").unwrap();
+        assert_eq!(super::run_file(world(), &script, Accept::No, true), 0);
+        std::fs::write(&script, "wait 3\nexpect warnings.clip 0\n").unwrap();
+        assert_eq!(super::run_file(world(), &script, Accept::No, true), 1);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -510,10 +518,24 @@ pub fn run_script(world: World, text: &str) -> i32 {
     }
 }
 
+/// What a run may write to its list of accepted warnings.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Accept {
+    No,
+    /// Only for the list to shrink: what no longer happens is taken out and measures are lowered.
+    Less,
+    /// All that this run warns of.
+    New,
+}
+
+/// How many times the measure it was accepted at a warning may reach before it fails the run.
+const WORSE: f32 = 1.2;
+
 /// `run_script` for a script in a file, where a warning fails the run too: one that is not listed
-/// in the file of the same name ending `.warnings`, unless the script has an `expect warnings` of
-/// its own and so judges them itself. With `accept` what this run warns of is written there.
-pub(crate) fn run_file(world: World, path: &Path, accept: bool) -> i32 {
+/// in the file of the same name ending `.warnings`, or one over `WORSE` times the measure listed with
+/// it, unless the script has an `expect warnings` of its own and so judges them itself. A line there
+/// with no measure accepts any. Without `pictures`, `look` and `shot` are skipped.
+pub(crate) fn run_file(world: World, path: &Path, accept: Accept, pictures: bool) -> i32 {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) => {
@@ -528,34 +550,82 @@ pub(crate) fn run_file(world: World, path: &Path, accept: bool) -> i32 {
             return 2;
         }
     };
-    let judged = steps.iter().any(|s| matches!(s, Step::Expect { name, .. } if name.starts_with("warnings")));
-    let mut found = BTreeSet::new();
-    let code = play_noting(world, steps, &mut found);
-    let list = path.with_extension("warnings");
-    if accept {
-        let lines: String = found.iter().map(|w| format!("{w}\n")).collect();
-        let written =
-            if found.is_empty() { std::fs::remove_file(&list).or(Ok(())) } else { std::fs::write(&list, lines) };
-        return match written {
-            Ok(()) => code.max(0),
-            Err(e) => {
-                complain!("cannot write {}: {e}", list.display());
-                2
-            }
-        };
-    }
-    if judged || code == 2 {
+    // `expect warnings` judges them all, and `expect warnings.slide` those of that kind
+    let judged: Vec<String> = steps
+        .iter()
+        .filter_map(|s| match s {
+            Step::Expect { name, .. } => name.strip_prefix("warnings").map(String::from),
+            _ => None,
+        })
+        .collect();
+    let mut found = BTreeMap::new();
+    let code = play_noting(world, steps, &mut found, pictures);
+    // a run cut short says nothing of what has gone, and a wholly judged one has no use for a list
+    if judged.iter().any(String::is_empty) || code == 2 {
         return code;
     }
-    let known = std::fs::read_to_string(&list).unwrap_or_default();
-    let known: BTreeSet<String> = known.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
-    for warning in found.difference(&known) {
-        say!("new warning: {warning}");
+    let list = path.with_extension("warnings");
+    let mut known = accepted(&std::fs::read_to_string(&list).unwrap_or_default());
+    let listed = |name: &String| !judged.iter().any(|kind| name.split(' ').next() == kind.strip_prefix('.'));
+    found.retain(|name, _| listed(name));
+    known.retain(|name, _| listed(name));
+    let line = |name: &str, measure: Option<f32>| measure.map_or(name.to_string(), |m| format!("{name} {m}"));
+    let mut bad = false;
+    if accept != Accept::New {
+        for (name, &now) in &found {
+            match known.get(name) {
+                None => say!("new warning: {}", line(name, now)),
+                Some(&was) => match was.zip(now) {
+                    Some((was, now)) if now > was * WORSE => say!("worse warning: {name} {now}, accepted at {was}"),
+                    _ => continue,
+                },
+            }
+            bad = true;
+        }
     }
-    for warning in known.difference(&found) {
-        say!("gone: {warning} (take it out of {})", list.display());
+    if accept == Accept::No {
+        for name in known.keys().filter(|name| !found.contains_key(*name)) {
+            say!("gone: {name} (take it out of {})", list.display());
+        }
+        return code.max(i32::from(bad));
     }
-    code.max(i32::from(!found.is_subset(&known)))
+    let lines: String = found
+        .iter()
+        .filter_map(|(name, &now)| match (accept, known.get(name)) {
+            (Accept::New, _) => Some(line(name, now)),
+            (_, Some(&was)) => Some(line(name, was.zip(now).map(|(was, now)| was.min(now)).or(was).or(now))),
+            (_, None) => None,
+        })
+        .map(|line| line + "\n")
+        .collect();
+    if bad {
+        say!("only --accept-new adds lines or raises a measure");
+    }
+    let written =
+        if lines.is_empty() { std::fs::remove_file(&list).or(Ok(())) } else { std::fs::write(&list, lines) };
+    match written {
+        Ok(()) => code.max(i32::from(bad)),
+        Err(e) => {
+            complain!("cannot write {}: {e}", list.display());
+            2
+        }
+    }
+}
+
+/// The lines of a list of accepted warnings: what each is of, and the measure if it has one.
+fn accepted(list: &str) -> BTreeMap<String, Option<f32>> {
+    let measured = |line: &str| {
+        let (name, measure) = line.rsplit_once(' ')?;
+        Some((name.to_string(), Some(measure.parse().ok()?)))
+    };
+    let lines = list.lines().map(str::trim).filter(|l| !l.is_empty());
+    lines.map(|l| measured(l).unwrap_or_else(|| (l.to_string(), None))).collect()
+}
+
+/// How bad a warning says it is, where it says.
+fn measure(rest: &str) -> Option<f32> {
+    let of = |word: &str| ["per_metre=", "degrees=", "depth="].iter().find_map(|key| word.strip_prefix(key)?.parse().ok());
+    rest.split(' ').find_map(of)
 }
 
 /// What a warning is of, whenever and wherever it is told: its kind, and what it names.
@@ -566,10 +636,15 @@ fn named(kind: &str, rest: &str) -> String {
 
 /// `run_script` for steps that may still be on their way, as those of `--live` are.
 pub(crate) fn play(world: World, steps: impl IntoIterator<Item = Step>) -> i32 {
-    play_noting(world, steps, &mut BTreeSet::new())
+    play_noting(world, steps, &mut BTreeMap::new(), true)
 }
 
-fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &mut BTreeSet<String>) -> i32 {
+fn play_noting(
+    mut world: World,
+    steps: impl IntoIterator<Item = Step>,
+    noted: &mut BTreeMap<String, Option<f32>>,
+    pictures: bool,
+) -> i32 {
     // Only pictures need the graphics card, so a physics-only script stays small.
     let mut renderer: Option<Renderer> = None;
     let mut as_window: Option<Renderer> = None;
@@ -619,7 +694,7 @@ fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &
                         if reported.insert((a, b)) {
                             *warned.entry("clip").or_default() += 1;
                             let (a, b) = (world.name(a), world.name(b));
-                            noted.insert(named("clip", &format!("a={a} b={b}")));
+                            noted.insert(named("clip", &format!("a={a} b={b}")), format!("{depth:.3}").parse().ok());
                             let told = format!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
                             say!("{told}");
                             if let Some(soak) = &mut soak {
@@ -629,7 +704,9 @@ fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &
                     }
                     for (kind, rest) in watch.step(&world) {
                         *warned.entry(kind).or_default() += 1;
-                        noted.insert(named(kind, &rest));
+                        // the deepest of several under one name
+                        let held = noted.entry(named(kind, &rest)).or_default();
+                        *held = measure(&rest).into_iter().chain(*held).reduce(f32::max);
                         let told = format!("warn frame={} kind={kind} {rest}", world.frame);
                         say!("{told}");
                         if let Some(soak) = &mut soak {
@@ -665,11 +742,14 @@ fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &
                     thought.push_front(Step::Play(Input::default(), Vec::new(), 1));
                 }
             }
+            Step::Look if !pictures => say!("skipped frame={} look", world.frame),
+            Step::Shot(file, ..) if !pictures => say!("skipped frame={} shot file={file}", world.frame),
             Step::Look => {
                 let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
             }
             Step::Stats(size) => {
+                world.draw_ground();
                 let Some((counts, line)) = stats(&mut as_window, &world, *size) else { return 2 };
                 say!("{line}");
                 cost = Some(counts);
@@ -790,6 +870,11 @@ fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &
                 }
             }
         }
+    }
+    // a slide or a snap is measured at its worst, not as it was first told
+    for ((kind, a), worst) in &watch.worst {
+        let worst = if *kind == "snap" { worst.round() } else { (worst * 100.0).round() / 100.0 };
+        noted.insert(named(kind, &format!("a={a}")), Some(worst));
     }
     // the game's own mistakes, told as they were made, fail the run too
     let mistakes = world.mistakes.len();

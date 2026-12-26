@@ -210,6 +210,8 @@ pub struct Games {
     work: PathBuf,
     /// The copy of the game that is run, and when the build it came from began.
     program: Option<(PathBuf, SystemTime)>,
+    /// Where the engine that was built into it lies.
+    engine: Option<PathBuf>,
     copies: u32,
     game: Option<Game>,
     played: Vec<Line>,
@@ -235,7 +237,7 @@ impl Games {
     pub fn new(build: Vec<String>) -> Games {
         let work = std::env::temp_dir().join(format!("wayfire-live-{}", std::process::id()));
         let stopped = "nothing has been played yet";
-        Games { build, work, program: None, copies: 0, game: None, played: Vec::new(), data: None, stopped, crashed: false }
+        Games { build, work, program: None, engine: None, copies: 0, game: None, played: Vec::new(), data: None, stopped, crashed: false }
     }
 
     /// Run a tool; none if there is no such tool.
@@ -291,6 +293,12 @@ impl Games {
         }
     }
 
+    /// Build the game: the copy of its program to run, and where the engine built into it lies.
+    pub fn built(&mut self) -> Result<(PathBuf, Option<PathBuf>), String> {
+        self.compile()?;
+        Ok((self.program.as_ref().expect("just built").0.clone(), self.engine.clone()))
+    }
+
     /// Build the game and copy its program, leaving what runs alone; else the compiler's words.
     fn compile(&mut self) -> Result<(), String> {
         self.ours()?;
@@ -303,9 +311,12 @@ impl Games {
         if !built.status.success() {
             return Err(String::from_utf8_lossy(&built.stderr).into_owned());
         }
-        let program = String::from_utf8_lossy(&built.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        let messages: Vec<Value> =
+            String::from_utf8_lossy(&built.stdout).lines().filter_map(|line| serde_json::from_str(line).ok()).collect();
+        let engine = messages.iter().find(|m| m["target"]["name"] == "wayfire_engine");
+        self.engine = engine.and_then(|m| Some(Path::new(m["manifest_path"].as_str()?).parent()?.to_path_buf()));
+        let program = messages
+            .iter()
             .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
             .next_back()
             .ok_or("cargo built no program: say which after `wayfire mcp`, such as --example NAME")?;
@@ -544,7 +555,9 @@ impl Games {
             std::fs::write(script, format!("{}\nsoak {seconds} {seed} {keys}\n", before.trim_end())).map_err(|e| error(e.to_string()))?;
         }
         let (mut said, mut found) = (String::new(), Vec::new());
-        for ((seed, _), (told, _)) in runs.iter().zip(side_by_side(program, runs.iter().map(|(_, s)| s.clone()).collect())) {
+        let lanes = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
+        let together = |scripts| side_by_side(program, scripts, lanes, &[], &|_, _, _, _| {});
+        for ((seed, _), (told, _)) in runs.iter().zip(together(runs.iter().map(|(_, s)| s.clone()).collect())) {
             let lines = |start: &str| told.lines().filter(|l| l.starts_with(start)).map(|l| format!("{l}\n")).collect::<String>();
             said += &(lines("cover ") + &lines("soaked "));
             found.extend(told.lines().filter_map(|l| Some(PathBuf::from(l.strip_prefix("found ")?.split_once("script=")?.1))));
@@ -574,7 +587,7 @@ impl Games {
         }
         // each again in a fresh game: the last episode alone if that is enough
         let again: Vec<PathBuf> = kept.iter().flat_map(|(_, s)| [s.clone(), long(s)]).collect();
-        let went = side_by_side(program, again);
+        let went = together(again);
         for ((what_was, script), went) in kept.iter().zip(went.chunks(2)) {
             let same = |(told, code): &(String, Option<i32>)| {
                 if is_crash(script) {
@@ -664,9 +677,16 @@ fn what(line: &str) -> String {
     line.split(' ').filter(keeps).collect::<Vec<_>>().join(" ")
 }
 
-/// Run scripts in games of their own, a few at a time; what each said, errors last, and its exit code.
-fn side_by_side(program: &Path, scripts: Vec<PathBuf>) -> Vec<(String, Option<i32>)> {
-    let lanes = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 4));
+/// Run scripts in games of their own, `lanes` at a time, in the order given; what each said, errors
+/// last, and its exit code. `ended` is told of each as it ends: which, what it said, its code and the
+/// seconds it took.
+pub fn side_by_side(
+    program: &Path,
+    scripts: Vec<PathBuf>,
+    lanes: usize,
+    flags: &[&str],
+    ended: &(dyn Fn(usize, &str, Option<i32>, f32) + Sync),
+) -> Vec<(String, Option<i32>)> {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done = Mutex::new(vec![(String::new(), None); scripts.len()]);
     std::thread::scope(|scope| {
@@ -675,11 +695,13 @@ fn side_by_side(program: &Path, scripts: Vec<PathBuf>) -> Vec<(String, Option<i3
                 while let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                     && let Some(script) = scripts.get(i)
                 {
-                    let ran = command(program).arg("--run").arg(script).stdin(Stdio::null()).output();
+                    let began = std::time::Instant::now();
+                    let ran = command(program).arg("--run").arg(script).args(flags).stdin(Stdio::null()).output();
                     let told = ran.map_or_else(
                         |e| (e.to_string(), Some(2)),
                         |o| (String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr), o.status.code()),
                     );
+                    ended(i, &told.0, told.1, began.elapsed().as_secs_f32());
                     done.lock().expect("no panic while held")[i] = told;
                 }
             });
@@ -708,7 +730,7 @@ fn is_check(line: &str) -> bool {
 const NOT_HELD: [&str; 6] = ["hour", "shot", "turn", "wheel", "roll", "clock"];
 
 /// How many frames a script line takes.
-fn frames_of(line: &str) -> u64 {
+pub fn frames_of(line: &str) -> u64 {
     match line.split('#').next().unwrap_or("").split_whitespace().collect::<Vec<_>>()[..] {
         ["turn" | "wheel", _] | ["close"] => 1,
         [keys, count] if !NOT_HELD.contains(&keys) => count.parse().unwrap_or(0),

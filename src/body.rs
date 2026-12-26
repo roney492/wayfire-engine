@@ -189,26 +189,42 @@ pub(crate) fn deep(points: &[Vec3], near: (Vec3, Vec3, f32), at: &[Vec3], skin: 
     }
     asked.sort_by(|a, b| a.0.total_cmp(&b.0));
     let left = |v: u32| left_out.get(v as usize).copied().unwrap_or(false);
+    let kept: Vec<Vec3> = at.iter().enumerate().filter(|&(v, _)| !left(v as u32)).map(|(_, &v)| v).collect();
     // how deep each would be if inside, which is far quicker to find than whether it is
-    let mut by_depth: Vec<(f32, Vec3)> = asked
-        .iter()
-        .take(ASKED)
-        .map(|&(_, p)| {
-            let nearest = at.iter().enumerate().filter(|&(v, _)| !left(v as u32));
-            (nearest.map(|(_, v)| v.distance_squared(p)).fold(f32::MAX, f32::min).sqrt(), p)
-        })
-        .filter(|&(depth, _)| depth > least)
-        .collect();
+    let depth = |p: Vec3| {
+        let mut nearest = f32::MAX;
+        for v in &kept {
+            let far = v.distance_squared(p);
+            if far < nearest {
+                nearest = far;
+                // no deeper than what is asked for, however near the rest are
+                if far.sqrt() <= least {
+                    return None;
+                }
+            }
+        }
+        Some((nearest.sqrt(), p))
+    };
+    let mut by_depth: Vec<(f32, Vec3)> = asked.iter().take(ASKED).filter_map(|&(_, p)| depth(p)).collect();
     if by_depth.len() < 3 {
         return 0.0;
     }
     by_depth.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let faces: Vec<[Vec3; 3]> = skin
+        .chunks_exact(3)
+        .filter(|face| !face.iter().any(|&v| left(v)))
+        .map(|face| [face[0], face[1], face[2]].map(|v| at[v as usize]))
+        .collect();
     let mut inside = 0;
-    for (depth, p) in by_depth {
+    for (asked, &(depth, p)) in by_depth.iter().enumerate() {
+        // three can no longer be found
+        if inside + by_depth.len() - asked < 3 {
+            break;
+        }
         // how many times the skin is wound round the point: about once inside it, not at all outside
         let mut turn = 0.0;
-        for face in skin.chunks_exact(3).filter(|face| !face.iter().any(|&v| left(v))) {
-            let [a, b, c] = [face[0], face[1], face[2]].map(|v| at[v as usize] - p);
+        for face in &faces {
+            let [a, b, c] = face.map(|v| v - p);
             let (la, lb, lc) = (a.length(), b.length(), c.length());
             turn += 2.0 * a.dot(b.cross(c)).atan2(la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb);
         }

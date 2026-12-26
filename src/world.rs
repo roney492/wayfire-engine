@@ -896,8 +896,8 @@ pub struct World {
     wakes: Vec<Wake>,
     /// Where each mover last left a wake.
     left: HashMap<RigidBodyHandle, Vec3>,
-    /// Warnings the game has said it does not want: the kind and what is met.
-    allowed: BTreeSet<(String, String)>,
+    /// Warnings the game has said it does not want: by kind, the names of what is met.
+    allowed: BTreeMap<String, BTreeSet<String>>,
     pub(crate) eye: Option<Eye>,
     /// Mistakes of the game's that have been gone round, each once. A script that has one fails.
     pub(crate) mistakes: BTreeSet<String>,
@@ -905,6 +905,11 @@ pub struct World {
     pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
+}
+
+thread_local! {
+    /// Set by a run without pictures before its world is made: the drawn ground is not worked out.
+    pub(crate) static UNDRAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 impl World {
@@ -1092,16 +1097,18 @@ impl World {
     /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
     /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
-        self.allowed.insert((kind.into(), name.into()));
+        self.allowed.entry(kind.into()).or_default().insert(name.into());
     }
 
     /// Take back an `allow`: it is warned of again.
     pub fn disallow(&mut self, kind: &str, name: &str) {
-        self.allowed.remove(&(kind.into(), name.into()));
+        if let Some(names) = self.allowed.get_mut(kind) {
+            names.remove(name);
+        }
     }
 
     pub(crate) fn allowed(&self, kind: &str, name: &str) -> bool {
-        self.allowed.iter().any(|(k, n)| k == kind && n == name)
+        self.allowed.get(kind).is_some_and(|names| names.contains(name))
     }
 
     /// Where the limbs of a walker's body are, as capsules (two ends and a radius in the world):
@@ -1386,7 +1393,8 @@ impl World {
     }
 
     pub fn set_terrain(&mut self, terrain: Terrain) {
-        let mesh = terrain.mesh();
+        // its drawn mesh takes a third of the time a world is made in: it waits until something is drawn
+        let mesh = if UNDRAWN.get() { Mesh::new(Vec::new(), Vec::new(), None) } else { terrain.mesh() };
         // A height field collider keeps one number per grid point, far less than a triangle mesh.
         // It splits each cell along the same diagonal as `mesh`; a test holds the two together.
         let side = terrain.cells + 1;
@@ -1403,6 +1411,16 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+    }
+
+    /// Make the ground's mesh if it was left out, before the first thing is drawn.
+    pub(crate) fn draw_ground(&mut self) {
+        let ground = self.things.iter().find(|t| t.look == Look::Ground).map(|t| t.mesh);
+        if let (Some(mesh), Some(terrain)) = (ground, &self.terrain)
+            && self.meshes[mesh].vertices.is_empty()
+        {
+            self.meshes[mesh] = terrain.mesh();
+        }
     }
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
@@ -2465,15 +2483,13 @@ impl World {
         }
         // The ground is a skin with no inside, so what is wholly under it touches nothing.
         if let (Some(ground), Some(terrain)) = (self.ground, &self.terrain) {
-            for (_, collider) in self.physics.colliders.iter() {
-                let Some(body) = collider.parent() else { continue };
-                if self.physics.bodies[body].is_fixed() {
-                    continue;
-                }
-                let p = self.physics.bodies[body].translation();
+            for (_, body) in self.physics.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
+                let p = body.translation();
                 let under = terrain.height_at(p.x, p.z) - p.y;
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
-                    note(ground, collider.user_data as usize, under);
+                    for &c in body.colliders() {
+                        note(ground, self.physics.colliders[c].user_data as usize, under);
+                    }
                 }
             }
         }
@@ -2799,6 +2815,25 @@ mod tests {
             let drawn = world.height_at(x, z).unwrap();
             assert!((50.0 - toi - drawn).abs() < 0.001, "at {x},{z}: hit {}, drawn {drawn}", 50.0 - toi);
         }
+    }
+
+    #[test]
+    fn ground_left_undrawn_is_solid_and_is_made_when_asked_for() {
+        let world = |undrawn: bool| {
+            UNDRAWN.set(undrawn);
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(16, 2.0, |x, z| (x + z) * 0.5));
+            UNDRAWN.set(false);
+            world.add_player(Vec3::ZERO, 0.0);
+            (0..30).for_each(|_| world.step(&Input::default()));
+            world
+        };
+        let (drawn, mut undrawn) = (world(false), world(true));
+        assert!(undrawn.meshes[0].vertices.is_empty());
+        assert_eq!(undrawn.fingerprint(), drawn.fingerprint());
+        undrawn.draw_ground();
+        assert_eq!(undrawn.meshes[0].indices, drawn.meshes[0].indices);
+        assert_eq!(undrawn.meshes[0].vertices.len(), drawn.meshes[0].vertices.len());
     }
 
     #[test]

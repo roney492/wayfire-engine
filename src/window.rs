@@ -253,6 +253,25 @@ impl Screen {
     }
 }
 
+/// What happened to the keyboard while a game was played, for faults that only show then: focus,
+/// the keys that change other keys, controllers and long freezes, never what is typed. It is written
+/// only if a file named as the program with `.input.log` is there already, beside it.
+struct Diary(Option<std::fs::File>);
+
+impl Diary {
+    fn open() -> Diary {
+        let path = std::env::current_exe().map(|exe| exe.with_extension("input.log"));
+        Diary(path.ok().and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()))
+    }
+
+    fn note(&mut self, what: std::fmt::Arguments) {
+        if let Some(file) = &mut self.0 {
+            let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs()) % 86400;
+            let _ = std::io::Write::write_fmt(file, format_args!("{:02}:{:02}:{:02}Z {what}\n", at / 3600, at / 60 % 60, at % 60));
+        }
+    }
+}
+
 struct App {
     /// Empty until the game's own has been made, behind the splash.
     world: World,
@@ -288,6 +307,7 @@ struct App {
     stop_after: Option<u32>,
     /// The system shortcuts that playing would set off, put away while the game has the focus.
     shortcuts: Shortcuts,
+    diary: Diary,
     drawn: u32,
     started: Instant,
     /// How long the first picture of the game took: the world is made and goes to the card by then.
@@ -304,6 +324,7 @@ impl App {
             fade: None,
             waited: 0,
             shortcuts: Shortcuts::default(),
+            diary: if stop_after.is_none() { Diary::open() } else { Diary(None) },
             splashed: 0.0,
             splash_frames: 0,
             splash_gap: 0.0,
@@ -373,7 +394,11 @@ impl App {
                 match event.event {
                     EventType::ButtonPressed(b, _) => button(&mut self.world, &format!("Pad{b:?}"), true),
                     EventType::ButtonReleased(b, _) => button(&mut self.world, &format!("Pad{b:?}"), false),
-                    EventType::Disconnected => self.world.keys_down.retain(|k| !k.starts_with("Pad")),
+                    EventType::Connected => self.diary.note(format_args!("controller connected: {}", pads.gamepad(event.id).name())),
+                    EventType::Disconnected => {
+                        self.diary.note(format_args!("controller gone"));
+                        self.world.keys_down.retain(|k| !k.starts_with("Pad"));
+                    }
                     _ => {}
                 }
             }
@@ -624,6 +649,7 @@ impl ApplicationHandler for App {
                 } else {
                     self.shortcuts.restore();
                 }
+                self.diary.note(format_args!("focus {has}; sticky, toggle, filter flags {:?}", Shortcuts::now()));
             }
             // `begin` looks at the size once the window is its own again
             WindowEvent::Resized(_) if self.moving.is_some() => {}
@@ -643,6 +669,12 @@ impl ApplicationHandler for App {
             // a key "pressed" as the window comes forward is one the system thinks is down, not a press:
             // one stuck so would walk the player off on its own
             WindowEvent::KeyboardInput { event, is_synthetic, .. } => {
+                use KeyCode::{AltLeft, AltRight, ControlLeft, ControlRight, F10, ShiftLeft, ShiftRight, SuperLeft, SuperRight};
+                if let PhysicalKey::Code(code @ (ShiftLeft | ShiftRight | ControlLeft | ControlRight | AltLeft | AltRight | SuperLeft | SuperRight | F10)) = event.physical_key
+                    && !event.repeat
+                {
+                    self.diary.note(format_args!("{code:?} {:?} made up {is_synthetic}", event.state));
+                }
                 if let PhysicalKey::Code(code) = event.physical_key
                     && !(is_synthetic && event.state == ElementState::Pressed)
                     && key(&mut self.world, code, event.state == ElementState::Pressed)
@@ -657,6 +689,11 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                // keys pressed meanwhile are heard late, or ring the system's bell
+                let froze = self.last.elapsed().as_secs_f32();
+                if froze > 0.5 && self.drawn > 1 {
+                    self.diary.note(format_args!("froze for {froze:.1} s"));
+                }
                 // a crash leaves a report too, then goes its way
                 match catch_unwind(AssertUnwindSafe(|| self.frame())) {
                     Ok(true) => {}
@@ -704,7 +741,17 @@ impl ApplicationHandler for App {
 }
 
 pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
-    let events = EventLoop::new().expect("cannot start the window system");
+    #[allow(unused_mut)]
+    let mut events = EventLoop::builder();
+    // Alt and a letter would ring the system's bell: no window of ours has a menu to take it
+    #[cfg(windows)]
+    winit::platform::windows::EventLoopBuilderExtWindows::with_msg_hook(&mut events, |message| {
+        // SAFETY: winit hands the hook the MSG it is about to send on, whose second field is its kind
+        let kind = unsafe { *message.cast::<u8>().add(size_of::<usize>()).cast::<u32>() };
+        // WM_SYSCHAR and WM_SYSDEADCHAR
+        matches!(kind, 0x106 | 0x107)
+    });
+    let events = events.build().expect("cannot start the window system");
     events.set_control_flow(ControlFlow::Poll);
     let frames = std::env::var("WAYFIRE_FRAMES").ok().and_then(|v| v.parse().ok());
     let mut app = App::new(front, Some(build), frames);

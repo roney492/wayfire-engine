@@ -50,6 +50,21 @@ mod system {
 }
 
 impl Shortcuts {
+    /// The flags of the three as Windows has them this moment, for the input log.
+    pub fn now() -> [u32; 3] {
+        #[allow(unused_mut)]
+        let mut flags = [0; 3];
+        #[cfg(windows)]
+        for (flag, (get, _, words, _)) in flags.iter_mut().zip(system::KINDS) {
+            let mut now = [4 * words as u32, 0, 0, 0, 0, 0];
+            // SAFETY: `now` is as big as the structure asked for
+            if unsafe { system::SystemParametersInfoW(get, now[0], now.as_mut_ptr(), 0) } != 0 {
+                *flag = now[1];
+            }
+        }
+        flags
+    }
+
     /// The game has the focus.
     pub fn quiet(&mut self) {
         #[cfg(windows)]

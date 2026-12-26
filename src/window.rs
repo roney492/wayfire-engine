@@ -254,6 +254,15 @@ impl Screen {
         self.depth = self.renderer.depth_view(width, height);
         self.color = self.renderer.color_view(width, height);
     }
+
+    /// Have the renderer as the world's settings ask, and its targets with it.
+    fn fit(&mut self, world: &World) {
+        if self.renderer.fit(world) {
+            let (width, height) = (self.config.width, self.config.height);
+            self.depth = self.renderer.depth_view(width, height);
+            self.color = self.renderer.color_view(width, height);
+        }
+    }
 }
 
 /// What happened to the keyboard while a game was played, for faults that only show then: focus,
@@ -541,6 +550,7 @@ impl App {
         if let Some(audio) = &mut self.audio {
             audio.update(&self.world, &heard);
         }
+        screen.fit(&self.world);
         let size = (screen.config.width, screen.config.height);
         let queue = screen.renderer.queue.clone();
         let shown = screen.target.show(&queue, |on| {
@@ -609,6 +619,7 @@ impl App {
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
         self.audio = Output::open(loudness(self.stop_after));
+        screen.fit(&self.world);
         screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {

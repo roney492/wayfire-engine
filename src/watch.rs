@@ -29,6 +29,8 @@ const TO: f32 = 1.75;
 const HELD: f32 = 0.6;
 /// How far a hand, a forearm or a head goes into a thing before it is told.
 const DEEP: f32 = 0.04;
+/// And how far any limb of somebody, or of an animal, goes into a car on the move.
+const IN_CAR: f32 = 0.05;
 /// The skin of one of them this far under another skin is told. A hand that rests in a lap or an
 /// elbow against a side is some 5 cm in, skins not giving way; less than this is not told.
 const SUNK: f32 = 0.055;
@@ -122,6 +124,7 @@ impl Watch {
         self.upright(world, &mut out);
         self.trapped(world, &mut out);
         self.fell(world, &mut out);
+        self.run_through(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
         }
@@ -138,6 +141,16 @@ impl Watch {
     /// The script has moved something itself: that it jumped is no news.
     pub(crate) fn jumped(&mut self) {
         self.notice.jumped = true;
+    }
+
+    /// Who is in the body of a car on the move, at their deepest.
+    fn run_through(&mut self, world: &World, out: &mut Vec<Warning>) {
+        for (who, car, depth) in world.in_cars().into_iter().filter(|met| met.2 > IN_CAR) {
+            // again for each 10 cm deeper
+            if self.told.insert(("run_through", who.clone(), format!("{:.0}", depth * 10.0))) {
+                out.push(("run_through", format!("a={who} b={car} depth={depth:.2}")));
+            }
+        }
     }
 
     fn stuck(&mut self, world: &World, out: &mut Vec<Warning>) {

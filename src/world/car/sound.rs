@@ -1,5 +1,5 @@
 //! What a car sounds like, made here from numbers, so a game needs no recordings: the motor by its
-//! revs and load, the tyres on what is under them, a skid, the horn, starting, bumps and crashes.
+//! revs and load, the tyres on what is under them, a skid, the horn, starting, bumps, crashes and bodies.
 //! Each is a sound named after its car (`car.motor`, `car.horn`), which `add_sound` of that name
 //! replaces with a recording.
 
@@ -153,6 +153,18 @@ pub(crate) fn bump() -> Vec<f32> {
     loudest(sound, 0.9)
 }
 
+/// Somebody run into: a body's weight against the bonnet, soft and low, with nothing in it that rings.
+pub(crate) fn thump() -> Vec<f32> {
+    let mut noise = hiss(67);
+    let mut sound = made(0.45, |t| {
+        let deep = (TAU * (52.0 + 60.0 * (-t * 40.0).exp()) * t).sin() * (-t * 13.0).exp();
+        // and the give of cloth and flesh after it
+        deep + noise() * (0.9 * (-t * 45.0).exp() + 0.25 * (-(t - 0.07).abs() * 40.0).exp())
+    });
+    below(&mut sound, 320.0);
+    loudest(sound, 0.95)
+}
+
 /// A door's catch letting go.
 pub(crate) fn latch() -> Vec<f32> {
     let mut noise = hiss(83);
@@ -191,6 +203,7 @@ pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
         ("horn".into(), horn()),
         ("crash".into(), crash()),
         ("bump".into(), bump()),
+        ("thump".into(), thump()),
         ("start".into(), starter()),
         ("door".into(), latch()),
         ("shut".into(), slam()),
@@ -251,15 +264,20 @@ impl World {
         let surface = under.filter(|_| !parked).map(|(point, on)| self.surface(point, on));
         let sound = |what: &str| format!("{name}.{what}");
 
-        // a person run into is too light to show in how it goes, but is heard
         let jolt = car.blow;
-        let struck = self.cars.hits.iter().filter(|h| h.car == name).map(|h| h.speed * 0.35).fold(0.0, f32::max);
+        // what is light does not show in how it goes, but is heard; and a body is heard as a body
+        let hardest = |alive: bool| self.cars.hits.iter().filter(|h| h.car == name && self.alive(&h.what) == alive).map(|h| h.speed).fold(0.0, f32::max);
+        let (struck, body) = (hardest(false) * 0.35, hardest(true));
         let blow = jolt.max(struck);
         let ready = self.frame >= car.struck_at + 15;
         if running && !car.running {
             self.play(&sound("start"), at, 0.8);
         }
-        if blow > 0.9 && ready {
+        if body > 0.0 {
+            self.play(&sound("thump"), at, (body / 11.0).clamp(0.2, 1.0));
+            // no metal is heard with it
+            self.cars.list[i].struck_at = self.frame + 15;
+        } else if blow > 0.9 && ready {
             self.play(&sound(if blow > 3.5 { "crash" } else { "bump" }), at, (blow / 7.0).clamp(0.25, 1.0));
             self.cars.list[i].struck_at = self.frame;
         }
@@ -297,7 +315,7 @@ mod tests {
     #[test]
     fn every_sound_of_a_car_can_be_heard_and_no_two_surfaces_alike() {
         let all = all();
-        assert_eq!(all.len(), 9 + SURFACES.len());
+        assert_eq!(all.len(), 10 + SURFACES.len());
         for (name, sound) in &all {
             let loud = sound.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loud > 0.5 && loud <= 1.0, "{name}: {loud}");

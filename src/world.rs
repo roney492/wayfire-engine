@@ -26,6 +26,7 @@ mod ladder;
 mod mover;
 mod road;
 mod swim;
+pub(crate) use car::keep::is_skirt;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
 mod tumble;
 pub use tumble::{Sent, Tumble};
@@ -963,6 +964,8 @@ pub struct World {
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
     cars: car::Cars,
+    /// Things the game moves by hand that are off their feet for now.
+    flung: Vec<tumble::Flung>,
     /// Drawers and cupboards.
     stores: Vec<furnish::Store>,
     ladders: ladder::Ladders,
@@ -1265,8 +1268,8 @@ impl World {
 
     /// What has bones and is posed, and is no walker's body (that is told by `set_limbs`): the
     /// parts of it that are lowest, where the plants are, each where its bone has it.
-    fn posed_limbs(&self) -> impl Iterator<Item = (RigidBodyHandle, Vec3, Vec<(Vec3, Vec3, f32)>)> + '_ {
-        self.things.iter().enumerate().filter_map(|(i, thing)| {
+    fn posed_limbs(&self, most: usize) -> impl Iterator<Item = (RigidBodyHandle, Vec3, Vec<(Vec3, Vec3, f32)>)> + '_ {
+        self.things.iter().enumerate().filter_map(move |(i, thing)| {
             let parts = &self.meshes[thing.mesh].parts;
             if parts.is_empty() || thing.bones.is_empty() || self.walker(&thing.name).is_some() {
                 return None;
@@ -1282,7 +1285,7 @@ impl World {
                 })
                 .collect();
             limbs.sort_by(|a, b| a.0.y.min(a.1.y).total_cmp(&b.0.y.min(b.1.y)));
-            limbs.truncate(POSED_LIMBS);
+            limbs.truncate(most);
             Some((thing.body, model.w_axis.truncate(), limbs))
         })
     }
@@ -1296,7 +1299,7 @@ impl World {
             (w.body, at, 0.25, 0.6)
         });
         let things = self.stirring().map(|(body, at, r)| (body, at, r, 0.0));
-        let posed = self.posed_limbs().map(|(body, at, _)| (body, at + Vec3::Y * 0.4, 0.3, 0.4));
+        let posed = self.posed_limbs(POSED_LIMBS).map(|(body, at, _)| (body, at + Vec3::Y * 0.4, 0.3, 0.4));
         let movers: Vec<_> = walkers.chain(things).chain(posed).collect();
         for (body, at, r, tall) in movers {
             let was = *self.left.entry(body).or_insert(at);
@@ -1314,7 +1317,7 @@ impl World {
         let whole = |v: Vec<(Vec3, Vec3, f32)>| v.into_iter().map(|(a, b, r)| (a, b, r, 1.0)).collect::<Vec<_>>();
         let mut all: Vec<(RigidBodyHandle, _)> =
             self.walkers.iter().map(|w| w.body).zip(self.bodies().into_iter().map(whole)).collect();
-        all.extend(self.posed_limbs().map(|(body, _, limbs)| (body, whole(limbs))));
+        all.extend(self.posed_limbs(POSED_LIMBS).map(|(body, _, limbs)| (body, whole(limbs))));
         all.extend(self.stirring().map(|(body, at, r)| (body, vec![(at, at, r, 1.0)])));
         for wake in &self.wakes {
             let age = (self.frame - wake.frame) as f32 * crate::DT;
@@ -1924,6 +1927,7 @@ impl World {
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
         if self.tumbling(name).is_some() {
+            self.end_tumble(name);
             self.release_walker(name);
         }
         self.take_from_hands(name);
@@ -2170,6 +2174,7 @@ impl World {
             self.drive_cars(&input);
             self.physics.step();
             self.tumbles();
+            self.keep_out_of_cars();
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2238,6 +2243,10 @@ impl World {
             // what a thrown thing strikes is told by `blows`
             let thrown = |c: &Collider| c.parent().is_some_and(|b| self.flies(b));
             let Some((collider, body, other)) = loose.filter(|&(c, ..)| !thrown(c)) else { continue };
+            // nor one off their feet, whom `Tumble::struck` tells of
+            if [collider.parent(), self.physics.colliders[other].parent()].into_iter().flatten().any(|b| self.tumbles_as(b)) {
+                continue;
+            }
             let (at, speed) = (body.translation(), jump / body.mass());
             if speed <= HIT_SPEED {
                 continue;
@@ -2648,8 +2657,9 @@ impl World {
         }
         // The ground is a skin with no inside, so what is wholly under it touches nothing.
         if let (Some(ground), Some(terrain)) = (self.ground, &self.terrain) {
-            for (_, body) in self.physics.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
-                let p = body.translation();
+            for (handle, body) in self.physics.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
+                // (a thing that has gone over is not where its feet were)
+                let p = if self.tumbles_as(handle) { body.center_of_mass() } else { body.translation() };
                 let under = terrain.height_at(p.x, p.z) - p.y;
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     for &c in body.colliders() {

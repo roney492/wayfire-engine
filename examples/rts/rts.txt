@@ -1,19 +1,29 @@
-# Two sides meet: the blue one is sent over the rise, and both stop short of each other.
+# Two sides meet: the blue one is sent over the rise, and both stop short of each other. What blue does
+# not see is dark, and red is not drawn until it is seen.
 # cargo run --release --example rts -- --run examples/rts/rts.txt
 wait 60
 expect between > 30
+expect red0.seen 0
+expect found 0
 shot rts-stand.png 1280x720
 tell view -0,-22,11
 wait 1
 shot rts-near.png 1280x720
-tell view 0,-14,30
+tell view 0,0,55
 tell blue 0,14
 wait 240
 shot rts-march.png 1280x720
+wait until found > 20
+shot rts-found.png 1280x720
+tell fog off
+wait 1
+shot rts-open.png 1280x720
+tell fog on
 wait until between < 5
 wait 240
 expect between > 1.5
 expect between < 4
+expect red0.seen 1
 tell view 0,24,16
 wait 1
 shot rts-meet.png 1280x720

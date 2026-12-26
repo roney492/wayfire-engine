@@ -105,6 +105,8 @@ struct Uniforms {
     weather: [f32; 4],
     /// How much thicker the haze is, the seconds that drops have fallen, the falling snow and the lying.
     haze: [f32; 4],
+    /// The fog of war, as `World::fog_told` gives it.
+    fog: [f32; 4],
 }
 
 /// Those nearest the eye, as `Uniforms` takes them.
@@ -274,6 +276,8 @@ struct Bound {
     mirrored: wgpu::BindGroup,
     daylight: Daylight,
     plain: wgpu::BindGroup,
+    /// What of the ground a side has ever seen, and sees now: a texel for each square of the fog.
+    fog: wgpu::Texture,
 }
 
 /// What one frame asked of the card.
@@ -790,6 +794,7 @@ impl Renderer {
             bone_entry,
             entry(8, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2)),
             entry(9, picture(float, wgpu::TextureViewDimension::D2)),
+            entry(10, picture(float, wgpu::TextureViewDimension::D2)),
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
         let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
@@ -1154,6 +1159,10 @@ impl Renderer {
         // drawn, as roads are laid before there is a ground
         let map = world.terrain.as_ref().map_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255])), |t| t.road_picture());
         let map = texture(&self.device, &self.queue, std::slice::from_ref(&map), wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureViewDimension::D2);
+        let most = crate::fog::MOST as u32;
+        let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let fog = target(&self.device, (most, most), wgpu::TextureFormat::Rg8Unorm, usage);
+        let fog_view = fog.create_view(&Default::default());
         let compare = self.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -1173,12 +1182,13 @@ impl Renderer {
                 view(5, &self.shadow_map),
                 view(8, &self.open_map),
                 view(9, &map),
+                view(10, &fog_view),
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],
         });
         let [frame, mirrored] = [&self.uniforms, &self.mirror_uniforms].map(group);
-        Bound { frame, mirrored, daylight, plain: self.picture(None).0 }
+        Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog }
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -1296,7 +1306,7 @@ impl Renderer {
         // casts in each of the squares, and what is mirrored
         const SHOWN: usize = 4;
         let mut sorted = Sorted::default();
-        for (i, thing) in world.things.iter().enumerate() {
+        for (i, thing) in world.things.iter().enumerate().filter(|(i, _)| !world.hides(*i)) {
             let model = model_of(world, i);
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
             let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
@@ -1582,6 +1592,16 @@ impl Renderer {
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
         let (people, balls, spans, limbs) = bodies;
         let (water, rings, contacts) = world.water_told(eye);
+        let mut fog = [0.0; 4];
+        if let Some((told, count, squares)) = world.fog_told() {
+            fog = told;
+            self.queue.write_texture(
+                bound.fog.as_image_copy(),
+                bytemuck::cast_slice(squares),
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(2 * count), rows_per_image: None },
+                wgpu::Extent3d { width: count, height: count, depth_or_array_layers: 1 },
+            );
+        }
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
@@ -1611,6 +1631,7 @@ impl Renderer {
             blown: world.blown(),
             weather: [weather.rain, weather.wet, weather.overcast, dark].map(|v| v.clamp(0.0, 1.0)),
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
+            fog,
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {

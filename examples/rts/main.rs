@@ -1,6 +1,7 @@
 //! Two sides of soldiers on a field, seen from above: a small scene to time a crowd in.
 //! The right button sends the blue side to where it is clicked, W A S D move the camera and the
-//! wheel brings it nearer. The red side waits behind a rise and comes when they are near.
+//! wheel brings it nearer. The red side waits behind a rise and comes when they are near. It is seen
+//! as blue sees it, and F lifts the fog.
 //!
 //! `cargo run --release --example rts -- --run examples/rts/rts.txt` plays it by script, and
 //! `-- --bench examples/rts/bench.txt` times it; `-- --each 200` after either sets the size of a side.
@@ -22,6 +23,8 @@ const REACH: f32 = 3.0;
 const ROOM: f32 = 1.25;
 /// An enemy this near is gone for.
 const NOTICE: f32 = 20.0;
+/// How far a soldier sees.
+const SIGHT: f32 = 34.0;
 
 struct Soldier {
     name: String,
@@ -120,6 +123,7 @@ fn build() -> World {
             world.add_walker(&name, Vec3::new(at.x, height(at.x, at.y), at.y), yaw);
             world.set_walker_model(&name, skins[side].mesh);
             world.set_speeds(&name, 2.2, 4.0, 4.5);
+            world.set_sight(&name, side as u32, SIGHT);
             soldiers.push(Soldier { name, side, to: at, at, pace: Vec3::ZERO, round: chance(i as u32), level: 0.0 });
         }
     }
@@ -127,6 +131,8 @@ fn build() -> World {
     // what the camera looks at, how far off it is, and where it is going
     let (mut focus, mut far) = (Vec2::new(0.0, -14.0), 30.0);
     world.camera.fixed = Some(seen_from(focus, far));
+    let mut fog = true;
+    world.view_as(Some(0));
     world.on_step(move |world| {
         let key = |name: &str| world.held(name) as i32 as f32;
         // (it looks along +Z, so its right is -X)
@@ -137,6 +143,8 @@ fn build() -> World {
         }
         let view = seen_from(focus, far);
         world.camera.fixed = Some(view);
+        fog = world.told("fog").map_or(fog ^ world.pressed("KeyF"), |said| said != "off");
+        world.view_as(fog.then_some(0));
         let clicked = world.pressed("MouseRight").then(|| pointed(world, view)).flatten();
         let sent = world.told("blue").and_then(|said| numbers(&said)).map(|to| Vec2::new(to[0], to[1])).or(clicked);
         if let Some(sent) = sent {
@@ -174,6 +182,8 @@ fn build() -> World {
             soldier::pose(world, &skins[s.side], &s.name, &motion, s.round, s.level);
         }
         world.report("between", nearest);
+        let found = soldiers.iter().filter(|s| s.side == 1 && world.sees_thing(0, &s.name)).count();
+        world.report("found", found as f32);
     });
     world
 }

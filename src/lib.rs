@@ -8,6 +8,7 @@ mod assets;
 mod bench;
 mod body;
 mod crowd;
+mod fog;
 mod day;
 mod footing;
 mod front;

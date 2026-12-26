@@ -99,10 +99,17 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     };
     match args {
         [] if data.is_none() => window::open(front, Box::new(build)),
-        [flag, path, rest @ ..] if flag == "--run" && rest.iter().all(|a| a == "--accept" || a == "--no-pictures") => {
+        [flag, path, rest @ ..]
+            if flag == "--run" && rest.iter().all(|a| ["--accept", "--accept-new", "--no-pictures"].contains(&a.as_str())) =>
+        {
             let home = sandbox(data);
             let has = |flag: &str| rest.iter().any(|a| a == flag);
-            let code = script::run_file(build(), Path::new(path), has("--accept"), !has("--no-pictures"));
+            let accept = match () {
+                _ if has("--accept-new") => script::Accept::New,
+                _ if has("--accept") => script::Accept::Less,
+                _ => script::Accept::No,
+            };
+            let code = script::run_file(build(), Path::new(path), accept, !has("--no-pictures"));
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
@@ -119,7 +126,7 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept] [--no-pictures] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

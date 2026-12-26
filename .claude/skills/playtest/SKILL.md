@@ -26,7 +26,7 @@ Exit code: 0 every `expect` held, 1 one did not or the game made a mistake, 2 th
 be used, as with `look`, `shot` or `stats` and no graphics adapter at all.
 A mistake is something the engine names and goes round: an `error:` line on stderr and `errors=N` on the
 `done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
-**A warning fails a run of a script file** unless the script has an `expect warnings` of its own, or the warning is listed in the file beside it ending `.warnings` (`--run walk.txt --accept` writes that list; read what it accepts). `wayfire test` runs `test.txt` and every `scripts/*.txt`.
+**A warning fails a run of a script file** unless the script has an `expect warnings` of its own, or the warning is listed in the file beside it ending `.warnings`. `expect warnings.KIND` judges that kind only, and the list the rest. A line there may end with a measure (`slide a=anna 0.74`, the worst `per_metre`, `degrees` or `depth` of the run), and more than 1.2 times it fails as well. `--run walk.txt --accept` only shrinks the list: it drops what is gone and lowers measures. `--accept-new` writes all the run warns of; read what it accepts. `wayfire test` runs `test.txt` and every `scripts/*.txt`.
 
 `wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]` builds once and runs the scripts
 several at a time (6 on six cores or more, about 450 MB each), longest first, with `look` and `shot` skipped, so no

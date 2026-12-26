@@ -50,7 +50,12 @@ impl Watch {
             if !fresh {
                 for (part, (a, b)) in body.parts.iter().zip(gait.turns.iter().zip(&turns)) {
                     let turned = a.angle_between(*b).to_degrees();
-                    if turned > SNAP && self.told.insert(("snap", body.name.into(), part.name.clone())) {
+                    if turned <= SNAP {
+                        continue;
+                    }
+                    let worst = self.worst.entry(("snap", format!("{}.{}", body.name, part.name))).or_default();
+                    *worst = worst.max(turned);
+                    if self.told.insert(("snap", body.name.into(), part.name.clone())) {
                         out.push(("snap", format!("a={}.{} degrees={turned:.0} at={:.1},{:.1},{:.1}", body.name, part.name, at.x, at.y, at.z)));
                     }
                 }
@@ -79,8 +84,12 @@ impl Watch {
             }
             if gait.went >= OVER {
                 let slide = gait.slid / gait.went;
-                if slide > SLIDE && self.told.insert(("slide", body.name.into(), String::new())) {
-                    out.push(("slide", format!("a={} per_metre={slide:.2} at={:.1},{:.1},{:.1}", body.name, at.x, at.y, at.z)));
+                if slide > SLIDE {
+                    let worst = self.worst.entry(("slide", body.name.into())).or_default();
+                    *worst = worst.max(slide);
+                    if self.told.insert(("slide", body.name.into(), String::new())) {
+                        out.push(("slide", format!("a={} per_metre={slide:.2} at={:.1},{:.1},{:.1}", body.name, at.x, at.y, at.z)));
+                    }
                 }
                 (gait.went, gait.slid) = (0.0, 0.0);
             }

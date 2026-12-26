@@ -80,6 +80,8 @@ pub struct Seat {
     /// The floor under the seat, where `World::walker_motion` puts their feet, and the way they face.
     pub floor: Vec3,
     pub facing: f32,
+    /// How the car is turned, tipped and rolled: a driver leans with it.
+    pub turn: Quat,
     /// The middle of the steering wheel, the way its rim goes to the driver's left, and up it.
     pub helm: Vec3,
     pub left: Vec3,
@@ -342,6 +344,7 @@ impl World {
         Some(Seat {
             floor: pose * (SEAT - low),
             facing: yaw_of(pose.rotation),
+            turn: pose.rotation,
             helm: pose * (HELM - low),
             left: pose.rotation * Vec3::X,
             up: pose.rotation * (lean * Vec3::Y),

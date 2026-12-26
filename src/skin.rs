@@ -202,7 +202,35 @@ impl Skin {
                 moves[bone] = self.by * place * unrest * back;
             }
         }
+        // a bone added since the model was read has no keys of its own
+        for i in self.nodes.iter().filter(|n| n.bone.is_some()).count()..self.bones.len() {
+            moves[i] = self.bones[i].parent.map_or(Mat4::IDENTITY, |p| moves[p]);
+        }
         moves
+    }
+
+    /// A new bone hung on `under`, its joint at `joint` on the model as it stands, that takes
+    /// `share` of the pull on each vertex, 0 to 1 by where it is at rest: a jaw for a model that came
+    /// without one. It goes with `under` until it is moved of its own. Call it as the model is loaded,
+    /// after `transform` and before anything is cut from the mesh (`Mesh::garment`). Returns its place
+    /// in `bones`.
+    pub fn add_bone(&mut self, world: &mut World, name: &str, under: usize, joint: Vec3, share: impl Fn(Vec3) -> f32) -> usize {
+        let new = self.bones.len();
+        self.bones.push(Bone { name: name.into(), parent: Some(under), rest: joint });
+        let mesh = &mut world.meshes[self.mesh];
+        for ((v, pull), held) in self.rest.iter().zip(&mut self.pulls).zip(&mut mesh.pulled) {
+            let share = share(Vec3::from_array(v.pos)).clamp(0.0, 1.0);
+            if share > 0.0 {
+                // the weakest of its four bones gives up its place
+                let weakest = (1..4).fold(0, |a, b| if pull.1[b] < pull.1[a] { b } else { a });
+                pull.1[weakest] = 0.0;
+                let rest: f32 = pull.1.iter().sum();
+                pull.1 = pull.1.map(|w| w * (1.0 - share) / rest);
+                (pull.0[weakest], pull.1[weakest]) = (new, share);
+                (held.bones, held.weights) = (pull.0.map(|b| b as u16), pull.1);
+            }
+        }
+        new
     }
 
     /// Turn, size or move the whole model at rest, bones and skin. The mesh shows it from the next `pose`.
@@ -266,6 +294,26 @@ mod tests {
             assert!(Vec3::from_array(got.pos).distance(Vec3::from_array(want)) < 1e-6, "{:?} not {want:?}", got.pos);
         }
         assert!(Vec3::from_array(bent[1].normal).distance(-Vec3::X) < 1e-6, "normals turn with the skin");
+    }
+
+    #[test]
+    fn a_bone_added_takes_its_share_of_the_skin() {
+        let mut world = World::new();
+        let vertex = |x| Vertex { pos: [x, 0.0, 0.0], normal: [0.0, 1.0, 0.0], color: [1.0; 3], uv: [0.0; 2] };
+        let rest = vec![vertex(0.5), vertex(2.0)];
+        let mut mesh = Mesh::new(rest.clone(), Vec::new(), None);
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; 2];
+        let bones = vec![Bone { name: "head".into(), parent: None, rest: Vec3::ZERO }];
+        let pulls = vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); 2];
+        let mut skin = Skin { mesh: world.add_mesh(mesh), bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY };
+        let jaw = skin.add_bone(&mut world, "jaw", 0, Vec3::X, |p| if p.x > 1.0 { 0.5 } else { 0.0 });
+        assert_eq!((jaw, skin.bones[jaw].parent), (1, Some(0)));
+        // the card is told as much as the arithmetic here
+        assert_eq!(world.meshes[skin.mesh].pulled[1].weights.iter().sum::<f32>(), 1.0);
+        let turn = Mat4::from_translation(Vec3::X) * Mat4::from_rotation_z(std::f32::consts::PI) * Mat4::from_translation(-Vec3::X);
+        let bent = skinned(&skin.rest, &skin.pulls, &[Mat4::IDENTITY, turn]);
+        assert_eq!(bent[0].pos, [0.5, 0.0, 0.0], "what it does not take stays");
+        assert!((bent[1].pos[0] - 1.0).abs() < 1e-5, "half way to where the new bone alone would take it: {:?}", bent[1].pos);
     }
 
     /// Two bones, one above the other, under a node that is not a bone, and a clip of one second

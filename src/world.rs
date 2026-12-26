@@ -27,6 +27,8 @@ mod mover;
 mod road;
 mod swim;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
+mod tumble;
+pub use tumble::{Sent, Tumble};
 mod wield;
 pub use mover::{Mover, Stride};
 pub use road::Road;
@@ -588,6 +590,10 @@ struct Walker {
     climbing: Option<Vec3>,
     /// Seconds before one who has let go can take hold again, and the way they pushed off.
     loose: (f32, Vec3),
+    /// A stagger under way: seconds into it, how many it takes, and the metres it carries them.
+    stagger: (f32, f32, Vec3),
+    /// Off their feet: `body` is a loose one meanwhile.
+    tumble: Option<Tumble>,
     /// For one out of their depth, how they are swimming.
     water: swim::Afloat,
 }
@@ -1195,12 +1201,12 @@ impl World {
 
     /// The limbs a held walker is solid along.
     fn held_limbs(&self, w: &Walker) -> Vec<(Vec3, Vec3, f32)> {
-        let at = self.physics.bodies[w.body].translation();
+        let at = *self.physics.bodies[w.body].position();
         w.limbs
             .iter()
             .filter_map(|&c| {
                 let capsule = self.physics.colliders[c].shape().as_capsule()?;
-                Some((capsule.segment.a + at, capsule.segment.b + at, capsule.radius))
+                Some((at.transform_point(capsule.segment.a), at.transform_point(capsule.segment.b), capsule.radius))
             })
             .collect()
     }
@@ -1642,6 +1648,8 @@ impl World {
             soft: Vec::new(),
             climbing: None,
             loose: (0.0, Vec3::ZERO),
+            stagger: (0.0, 0.0, Vec3::ZERO),
+            tumble: None,
             water: Default::default(),
         });
     }
@@ -1732,6 +1740,7 @@ impl World {
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
     pub fn hold_walker(&mut self, name: &str, feet: Vec3, facing: f32, limbs: &[(Vec3, Vec3, f32)]) {
         self.leave_water(name);
+        self.end_tumble(name);
         self.let_go(name);
         let id = self.name_id(name) as u128;
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else {
@@ -1741,7 +1750,7 @@ impl World {
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
         w.velocity = Vec3::ZERO;
-        (w.climbing, w.loose) = (None, (0.0, Vec3::ZERO));
+        (w.climbing, w.loose, w.stagger.1) = (None, (0.0, Vec3::ZERO), 0.0);
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
         // a step is carried, so that it pushes what is loose; a jump is just made
@@ -1768,6 +1777,7 @@ impl World {
 
     /// Let a held walker stand and walk again, from where it is.
     pub fn release_walker(&mut self, name: &str) {
+        self.end_tumble(name);
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name && w.held) else { return };
         w.held = false;
         for limb in w.limbs.drain(..) {
@@ -1892,6 +1902,9 @@ impl World {
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
+        if self.tumbling(name).is_some() {
+            self.release_walker(name);
+        }
         self.take_from_hands(name);
         self.eject(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
@@ -2135,6 +2148,7 @@ impl World {
             self.float();
             self.drive_cars(&input);
             self.physics.step();
+            self.tumbles();
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2473,7 +2487,7 @@ impl World {
         let load = self.load(&self.walkers[i].name);
         let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
         // knocked, or pushed off a face: carried that way for a moment
-        let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO };
+        let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO } + self.staggers(i);
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
         let w = &mut self.walkers[i];

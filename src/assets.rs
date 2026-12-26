@@ -253,7 +253,8 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
     Ok(meshes)
 }
 
-/// A copy with about `ratio` of the triangles, for drawing far away.
+/// A copy with about `ratio` of the triangles, for drawing far away. A skinned mesh stays skinned:
+/// draw the copy in place of the whole one and the same bones bend it.
 pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
     let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
     let shape = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0).expect("positions come first");
@@ -266,13 +267,20 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
     }
     let mut kept = std::collections::BTreeMap::new();
     let mut vertices = Vec::new();
+    let mut pulled = Vec::new();
     for i in &mut indices {
         *i = *kept.entry(*i).or_insert_with(|| {
             vertices.push(mesh.vertices[*i as usize]);
+            pulled.extend(mesh.pulled.get(*i as usize).copied());
             vertices.len() as u32 - 1
         });
     }
-    Mesh::new(vertices, indices, mesh.material)
+    let mut light = Mesh::new(vertices, indices, mesh.material);
+    light.pulled = pulled;
+    // the body the watcher knows, by the vertices that are left
+    let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().filter_map(|i| kept.get(i).copied()).collect(), ..p.clone() };
+    light.parts = mesh.parts.iter().map(left).collect();
+    light
 }
 
 #[cfg(test)]
@@ -354,6 +362,21 @@ mod tests {
         let mapped = &world.materials[said[1].expect("a picture of its shine")];
         assert_eq!(mapped.surface, Some(Surface { rough: 1.0, metal: 1.0, glow: [1.0, 0.0, 0.0] }));
         assert!(mapped.shine_map.is_some() && said[2].is_none());
+    }
+
+    #[test]
+    fn a_lighter_copy_of_a_character_still_bends() {
+        let file = std::env::temp_dir().join(format!("wayfire-light-{}.gltf", std::process::id()));
+        std::fs::write(&file, MODEL).expect("written");
+        let mut world = World::new();
+        let skin = Skin::load(&mut world, &file).expect("a skin");
+        std::fs::remove_file(&file).expect("removed");
+        let (whole, light) = (world.mesh(skin.mesh), simplified(world.mesh(skin.mesh), 0.5));
+        assert_eq!(light.pulled.len(), light.vertices.len(), "each vertex with its bones");
+        for (v, pull) in light.vertices.iter().zip(&light.pulled) {
+            let was = whole.vertices.iter().position(|w| w.pos == v.pos).expect("one of the whole");
+            assert_eq!((pull.bones, pull.weights), (whole.pulled[was].bones, whole.pulled[was].weights));
+        }
     }
 
     #[test]

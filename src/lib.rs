@@ -65,6 +65,7 @@ pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
 pub use water::Splash;
+pub use world::shot::{Matter, Struck};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{

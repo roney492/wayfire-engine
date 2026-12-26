@@ -166,7 +166,7 @@ impl World {
 
     /// Where a blow at `at`, on something that does not move, shows: what is drawn may stand proud
     /// of what is solid, as the logs of a wall do, and a mark under it is not seen.
-    fn seen_at(&self, at: Vec3, out: Vec3) -> Vec3 {
+    pub(super) fn seen_at(&self, at: Vec3, out: Vec3) -> Vec3 {
         const PROUD: f32 = 0.2;
         let from = at + out * PROUD;
         let fixed = |t: &Thing| self.physics.bodies.get(t.body).is_some_and(|b| b.is_fixed());
@@ -180,6 +180,10 @@ impl World {
         let mut boxes = BTreeMap::new();
         let mut near = PROUD;
         for (mesh, model) in still.chain(copies) {
+            // one taken out is drawn at nothing, and has no way into it
+            if model.determinant().abs() < 1e-12 {
+                continue;
+            }
             let into = model.inverse();
             // (as far along it as in the world: the way is not made a unit again)
             let ray = Ray::new(into.transform_point3(from), into.transform_vector3(-out));

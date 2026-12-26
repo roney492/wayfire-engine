@@ -20,11 +20,13 @@ use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
 mod car;
+mod damage;
 mod furnish;
 mod hold;
 mod ladder;
 mod mover;
 mod road;
+pub(crate) mod shot;
 pub(crate) mod stand;
 mod swim;
 pub use stand::Leg;
@@ -1072,6 +1074,8 @@ pub struct World {
     pub(crate) timed: Vec<(&'static str, f32)>,
     hands: hold::Hands,
     cars: car::Cars,
+    /// What shots have done: damage.rs.
+    harm: damage::Harm,
     /// Things the game moves by hand that are off their feet for now.
     flung: Vec<tumble::Flung>,
     /// Drawers and cupboards.
@@ -2380,6 +2384,7 @@ impl World {
             self.leave_wakes();
             self.blows();
             self.move_dents();
+            self.draw_harm();
             self.wade();
             self.look_about();
         }
@@ -2993,6 +2998,7 @@ impl World {
         match name {
             "frame" => return Some(self.frame as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
+            "marks" | "holes" | "cracks" | "patches" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
@@ -3102,6 +3108,7 @@ impl World {
         if weather != Default::default() {
             print.text(&format!("{weather:?}"));
         }
+        self.harm_numbers().for_each(|n| print.floats(&n));
         for thing in self.things.iter().filter(|t| t.worn != Default::default()) {
             print.text(&format!("{} {:?}", thing.name, thing.worn));
         }

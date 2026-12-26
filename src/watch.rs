@@ -356,6 +356,10 @@ impl Watch {
                 if world.gives_way(&batch.name, batch.look) || matches!(batch.look, Look::Glass | Look::Weed | Look::Fish | Look::Smoke) {
                     continue;
                 }
+                // what flies about, and what shots leave, is not in anyone's way
+                if batch.name.starts_with("shot_") || world.sprays.iter().any(|s| s.name == batch.name) {
+                    continue;
+                }
                 let Some(&(mesh, _)) = batch.levels.first() else { continue };
                 for (i, &model) in batch.instances.iter().enumerate() {
                     let (low, high) = self.takes_up(world, mesh, model);
@@ -401,7 +405,9 @@ impl Watch {
             }
             for (b, i) in self.scenery_near(low, high) {
                 let batch = &world.batches[b];
-                let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
+                // one that has been moved may have fewer copies than when they were filed
+                let Some(&model) = batch.instances.get(i) else { continue };
+                let mesh = batch.levels[0].0;
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
                     found.push(batch.name.as_str());
                 }
@@ -595,7 +601,8 @@ impl Watch {
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
         for (batch, i) in self.scenery_near(low, high) {
             let batch = &world.batches[batch];
-            let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
+            let Some(&model) = batch.instances.get(i) else { continue };
+            let mesh = batch.levels[0].0;
             near.push((batch.name.as_str(), mesh, model));
         }
         for (what, mesh, model) in near {

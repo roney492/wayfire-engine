@@ -1,147 +1,141 @@
-//! Hands with fingers of their own, for a character whose model's came joined into a mitten.
-
-use std::f32::consts::{PI, TAU};
+//! Hands with fingers of their own, for a character whose model's came joined into a mitten: the
+//! hand of MPFB2's base mesh (CC0, see hand/CC0.txt), fitted to the model's finger bones.
 
 use image::RgbaImage;
-use rapier3d::glamx::{Vec2, Vec3};
+use rapier3d::glamx::{Mat3, Mat4, Vec2, Vec3};
 
 use crate::world::Pulled;
 use crate::{Skin, Vertex, World};
 
 const FINGERS: [&str; 5] = ["Thumb", "Index", "Middle", "Ring", "Pinky"];
-/// Corners round a finger, and round the palm.
-const ROUND: usize = 10;
-const PALM_ROUND: usize = 14;
 
 type Pull = ([usize; 4], [f32; 4]);
 
-/// `share` of `a`'s pull and the rest of `b`'s.
-fn between(a: usize, b: usize, share: f32) -> Pull {
-    ([a, b, 0, 0], [share, 1.0 - share, 0.0, 0.0])
+/// The left hand with a little forearm, as hand/make.py writes it.
+const HAND: &[u8] = include_bytes!("hand/hand.glb");
+
+/// Its joints: the elbow's, the wrist's, then each finger's four from its root to its tip, thumb
+/// first.
+const ELBOW: usize = 0;
+const WRIST: usize = 1;
+const JOINTS: usize = 22;
+
+const fn digit(finger: usize, joint: usize) -> usize {
+    2 + 4 * finger + joint
 }
 
-/// One cross-section of a finger or a palm: where its middle is, half as wide and half as deep as
-/// it is there, the bones that hold it, and what its back is shaded.
-#[derive(Clone, Copy)]
-struct Ring {
-    at: Vec3,
-    wide: f32,
-    deep: f32,
-    pull: Pull,
-    back: Vec3,
+/// Unit: from the wrist to the knuckles, from the index finger to the little one, and out of the
+/// palm. `knuckles` are the four fingers', index first; `side` 0 is the left hand and 1 the right.
+fn axes(wrist: Vec3, knuckles: [Vec3; 4], side: usize) -> Option<(Vec3, Vec3, Vec3)> {
+    let along = (knuckles.iter().sum::<Vec3>() / 4.0 - wrist).try_normalize()?;
+    let across = knuckles[3] - knuckles[0];
+    let across = (across - along * across.dot(along)).try_normalize()?;
+    let palm = -along.cross(across) * if side == 0 { 1.0 } else { -1.0 };
+    Some((along, across, palm))
 }
 
-const PLAIN: Vec3 = Vec3::ONE;
-const KNUCKLE: Vec3 = Vec3::new(0.93, 0.86, 0.85);
-const NAIL: Vec3 = Vec3::new(1.12, 0.99, 0.99);
+/// The move that takes what lies about the bone `from.0` to `from.1` to lie about the bone `to.0`
+/// to `to.1`: as much longer as that one is, `wide` times as thick, and turned so that the side of
+/// it towards `from.2` comes to be towards `to.2`.
+fn moved(from: (Vec3, Vec3, Vec3), to: (Vec3, Vec3, Vec3), wide: f32) -> Mat4 {
+    let frame = |(a, b, up): (Vec3, Vec3, Vec3)| {
+        let x = (b - a).normalize_or(Vec3::X);
+        let y = (up - x * up.dot(x)).normalize_or(x.any_orthonormal_vector());
+        Mat3::from_cols(x, y, x.cross(y))
+    };
+    let size = Vec3::new(to.0.distance(to.1) / from.0.distance(from.1).max(1e-6), wide, wide);
+    let turn = frame(to) * Mat3::from_diagonal(size) * frame(from).transpose();
+    Mat4::from_translation(to.0) * Mat4::from_mat3(turn) * Mat4::from_translation(-from.0)
+}
 
-/// The surfaces as they are made: a skin of their own, to go onto the model's.
-struct Made {
-    rest: Vec<Vertex>,
+/// 0 up to `low`, 1 from `high` on, and smoothly between.
+fn eased(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The middle of some points seen end on, and half their breadth and depth.
+fn outline(points: impl Iterator<Item = Vec3>) -> Option<(Vec2, Vec2)> {
+    let (low, high) = points.fold((Vec2::MAX, Vec2::MIN), |(low, high), p| (low.min(p.truncate()), high.max(p.truncate())));
+    (low.x <= high.x).then(|| ((low + high) * 0.5, (high - low) * 0.5))
+}
+
+/// The way each of `points` faces, as the triangles round it do.
+fn faced(points: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
+    let mut normals = vec![Vec3::ZERO; points.len()];
+    for t in indices.chunks_exact(3) {
+        let [a, b, c] = [0, 1, 2].map(|i| points[t[i] as usize]);
+        for &i in t {
+            normals[i as usize] += (b - a).cross(c - a);
+        }
+    }
+    normals.into_iter().map(Vec3::normalize_or_zero).collect()
+}
+
+/// The hand as the file has it.
+struct Source {
+    rest: Vec<Vec3>,
+    /// What each vertex's colour is multiplied by: 1 on average.
+    tint: Vec<Vec3>,
+    /// By joint, the hardest first.
     pulls: Vec<Pull>,
     indices: Vec<u32>,
-    /// A vertex of the old hand, whose colour and place in the picture the new skin takes.
-    like: Vertex,
+    joints: [Vec3; JOINTS],
 }
 
-impl Made {
-    fn push(&mut self, at: Vec3, pull: Pull, tint: Vec3) -> u32 {
-        let color = (Vec3::from_array(self.like.color) * tint).to_array();
-        self.rest.push(Vertex { pos: at.to_array(), color, ..self.like });
-        self.pulls.push(pull);
-        self.rest.len() as u32 - 1
+impl Source {
+    /// Mirrored into a right hand when `side` is 1.
+    fn read(side: usize) -> Option<Source> {
+        let file = gltf::Gltf::from_slice(HAND).ok()?;
+        let part = file.meshes().next()?.primitives().next()?;
+        let reader = part.reader(|_| file.blob.as_deref());
+        let mirror = Vec3::new(if side == 0 { 1.0 } else { -1.0 }, 1.0, 1.0);
+        let rest = reader.read_positions()?.map(|p| Vec3::from_array(p) * mirror).collect();
+        let tint = reader.read_colors(0)?.into_rgb_f32().map(Vec3::from_array).collect();
+        let by = reader.read_joints(0)?.into_u16().map(|j| j.map(usize::from));
+        let pulls = by.zip(reader.read_weights(0)?.into_f32()).collect();
+        let mut indices: Vec<u32> = reader.read_indices()?.into_u32().collect();
+        if side == 1 {
+            // a mirrored face goes round the other way
+            indices.chunks_exact_mut(3).for_each(|t| t.swap(1, 2));
+        }
+        let mut joints = [Vec3::ZERO; JOINTS];
+        for (joint, node) in joints.iter_mut().zip(file.skins().next()?.joints()) {
+            *joint = Vec3::from_array(node.transform().decomposed().0) * mirror;
+        }
+        Some(Source { rest, tint, pulls, indices, joints })
     }
 
-    /// A closed surface through `rings`, from a point at `ends[0]` to one at `ends[1]`, each
-    /// section wide along `across` and its back towards `dorsal`. `square` is 2 for a round section
-    /// and more for one flatter sided.
-    fn tube(&mut self, rings: &[Ring], ends: [Vec3; 2], across: Vec3, dorsal: Vec3, square: f32, round: usize) {
-        let first = self.rest.len() as u32;
-        for (i, ring) in rings.iter().enumerate() {
-            let before = if i == 0 { ends[0] } else { rings[i - 1].at };
-            let after = rings.get(i + 1).map_or(ends[1], |r| r.at);
-            let along = (after - before).normalize_or_zero();
-            let one = (across - along * across.dot(along)).normalize_or_zero();
-            let two = along.cross(one);
-            for k in 0..round {
-                let (sin, cos) = (k as f32 / round as f32 * TAU).sin_cos();
-                let bent = |x: f32| x.abs().powf(2.0 / square).copysign(x);
-                let out = one * (bent(cos) * ring.wide) + two * (bent(sin) * ring.deep);
-                let tint = if out.normalize_or_zero().dot(dorsal) > 0.7 { ring.back } else { PLAIN };
-                self.push(ring.at + out, ring.pull, tint);
+    /// Where each vertex goes for a hand whose joints are at `to`: each bone's part of it turned
+    /// onto that bone, as long as it is, and all of it as thick as the knuckles are far apart.
+    fn fitted(&self, to: &[Vec3; JOINTS], side: usize) -> Option<Vec<Vec3>> {
+        let knuckles = |j: &[Vec3; JOINTS]| [1, 2, 3, 4].map(|f| j[digit(f, 0)]);
+        let from = &self.joints;
+        let (from_knuckles, to_knuckles) = (knuckles(from), knuckles(to));
+        let (_, across, palm) = axes(from[WRIST], from_knuckles, side)?;
+        let (_, to_across, to_palm) = axes(to[WRIST], to_knuckles, side)?;
+        let wide = to_knuckles[0].distance(to_knuckles[3]) / from_knuckles[0].distance(from_knuckles[3]);
+        let bone = |a: usize, b: usize, up: Vec3, to_up: Vec3| moved((from[a], from[b], up), (to[a], to[b], to_up), wide);
+        let mut moves = [Mat4::IDENTITY; JOINTS];
+        moves[ELBOW] = bone(ELBOW, WRIST, -palm, -to_palm);
+        for f in 0..5 {
+            // a finger's back is to the back of the hand, the thumb's nail turned out from its side
+            let (up, to_up) = if f == 0 { (-palm - across, -to_palm - to_across) } else { (-palm, -to_palm) };
+            for k in 0..3 {
+                moves[digit(f, k)] = bone(digit(f, k), digit(f, k + 1), up, to_up);
             }
         }
-        let Some(last) = rings.last() else { return };
-        let start = self.push(ends[0], rings[0].pull, PLAIN);
-        let end = self.push(ends[1], last.pull, PLAIN);
-        let n = round as u32;
-        let top = first + (rings.len() as u32 - 1) * n;
-        for k in 0..n {
-            let j = (k + 1) % n;
-            self.indices.extend([start, first + j, first + k]);
-            self.indices.extend([end, top + k, top + j]);
-            for i in 0..rings.len() as u32 - 1 {
-                let (a, b) = (first + i * n + k, first + i * n + j);
-                self.indices.extend([a, b, a + n, b, b + n, a + n]);
-            }
-        }
-    }
-
-    /// A finger or thumb through `joints`, the first of them inside the palm, `radius` thick at
-    /// each. `bones[i]` holds what lies between joint `i` and the next; at a joint both sides do.
-    fn finger(&mut self, joints: [Vec3; 5], radius: [f32; 5], bones: [usize; 4], across: Vec3, dorsal: Vec3) {
-        let along = (joints[4] - joints[3]).normalize_or(Vec3::Z);
-        let tip = radius[4];
-        // the skin, not the last joint's middle, ends where the model's did
-        let mut joints = joints;
-        joints[4] -= along * (tip * 0.8);
-        let mut rings = Vec::new();
-        for i in 0..4 {
-            let (from, to) = (joints[i], joints[i + 1]);
-            let length = from.distance(to);
-            const STEPS: usize = 3;
-            for step in 0..STEPS + usize::from(i == 3) {
-                let u = step as f32 / STEPS as f32;
-                // a little thinner between the joints than at them
-                let r = (radius[i] + (radius[i + 1] - radius[i]) * u) * (1.0 - 0.08 * (PI * u).sin());
-                let (before, after) = (u * length, (1.0 - u) * length);
-                let pull = if i > 0 && before < r {
-                    between(bones[i], bones[i - 1], 0.5 + 0.5 * before / r)
-                } else if i < 3 && after < r {
-                    between(bones[i], bones[i + 1], 0.5 + 0.5 * after / r)
-                } else {
-                    between(bones[i], bones[i], 1.0)
-                };
-                let back = if i == 3 && (0.3..0.95).contains(&u) {
-                    NAIL
-                } else if i > 1 && u < 0.2 || (i == 1 || i == 2) && u > 0.8 {
-                    KNUCKLE
-                } else {
-                    PLAIN
-                };
-                rings.push(Ring { at: from.lerp(to, u), wide: r, deep: r * 0.9, pull, back });
-            }
-        }
-        for angle in [0.6f32, 1.15] {
-            let (sin, cos) = angle.sin_cos();
-            let at = joints[4] + along * (tip * sin);
-            rings.push(Ring { at, wide: tip * cos, deep: tip * cos * 0.9, pull: between(bones[3], bones[3], 1.0), back: PLAIN });
-        }
-        self.tube(&rings, [joints[0] - along * (radius[0] * 0.5), joints[4] + along * tip], across, dorsal, 2.0, ROUND);
-    }
-
-    /// Each vertex faces the way the triangles round it do.
-    fn smooth(&mut self) {
-        let mut normals = vec![Vec3::ZERO; self.rest.len()];
-        for t in self.indices.chunks_exact(3) {
-            let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(self.rest[t[i] as usize].pos));
-            for &i in t {
-                normals[i as usize] += (b - a).cross(c - a);
-            }
-        }
-        for (v, n) in self.rest.iter_mut().zip(normals) {
-            v.normal = n.normalize_or_zero().to_array();
-        }
+        // the palm goes by the bones inside it, one to each knuckle, and what lies between two by both
+        let inside = [1, 2, 3, 4].map(|f| bone(WRIST, digit(f, 0), -palm, -to_palm));
+        let place = from_knuckles.map(|k| k.dot(across));
+        let in_palm = |p: Vec3| {
+            let at = p.dot(across);
+            let f = (0..2).find(|&f| at < place[f + 1]).unwrap_or(2);
+            let share = ((at - place[f]) / (place[f + 1] - place[f]).max(1e-6)).clamp(0.0, 1.0);
+            inside[f].transform_point3(p).lerp(inside[f + 1].transform_point3(p), share)
+        };
+        let carried = |p: Vec3, by: usize| if by == WRIST { in_palm(p) } else { moves[by].transform_point3(p) };
+        Some(self.rest.iter().zip(&self.pulls).map(|(&p, (by, w))| (0..4).map(|k| carried(p, by[k]) * w[k]).sum()).collect())
     }
 }
 
@@ -198,12 +192,12 @@ fn keep<T>(list: &mut Vec<T>, kept: &[bool]) {
 }
 
 impl Skin {
-    /// Take off each hand the model came with and build one on its finger bones: a palm of the
-    /// same outline, and a thumb and four fingers each a surface of its own, so that none is webbed
-    /// to the next however they curl. For bones named as Mixamo names them (`LeftHand`,
-    /// `LeftHandIndex1` to `4`). The new skin takes the usual colour of the model's skin where
-    /// `bare` says it is bare, a cheek say (a place as the model stands), and of the old hand if it
-    /// says nowhere. Call it as `add_bone`. Returns how many hands it made.
+    /// Take off each hand the model came with and put the engine's own on its finger bones: five
+    /// fingers with nails and knuckles, none webbed to the next however they curl. For bones named
+    /// as Mixamo names them (`LeftHand`, `LeftHandIndex1` to `4`). The new skin takes the usual
+    /// colour of the model's skin where `bare` says it is bare, a cheek say (a place as the model
+    /// stands), and of the old hand if it says nowhere. Call it as `add_bone`. Returns how many
+    /// hands it made.
     pub fn remake_hands(&mut self, world: &mut World, bare: impl Fn(Vec3) -> bool) -> usize {
         let material = world.meshes[self.mesh].material;
         let picture = material.and_then(|m| (world.materials[m].color)());
@@ -238,35 +232,31 @@ impl Skin {
         }
         let joint = |b: usize| self.bones[b].rest;
 
-        let root = joint(hand);
-        let knuckles = fingers[1..].iter().map(|c| joint(c[0])).sum::<Vec3>() / 4.0;
-        let along = (knuckles - root).try_normalize()?;
-        let across = joint(fingers[4][0]) - joint(fingers[1][0]);
-        let across = (across - along * across.dot(along)).try_normalize()?;
-        let palm = -along.cross(across) * if side == 0 { 1.0 } else { -1.0 };
+        let (along, across, palm) = axes(joint(hand), [1, 2, 3, 4].map(|f| joint(fingers[f][0])), side)?;
         let upper = self.bones[fore].parent.unwrap_or(fore);
         Some(HandBones { upper, fore, hand, fingers, along, across, palm })
     }
 
     fn remake_hand(&mut self, world: &mut World, side: usize, picture: Option<&RgbaImage>, tone: Option<Vertex>) -> Option<()> {
         let HandBones { fore, hand, fingers: chains, along, across, palm, .. } = self.hand_bones(side)?;
+        let source = Source::read(side)?;
         let joint = |b: usize| self.bones[b].rest;
         // the hand's own frame: along it, across it from index to little finger, out of its back
         let (root, dorsal) = (joint(hand), -palm);
         // a point as (across, out of the back, along)
         let local = |p: Vec3| Vec3::new((p - root).dot(across), (p - root).dot(dorsal), (p - root).dot(along));
-        let placed = |x: f32, y: f32, z: f32| root + across * x + dorsal * y + along * z;
+        let placed = |p: Vec3| root + across * p.x + dorsal * p.y + along * p.z;
 
-        // what is the old hand: the vertices its bones pull more than half
+        // what is the old hand: the vertices its bones pull more than half, and those past the
+        // wrist that they and the forearm's do between them
         let mut ours = vec![false; self.bones.len()];
         for b in 0..self.bones.len() {
             ours[b] = b == hand || self.bones[b].parent.is_some_and(|p| ours[p]);
         }
-        let held: Vec<bool> = self
-            .pulls
-            .iter()
-            .map(|(by, w)| (0..4).filter(|&k| ours[by[k]]).map(|k| w[k]).sum::<f32>() > 0.5)
-            .collect();
+        let share = |(by, w): &Pull, of: &dyn Fn(usize) -> bool| (0..4).filter(|&k| of(by[k])).map(|k| w[k]).sum::<f32>();
+        let armed: Vec<bool> = self.pulls.iter().map(|p| share(p, &|b| ours[b] || b == fore) > 0.5).collect();
+        let beyond = |i: usize| armed[i] && local(Vec3::from_array(self.rest[i].pos)).z > 0.0;
+        let held: Vec<bool> = self.pulls.iter().enumerate().map(|(i, p)| share(p, &|b| ours[b]) > 0.5 || beyond(i)).collect();
         let mesh = &world.meshes[self.mesh];
         let gone: Vec<bool> = mesh.indices.chunks_exact(3).map(|t| t.iter().all(|&i| held[i as usize])).collect();
         let mut old = vec![false; self.rest.len()];
@@ -275,37 +265,13 @@ impl Skin {
                 old[i as usize] = true;
             }
         }
-        // each of those with the bone that pulls it hardest
-        let skin: Vec<(Vec3, usize, usize)> = (0..self.rest.len())
-            .filter(|&i| old[i])
-            .map(|i| {
-                let (by, w) = self.pulls[i];
-                let most = (1..4).fold(0, |a, b| if w[b] > w[a] { b } else { a });
-                (local(Vec3::from_array(self.rest[i].pos)), by[most], i)
-            })
-            .collect();
-        let wrist = skin.iter().map(|v| v.0.z).fold(f32::MAX, f32::min);
+        let skin: Vec<Vec3> = (0..self.rest.len()).filter(|&i| old[i]).map(|i| local(Vec3::from_array(self.rest[i].pos))).collect();
+        let wrist = skin.iter().map(|v| v.z).fold(f32::MAX, f32::min);
         let knuckle = (chains[1..].iter().map(|c| local(joint(c[0])).z).sum::<f32>()) / 4.0;
         let span = knuckle - wrist;
         if skin.is_empty() || span <= 0.0 {
             return None;
         }
-
-        // as thick as the old fingers, but no thicker than leaves them apart at the knuckles
-        let apart = (1..4).map(|f| joint(chains[f][0]).distance(joint(chains[f + 1][0]))).sum::<f32>() / 3.0;
-        let thick = |chain: &[usize; 4], most: [f32; 3]| {
-            [0, 1, 2].map(|k| {
-                let (a, b) = (joint(chain[k]), joint(chain[k + 1]));
-                let way = (b - a).normalize_or_zero();
-                let off: Vec<f32> = skin
-                    .iter()
-                    .filter(|v| v.1 == chain[k])
-                    .map(|v| (Vec3::from_array(self.rest[v.2].pos) - a).reject_from_normalized(way).length())
-                    .collect();
-                let mean = off.iter().sum::<f32>() / off.len().max(1) as f32;
-                if off.is_empty() { apart * most[k] } else { mean.clamp(apart * most[k] * 0.75, apart * most[k]) }
-            })
-        };
 
         let like = tone.or_else(|| {
             let faces: Vec<[usize; 3]> = mesh
@@ -317,75 +283,72 @@ impl Skin {
                 .collect();
             like_most(&self.rest, &faces, picture)
         })?;
-        let mut made = Made { rest: Vec::new(), pulls: Vec::new(), indices: Vec::new(), like };
 
-        for chain in &chains[1..] {
-            let r = thick(chain, [0.56, 0.5, 0.45]);
-            let [a, b, c, d] = chain.map(joint);
-            let base = a - (a - root) * 0.25;
-            made.finger([base, a, b, c, d], [r[0], r[0], r[1], r[2], r[2] * 0.85], [hand, chain[0], chain[1], chain[2]], across, dorsal);
-        }
-        // the thumb, its ball reaching back to the wrist and its nail turned out from the hand
-        let thumb = &chains[0];
-        let r = thick(thumb, [0.7, 0.58, 0.48]);
-        let [a, b, c, d] = thumb.map(joint);
-        let nail = (dorsal - across).normalize();
-        let base = root.lerp(a, 0.35);
-        let aside = nail.cross(b - a).normalize_or(across);
-        made.finger([base, a, b, c, d], [r[0] * 1.3, r[0], r[1], r[2], r[2] * 0.85], [hand, thumb[0], thumb[1], thumb[2]], aside, nail);
-
-        // the palm, of the old one's outline at the wrist and its middle, ending under the knuckles
-        let outline = |from: f32, to: f32, all: bool| {
-            let (mut low, mut high) = (Vec2::MAX, Vec2::MIN);
-            for v in skin.iter().filter(|v| (all || v.1 == hand) && (from..=to).contains(&v.0.z)) {
-                (low, high) = (low.min(v.0.truncate()), high.max(v.0.truncate()));
+        // the engine's hand, fitted to these bones
+        let mut joints = [root; JOINTS];
+        joints[ELBOW] = joint(fore);
+        for (f, chain) in chains.iter().enumerate() {
+            for (k, &b) in chain.iter().enumerate() {
+                joints[digit(f, k)] = joint(b);
             }
-            (low.x <= high.x).then(|| ((low + high) * 0.5, (high - low) * 0.5))
-        };
-        let finger = thick(&chains[2], [0.56, 0.5, 0.45])[0];
-        let [first, last] = [1, 4].map(|f| local(joint(chains[f][0])).x);
-        let end = (
-            Vec2::new((first + last) * 0.5, chains[1..].iter().map(|c| local(joint(c[0])).y).sum::<f32>() / 4.0),
-            Vec2::new((last - first).abs() * 0.5 + finger, finger * 1.15),
-        );
-        let start = outline(wrist, wrist + span * 0.2, true).unwrap_or(end);
-        let start = (start.0, start.1 * 0.82);
-        let mid = outline(wrist + span * 0.4, wrist + span * 0.6, false)
-            .map_or((start.0.lerp(end.0, 0.5), start.1.lerp(end.1, 0.5)), |(at, half)| {
-                // trimmed from the back: the palm stays where it was, for what is held against it
-                let trim = half.min(end.1 * Vec2::new(1.1, 1.4));
-                (at - Vec2::new(0.0, half.y - trim.y), trim)
-            });
+        }
+        let mut at: Vec<Vec3> = source.fitted(&joints, side)?.into_iter().map(local).collect();
+        let pulled = |of: &[usize]| -> Vec<f32> { source.pulls.iter().map(|p| share(p, &|j| of.contains(&j))).collect() };
+        let (thumbed, palmed) = (pulled(&[digit(0, 0)]), pulled(&[ELBOW, WRIST, digit(0, 0)]));
+
+        // its wrist into the sleeve, at 0.82 of the old one's outline there; never so much narrower
+        // or so much thicker than a wrist that it is pinched or a tube
+        let band = wrist..=wrist + span * 0.2;
+        let was = outline(skin.iter().copied().filter(|p| band.contains(&p.z)));
+        let is = outline(at.iter().zip(&thumbed).filter(|(p, t)| band.contains(&p.z) && **t < 0.5).map(|(p, _)| *p));
+        if let (Some((was, broad)), Some((is, now))) = (was, is) {
+            let size = (broad / now.max(Vec2::splat(1e-6)) * 0.82).clamp(Vec2::splat(0.9), Vec2::splat(1.3));
+            for (p, thumb) in at.iter_mut().zip(&thumbed) {
+                let tucked = (1.0 - eased(wrist - span * 0.1, wrist + span * 0.3, p.z)) * (1.0 - thumb);
+                *p = p.truncate().lerp(was + (p.truncate() - is) * size, tucked).extend(p.z);
+            }
+        }
+
         // the middle of the palm as deep as the old hand was there, thumb's ball and all: what is
-        // held or rested against it was placed by that
-        let low = skin
-            .iter()
-            .filter(|v| (wrist + span * 0.35..=wrist + span * 0.65).contains(&v.0.z) && (v.0.x - mid.0.x).abs() < mid.1.x * 0.9)
-            .fold(mid.0.y - mid.1.y, |low, v| low.min(v.0.y));
-        let top = mid.0.y + mid.1.y;
-        let deep = ((top - low) * 0.5).min(end.1.y * 1.8);
-        let mid = (Vec2::new(mid.0.x, low + deep), Vec2::new(mid.1.x, deep));
-        let stations = [
-            (wrist - span * 0.25, start.0, start.1 * 0.7),
-            (wrist, start.0, start.1),
-            (wrist + span * 0.5, mid.0, mid.1),
-            (knuckle, end.0, end.1),
-            (knuckle + finger * 0.6, end.0, end.1 * Vec2::new(0.9, 0.65)),
-        ];
-        let mut rings = Vec::new();
-        for (i, pair) in stations.windows(2).enumerate() {
-            let [(z0, c0, h0), (z1, c1, h1)] = [pair[0], pair[1]];
-            for step in 0..3 + usize::from(i == stations.len() - 2) {
-                let u = step as f32 / 3.0;
-                let (z, centre, half) = (z0 + (z1 - z0) * u, c0.lerp(c1, u), h0.lerp(h1, u));
-                let pull = between(fore, hand, (0.5 - (z - wrist) / (0.4 * span)).clamp(0.0, 1.0));
-                let back = if (z - knuckle).abs() < span * 0.06 { KNUCKLE } else { PLAIN };
-                rings.push(Ring { at: placed(centre.x, centre.y, z), wide: half.x, deep: half.y, pull, back });
+        // held or rested against it was placed by that. No deeper than three quarters of its breadth,
+        // for a model whose old thumb hung far below its palm
+        let [first, last] = [1, 4].map(|f| local(joint(chains[f][0])).x);
+        let (centre, breadth) = ((first + last) * 0.5, (last - first).abs());
+        let middle = |p: Vec3| (wrist + span * 0.35..=wrist + span * 0.65).contains(&p.z) && (p.x - centre).abs() < breadth * 0.75;
+        let deepest = skin.iter().filter(|&&p| middle(p)).map(|p| p.y).fold(f32::MAX, f32::min);
+        let within = at.iter().zip(&palmed).filter(|(p, palmed)| middle(**p) && **palmed > 0.5);
+        let low = within.map(|(p, _)| p.y).fold(f32::MAX, f32::min);
+        if deepest < f32::MAX && low < f32::MAX {
+            let depth = deepest.max(-0.75 * breadth);
+            // all that faces out of the palm moves together, so that its shape stays; and down its
+            // middle it is nowhere more than 6 mm short of that depth, so that what lies across the
+            // palm lies on it
+            let facing = faced(&at.iter().map(|&p| placed(p)).collect::<Vec<_>>(), &source.indices);
+            for ((p, palmed), n) in at.iter_mut().zip(&palmed).zip(facing) {
+                let near = eased(wrist + span * 0.05, wrist + span * 0.35, p.z) * (1.0 - eased(wrist + span * 0.65, knuckle, p.z));
+                let share = near * eased(-0.3, 0.5, n.dot(palm)) * (palmed * 2.0).min(1.0);
+                let central = 1.0 - eased(breadth * 0.2, breadth * 0.55, (p.x - centre).abs());
+                let shifted = p.y + (depth - low) * share;
+                let filled = shifted + (shifted.min(depth + 0.006) - shifted) * central * share;
+                p.y = filled.max(depth.min(p.y));
             }
         }
-        let cap = |s: (f32, Vec2, Vec2), by: f32| placed(s.1.x, s.1.y, s.0 + by);
-        made.tube(&rings, [cap(stations[0], -span * 0.05), cap(stations[4], finger * 0.4)], across, dorsal, 2.6, PALM_ROUND);
-        made.smooth();
+
+        let shaped: Vec<Vec3> = at.into_iter().map(placed).collect();
+        let made: Vec<Vertex> = shaped
+            .iter()
+            .zip(faced(&shaped, &source.indices))
+            .zip(&source.tint)
+            .map(|((p, n), &tint)| Vertex { pos: p.to_array(), normal: n.to_array(), color: (Vec3::from_array(like.color) * tint).to_array(), ..like })
+            .collect();
+        let mut bones = [hand; JOINTS];
+        bones[ELBOW] = fore;
+        for (f, chain) in chains.iter().enumerate() {
+            for (k, &b) in chain.iter().enumerate() {
+                bones[digit(f, k)] = b;
+            }
+        }
+        let pulls: Vec<Pull> = source.pulls.iter().map(|&(by, w)| (by.map(|j| bones[j]), w)).collect();
 
         // the old hand's triangles off the model, and its vertices with them, so that nothing that
         // measures the skin finds a hand that is not drawn
@@ -394,6 +357,16 @@ impl Skin {
         mesh.indices = mesh.indices.chunks_exact(3).zip(&gone).filter(|(_, g)| !**g).flat_map(|(t, _)| t.to_vec()).collect();
         let mut kept: Vec<bool> = old.iter().map(|o| !o).collect();
         mesh.indices.iter().for_each(|&i| kept[i as usize] = true);
+        // what is left of the forearm ends at the wrist, so that none of it stands out of the new skin
+        for i in (0..kept.len()).filter(|&i| kept[i] && armed[i]) {
+            let p = Vec3::from_array(self.rest[i].pos);
+            let past = local(p).z;
+            if past > 0.0 {
+                let back = p - along * past;
+                self.rest[i].pos = back.to_array();
+                mesh.vertices[i].pos = by.transform_point3(back).to_array();
+            }
+        }
         let mut moved = Vec::with_capacity(kept.len());
         let mut base = 0;
         for &keep in &kept {
@@ -403,7 +376,7 @@ impl Skin {
         for i in &mut mesh.indices {
             *i = moved[*i as usize].unwrap_or(0);
         }
-        mesh.indices.extend(made.indices.iter().map(|i| base + i));
+        mesh.indices.extend(source.indices.iter().map(|i| base + i));
         for part in &mut mesh.parts {
             part.vertices = part.vertices.iter().filter_map(|&v| moved[v as usize]).collect();
         }
@@ -411,7 +384,7 @@ impl Skin {
         keep(&mut mesh.pulled, &kept);
         keep(&mut self.rest, &kept);
         keep(&mut self.pulls, &kept);
-        for (i, (v, pull)) in made.rest.iter().zip(&made.pulls).enumerate() {
+        for (i, (v, pull)) in made.iter().zip(&pulls).enumerate() {
             // the mesh holds the model as it was loaded, the skin as it has been moved since
             let pos = by.transform_point3(Vec3::from_array(v.pos)).to_array();
             let normal = by.transform_vector3(Vec3::from_array(v.normal)).normalize_or_zero().to_array();
@@ -428,8 +401,8 @@ impl Skin {
             }
         }
         (mesh.revision, mesh.made) = (mesh.revision + 1, mesh.made + 1);
-        self.rest.extend(made.rest);
-        self.pulls.extend(made.pulls);
+        self.rest.extend(made);
+        self.pulls.extend(pulls);
         Some(())
     }
 }
@@ -439,11 +412,14 @@ mod tests {
     use super::*;
     use crate::{Bone, Mesh};
 
-    #[test]
-    fn a_mitten_comes_off_and_five_separate_fingers_go_on() {
+    /// A sleeve's end and a hand as crude as can be on Mixamo's bones, with a web between two
+    /// fingers: the world, its skin, its triangles and each finger's first bone.
+    fn mitten(side: usize) -> (World, Skin, Vec<u32>, Vec<usize>) {
+        let name = ["Left", "Right"][side];
+        let mirror = Vec3::new(if side == 0 { 1.0 } else { -1.0 }, 1.0, 1.0);
         let mut bones = vec![
-            Bone { name: "rig:LeftForeArm".into(), parent: None, rest: Vec3::new(0.0, 0.0, -0.25) },
-            Bone { name: "rig:LeftHand".into(), parent: Some(0), rest: Vec3::ZERO },
+            Bone { name: format!("rig:{name}ForeArm"), parent: None, rest: Vec3::new(0.0, 0.0, -0.25) },
+            Bone { name: format!("rig:{name}Hand"), parent: Some(0), rest: Vec3::ZERO },
         ];
         let mut vertices = Vec::new();
         let mut pulls = Vec::new();
@@ -456,7 +432,7 @@ mod tests {
         let mut indices = vec![put(Vec3::new(0.0, 0.02, -0.2), 0), put(Vec3::new(0.02, 0.0, -0.2), 0), put(Vec3::new(0.0, -0.02, -0.2), 0)];
         for z in [0.0, 0.045, 0.08] {
             let corners = [(-0.035, -0.015), (0.035, -0.015), (0.0, 0.015)];
-            indices.extend(corners.map(|(x, y)| put(Vec3::new(x, y, z), 1)));
+            indices.extend(corners.map(|(x, y)| put(Vec3::new(x, y, z) * mirror, 1)));
         }
         let mut first_of = Vec::new();
         for (f, finger) in FINGERS.into_iter().enumerate() {
@@ -468,7 +444,7 @@ mod tests {
                 } else {
                     Vec3::new(x, 0.0, 0.065 + 0.028 * k as f32)
                 };
-                bones.push(Bone { name: format!("rig:LeftHand{finger}{k}"), parent: Some(parent), rest: at });
+                bones.push(Bone { name: format!("rig:{name}Hand{finger}{k}"), parent: Some(parent), rest: at * mirror });
                 parent = bones.len() - 1;
             }
             first_of.push(bones.len() - 4);
@@ -479,30 +455,50 @@ mod tests {
         let mut mesh = Mesh::new(vertices.clone(), indices.clone(), None);
         mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; vertices.len()];
         let mesh = world.add_mesh(mesh);
-        let mut skin = Skin::of(mesh, bones, vertices, pulls);
+        let skin = Skin::of(mesh, bones, vertices, pulls);
+        (world, skin, indices, first_of)
+    }
 
-        assert_eq!(skin.remake_hands(&mut world, |_| false), 1, "there is a left hand and no right one");
-        let mesh = world.mesh(skin.mesh);
-        assert_eq!((mesh.vertices.len(), mesh.pulled.len()), (skin.rest.len(), skin.rest.len()));
-        assert_eq!(&mesh.indices[..3], &indices[..3], "the sleeve stays");
-        assert!(mesh.indices[3..].iter().all(|&i| i >= 3), "the new hand has vertices of its own");
-        assert!((0..mesh.vertices.len() as u32).all(|v| mesh.indices.contains(&v)), "none of the old hand is left");
-        // which finger a vertex goes with, if it goes wholly with one
-        let finger = |i: u32| {
-            let (by, w) = skin.pulls[i as usize];
-            first_of.iter().position(|&f| (0..4).any(|k| (f..f + 4).contains(&by[k]) && w[k] > 0.5))
-        };
-        let mut volume = 0.0;
-        for t in mesh.indices[3..].chunks_exact(3) {
-            let mut of: Vec<usize> = t.iter().filter_map(|&i| finger(i)).collect();
-            of.dedup();
-            assert!(of.len() < 2, "a triangle joins fingers {of:?}");
-            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from_array(skin.rest[t[k] as usize].pos));
-            volume += a.dot(b.cross(c)) / 6.0;
-        }
-        assert!(volume > 2e-5, "closed surfaces facing outwards hold {volume}");
-        for (_, w) in &skin.pulls {
-            assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+    #[test]
+    fn a_mitten_comes_off_and_five_separate_fingers_go_on() {
+        for side in 0..2 {
+            let (mut world, mut skin, indices, first_of) = mitten(side);
+            assert_eq!(skin.remake_hands(&mut world, |_| false), 1, "there is one hand and not the other");
+            let mesh = world.mesh(skin.mesh);
+            assert_eq!((mesh.vertices.len(), mesh.pulled.len()), (skin.rest.len(), skin.rest.len()));
+            assert_eq!(&mesh.indices[..3], &indices[..3], "the sleeve stays");
+            assert!(mesh.indices[3..].iter().all(|&i| i >= 3), "the new hand has vertices of its own");
+            assert!((0..mesh.vertices.len() as u32).all(|v| mesh.indices.contains(&v)), "none of the old hand is left");
+            // which finger a vertex goes with, if it goes wholly with one
+            let finger = |i: u32| {
+                let (by, w) = skin.pulls[i as usize];
+                first_of.iter().position(|&f| (0..4).any(|k| (f..f + 4).contains(&by[k]) && w[k] > 0.5))
+            };
+            let place = |i: u32| Vec3::from_array(skin.rest[i as usize].pos);
+            let mut volume = 0.0;
+            for t in mesh.indices[3..].chunks_exact(3) {
+                let mut of: Vec<usize> = t.iter().filter_map(|&i| finger(i)).collect();
+                of.dedup();
+                assert!(of.len() < 2, "a triangle joins fingers {of:?}");
+                let [a, b, c] = [0, 1, 2].map(|k| place(t[k]));
+                volume += a.dot(b.cross(c)) / 6.0;
+            }
+            assert!(volume > 2e-5, "closed surfaces facing outwards hold {volume}");
+            for (_, w) in &skin.pulls {
+                assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5);
+            }
+            // each finger's skin ends where the model's tip joint is
+            for &first in &first_of {
+                let (from, tip) = (skin.bones[first + 2].rest, skin.bones[first + 3].rest);
+                let way = (tip - from).normalize();
+                let last = (0..skin.rest.len()).filter(|&i| (0..4).any(|k| skin.pulls[i].0[k] == first + 2 && skin.pulls[i].1[k] > 0.5));
+                let end = last.map(|i| place(i as u32)).max_by(|a, b| a.dot(way).total_cmp(&b.dot(way))).expect("skin on the last joint");
+                assert!(end.distance(tip) < 0.003, "{end} is not at {tip}");
+            }
+            // the middle of the palm as deep as the old one was: what is held was placed by that
+            let palm = (3..skin.rest.len() as u32).filter(|&i| !matches!(finger(i), Some(1..))).map(place);
+            let low = palm.filter(|p| (0.033..0.06).contains(&p.z) && p.x.abs() < 0.036).map(|p| p.y).fold(f32::MAX, f32::min);
+            assert!((low + 0.015).abs() < 0.003, "the palm comes to {low}, not -0.015");
         }
     }
 }

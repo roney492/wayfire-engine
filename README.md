@@ -297,6 +297,9 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 3840 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
+| `add_car("car", Car::default(), feet, yaw)` | a car to drive: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out, W A S D drive, Space is the handbrake, a pad does the same |
+| `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck |
+| `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `room_at` | hold a loose thing, let things through one, move only what is drawn, ask if someone fits |
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
@@ -306,7 +309,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
-| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive` |
+| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
 | `closing()` | true for one last step when the player closes the window: save then |

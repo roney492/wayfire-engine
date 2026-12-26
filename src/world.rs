@@ -19,9 +19,11 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod car;
 mod hold;
 mod mover;
 mod swim;
+pub use car::{Car, CarHit, CarState, Drive, Seat};
 pub use mover::{Mover, Stride};
 pub use swim::Swim;
 
@@ -684,6 +686,13 @@ pub struct Controls {
     pub jump: Vec<String>,
     /// Goes under water, for one who swims.
     pub dive: Vec<String>,
+    /// Gets into a car, and out of it.
+    pub enter: Vec<String>,
+    /// At the wheel: the throttle and the brake, besides forward and back, the horn and the lights.
+    pub gas: Vec<String>,
+    pub brake: Vec<String>,
+    pub horn: Vec<String>,
+    pub lights: Vec<String>,
 }
 
 impl Default for Controls {
@@ -700,6 +709,11 @@ impl Default for Controls {
             run: names(&["ShiftLeft", "PadRightTrigger2", "PadLeftThumb"]),
             jump: names(&["Space", "PadSouth"]),
             dive: names(&["KeyC", "ControlLeft", "PadEast"]),
+            enter: names(&["KeyE", "PadNorth"]),
+            gas: names(&["PadRightTrigger2"]),
+            brake: names(&["PadLeftTrigger2"]),
+            horn: names(&["KeyH", "PadLeftThumb"]),
+            lights: names(&["KeyL", "PadDPadRight"]),
         }
     }
 }
@@ -888,6 +902,7 @@ pub struct World {
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
     hands: hold::Hands,
+    cars: car::Cars,
     /// What a throw puts into a thing, in joules: how far things fly, the heavy less far.
     pub throw_energy: f32,
     /// Names of what gives way to people, besides leaves.
@@ -1838,6 +1853,11 @@ impl World {
         };
         self.let_go(name);
         self.take_from_hands(name);
+        // a car goes whole, by any of its parts
+        if self.is_car(self.things[at].body) {
+            self.remove_car(self.things[at].body);
+            return true;
+        }
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -1998,8 +2018,10 @@ impl World {
             self.walk(&input);
             self.carry();
             self.float();
+            self.drive_cars(&input);
             self.physics.step();
             self.keep_in_range();
+            self.cars_after(&input);
             self.raise_camera();
             self.check_clips();
             self.find_hits();
@@ -2486,6 +2508,10 @@ impl World {
     /// What the camera looks at, as it follows the player.
     fn camera_target(&self) -> Option<Vec3> {
         let player = self.walker("player")?;
+        // at the wheel it is the car that is followed, from over its roof
+        if let Some(car) = self.riding("player").and_then(|c| self.car(c)) {
+            return Some(car.at.translation + Vec3::Y * (self.camera.height + 0.7));
+        }
         Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
@@ -2540,7 +2566,8 @@ impl World {
         };
         let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
-        let far = camera.distance.max(0.01);
+        // a car is seen from further off
+        let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
         if let Some(level) = self.water_level() {
             eye.y = crate::under::same_side(eye.y, target.y, level, far);
@@ -2599,6 +2626,9 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
+        if let Some(value) = self.car_value(thing, axis) {
+            return Some(value);
+        }
         match axis {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),

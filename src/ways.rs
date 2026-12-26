@@ -1,7 +1,7 @@
 //! Finding the way: a grid of open and solid squares over a patch of ground, and the turning points
 //! of the shortest path across it.
 
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -13,6 +13,8 @@ pub struct Ways {
     cell: f32,
     size: IVec2,
     open: Vec<bool>,
+    /// Which stretch of open ground each square is of, 0 for a solid one: found when first asked.
+    parts: OnceCell<Vec<u32>>,
 }
 
 /// The eight neighbours, the four straight ones first.
@@ -23,7 +25,7 @@ impl Ways {
     /// its middle.
     pub fn new(low: Vec2, high: Vec2, cell: f32, mut open: impl FnMut(Vec2) -> bool) -> Ways {
         let size = ((high - low) / cell).ceil().as_ivec2().max(IVec2::ONE);
-        let mut ways = Ways { low, cell, size, open: Vec::new() };
+        let mut ways = Ways { low, cell, size, open: Vec::new(), parts: OnceCell::new() };
         ways.open = (0..size.x * size.y).map(|i| open(ways.centre(IVec2::new(i % size.x, i / size.x)))).collect();
         ways
     }
@@ -60,6 +62,7 @@ impl Ways {
 
     /// Close the squares within `radius` of the line from `a` to `b`.
     pub fn block(&mut self, a: Vec2, b: Vec2, radius: f32) {
+        self.parts.take();
         let (low, high) = (self.square(a.min(b) - radius), self.square(a.max(b) + radius));
         for y in low.y..=high.y {
             for x in low.x..=high.x {
@@ -72,6 +75,34 @@ impl Ways {
                 }
             }
         }
+    }
+
+    /// Whether there is any way at all from one to the other: soon told, however far apart they are.
+    pub fn joined(&self, a: Vec2, b: Vec2) -> bool {
+        let parts = self.parts.get_or_init(|| {
+            let (mut parts, mut next) = (vec![0; self.open.len()], 0);
+            for start in 0..self.open.len() {
+                if !self.open[start] || parts[start] != 0 {
+                    continue;
+                }
+                next += 1;
+                parts[start] = next;
+                let mut waiting = vec![start];
+                while let Some(at) = waiting.pop() {
+                    let id = IVec2::new(at as i32 % self.size.x, at as i32 / self.size.x);
+                    for (dx, dy) in &AROUND[..4] {
+                        let to = id + IVec2::new(*dx, *dy);
+                        if self.free(to) && parts[self.index(to)] == 0 {
+                            parts[self.index(to)] = next;
+                            waiting.push(self.index(to));
+                        }
+                    }
+                }
+            }
+            parts
+        });
+        let of = |p: Vec2| parts[self.index(self.nearest_free(p))];
+        of(a) != 0 && of(a) == of(b)
     }
 
     /// Can you walk straight from one to the other?

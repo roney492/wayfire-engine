@@ -120,11 +120,13 @@ impl World {
     }
 
     /// Put whoever is in a car out of it.
-    pub(in crate::world) fn keep_out_of_cars(&mut self) {
+    pub(in crate::world) fn keep_out_of_cars(&mut self, posed: bool) {
         if self.cars.list.is_empty() {
             return;
         }
-        self.cars.brushed.clear();
+        if !posed {
+            self.cars.brushed.clear();
+        }
         let living = self.living();
         for i in 0..self.cars.list.len() {
             let car = self.cars.list[i].body;

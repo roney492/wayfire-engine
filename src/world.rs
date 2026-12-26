@@ -2343,7 +2343,7 @@ impl World {
             self.drive_cars(&input);
             self.physics.step();
             self.tumbles();
-            self.keep_out_of_cars();
+            self.keep_out_of_cars(false);
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2364,6 +2364,8 @@ impl World {
         self.animators = animators;
         // after the game has posed and placed them
         if !self.paused {
+            // (an arm it has swung into a car since)
+            self.keep_out_of_cars(true);
             self.swing_hair();
             self.pass_time();
         }

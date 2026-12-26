@@ -35,6 +35,13 @@ const REDLINE: f32 = 6000.0;
 const SHIFT: f32 = 0.25;
 /// Where the wheels are: front left, front right, rear left, rear right.
 const WHEELS: [[f32; 2]; 4] = [[TRACK, BASE], [-TRACK, BASE], [TRACK, -BASE], [-TRACK, -BASE]];
+/// The lamps that light: which, what the lit copy is called, whose lens it copies and its colour.
+const LIT: [(usize, &str, &str, [f32; 3]); 4] = [
+    (0, "beams", "lamp_head", [1.0, 0.95, 0.8]),
+    (1, "tail_lit", "lamp_tail", [0.6, 0.02, 0.01]),
+    (2, "brake_lit", "lamp_tail", [1.0, 0.05, 0.02]),
+    (3, "reverse_lit", "lamp_reverse", [0.9, 0.92, 0.95]),
+];
 
 /// What a car is made to be, for `World::add_car`.
 #[derive(Clone, Copy)]
@@ -227,9 +234,9 @@ struct Stowed {
     solids: Vec<ColliderHandle>,
 }
 
-/// Where things ride in the boot: on its floor, two across and two deep.
+/// Where things ride in the boot: on its shelf, two across and two deep.
 // ponytail: four places, no packing, and they weigh nothing; a load bed would want both
-const BOOT: [[f32; 2]; 4] = [[0.42, -1.58], [-0.42, -1.58], [0.42, -1.92], [-0.42, -1.92]];
+const BOOT: [[f32; 2]; 4] = [[0.42, -1.68], [-0.42, -1.68], [0.42, -1.86], [-0.42, -1.86]];
 
 /// Getting in: the step to the door, and when they are in. Getting out: how long the door takes.
 const STEP_TO: f32 = 0.35;
@@ -242,7 +249,7 @@ const DOOR_NAMES: [&str; 5] = ["fl", "fr", "rl", "rr", "back"];
 /// The floor under seat `k`, and where one stands to get into it, in the car's own terms.
 fn seat_at(k: usize) -> Vec3 {
     let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-    Vec3::new(side * SEAT.x, SEAT.y, SEAT.z - if k < 2 { 0.0 } else { 0.85 })
+    Vec3::new(side * SEAT.x, SEAT.y, SEAT.z - if k < 2 { 0.0 } else { 0.78 })
 }
 
 fn beside(k: usize) -> Vec3 {
@@ -295,7 +302,7 @@ impl Driven {
                 0 => Vec3::new(0.0, 0.0, 0.006),
                 1 => Vec3::new(0.0, 0.0, -0.004),
                 2 => Vec3::new(0.0, 0.0, -0.008),
-                _ => Vec3::new(0.0, -0.2, -0.004),
+                _ => Vec3::new(0.0, 0.0, -0.004),
             }),
             Part::Lamp(_) => Mat4::from_scale(Vec3::ZERO),
         }
@@ -344,8 +351,6 @@ impl World {
             control.add_wheel(Vec3::new(x, high, z), -Vec3::Y, -Vec3::X, REST, WHEEL, &tuning);
         }
 
-        let paint = self.add_surface(Surface { rough: 0.4, ..Default::default() });
-        let metal = self.add_surface(Surface { rough: 0.5, metal: 0.25, ..Default::default() });
         // what the head, tail, brake and reverse lamps give off alight
         let alight = [[2.6, 2.4, 1.9], [0.45, 0.012, 0.008], [3.0, 0.08, 0.04], [1.5, 1.6, 1.7]]
             .map(|glow| self.add_surface(Surface { glow, ..Default::default() }));
@@ -400,29 +405,60 @@ impl World {
             car.parts.push((thing.clone(), part));
             world.things.push(Thing { name: thing, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
         };
-        let [skin, trim, inside] = model::body(color);
-        add(self, "", skin.mesh(Some(paint)), Look::Plain, Part::Still);
-        add(self, "trim", trim.mesh(Some(metal)), Look::Plain, Part::Still);
-        add(self, "inside", inside.mesh(None), Look::Plain, Part::Still);
-        add(self, "glass", model::glass().mesh(None), Look::Glass, Part::Still);
-        for (door, side) in ["fl", "fr", "rl", "rr"].into_iter().enumerate() {
-            let (skin, glass) = model::door(door, color);
-            add(self, &format!("door_{side}"), skin.mesh(Some(paint)), Look::Plain, Part::Door(door));
-            add(self, &format!("glass_{side}"), glass.mesh(None), Look::Glass, Part::Door(door));
+        // every material takes light as it is made to; glass is drawn as a pane
+        let mut surfaces: Vec<(String, usize)> = Vec::new();
+        let mut lit = Vec::new();
+        for piece in model::pieces() {
+            let (group, material) = (piece.group.as_str(), piece.material.as_str());
+            let mut mesh = Mesh::new(piece.vertices, piece.indices, None);
+            if material == "paint" {
+                mesh.vertices.iter_mut().for_each(|v| v.color = color);
+            }
+            if material != "glass" {
+                let surface = surfaces.iter().find(|s| s.0 == material).map(|s| s.1).unwrap_or_else(|| {
+                    let id = self.add_surface(Surface { rough: piece.rough, metal: piece.metal, ..Default::default() });
+                    surfaces.push((material.into(), id));
+                    id
+                });
+                mesh.material = Some(surface);
+            }
+            // the lamps that light up have a copy of their lens to light
+            for (k, suffix, lens, shade) in LIT {
+                if group == "body" && material == lens {
+                    let mut copy = Mesh::new(mesh.vertices.clone(), mesh.indices.clone(), Some(alight[k]));
+                    copy.vertices.iter_mut().for_each(|v| v.color = shade);
+                    lit.push((suffix, copy, k));
+                }
+            }
+            // what each thing is called: `damage.rs` knows glass and lamps by their names
+            let (part, whole, main) = match group {
+                "body" => (Part::Still, "", "paint"),
+                "boot" => (Part::Door(4), "door_back", "paint"),
+                "helm" => (Part::Helm, "helm", "black"),
+                _ => {
+                    // doors and wheels are numbered as the `WHEELS` are
+                    let corner = |prefix: &str| DOOR_NAMES[..4].iter().position(|&c| group.strip_prefix(prefix) == Some(c));
+                    match (corner("door_"), corner("wheel_")) {
+                        (Some(door), _) => (Part::Door(door), group, "paint"),
+                        (_, Some(wheel)) => (Part::Wheel(wheel), group, "rubber"),
+                        _ => continue,
+                    }
+                }
+            };
+            let suffix = match (whole, material) {
+                _ if material == main => whole.to_string(),
+                ("", "glass") => "glass".into(),
+                (_, "glass") => format!("glass_{}", whole.trim_start_matches("door_")),
+                ("", "lamp_head") => "lamps".into(),
+                ("", "lamp_tail") => "tail".into(),
+                ("", "lamp_reverse") => "reverse_lamps".into(),
+                ("", other) => other.into(),
+                (whole, other) => format!("{whole}_{other}"),
+            };
+            add(self, &suffix, mesh, if material == "glass" { Look::Glass } else { Look::Plain }, part);
         }
-        for (wheel, side) in ["fl", "fr", "rl", "rr"].into_iter().enumerate() {
-            add(self, &format!("wheel_{side}"), model::road_wheel().mesh(Some(metal)), Look::Plain, Part::Wheel(wheel));
-        }
-        add(self, "helm", model::helm().mesh(None), Look::Plain, Part::Helm);
-        add(self, "lamps", model::lamps(true, [0.5, 0.52, 0.5]).mesh(Some(metal)), Look::Plain, Part::Still);
-        add(self, "tail", model::lamps(false, [0.22, 0.006, 0.004]).mesh(Some(paint)), Look::Plain, Part::Still);
-        let [skin, spare, glass] = model::tailgate(color);
-        add(self, "door_back", skin.mesh(Some(paint)), Look::Plain, Part::Door(4));
-        add(self, "spare", spare.mesh(Some(metal)), Look::Plain, Part::Door(4));
-        add(self, "glass_back", glass.mesh(None), Look::Glass, Part::Door(4));
-        let lit = [("beams", [1.0, 0.95, 0.8]), ("tail_lit", [0.6, 0.02, 0.01]), ("brake_lit", [1.0, 0.05, 0.02]), ("reverse_lit", [0.9, 0.92, 0.95])];
-        for (k, (suffix, shade)) in lit.into_iter().enumerate() {
-            add(self, suffix, model::lamps(k == 0, shade).mesh(Some(alight[k])), Look::Plain, Part::Lamp(k));
+        for (suffix, mesh, k) in lit {
+            add(self, suffix, mesh, Look::Plain, Part::Lamp(k));
         }
         self.cars.list.push(car);
         self.car_sounds_named(name);
@@ -764,7 +800,7 @@ impl World {
         self.take_from_hands(thing);
         // upright, its middle over its place on the boot's floor
         let [x, z] = BOOT[place];
-        let at = Pose::from_translation(Vec3::new(x, model::FLOOR + half.y - RIDE, z) - middle);
+        let at = Pose::from_translation(Vec3::new(x, model::SHELF + half.y - RIDE, z) - middle);
         let solids: Vec<ColliderHandle> = self.physics.bodies[body].colliders().iter().copied().filter(|&c| self.physics.colliders[c].is_enabled()).collect();
         for &c in &solids {
             self.physics.colliders[c].set_enabled(false);

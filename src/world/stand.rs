@@ -20,6 +20,15 @@ const LIFTED: f32 = 0.05;
 const MOVES: f32 = 0.8;
 /// The furthest a standing foot is let down, in metres.
 const DOWN: f32 = 0.25;
+/// What is done to a foot changes by no more than this in a frame, in metres and radians, or a knee
+/// that is nearly straight snaps; a sole that would be more than `SLACK` in the ground is out of it
+/// at once all the same.
+const EASES: f32 = 0.015;
+const TURNS: f32 = 0.15;
+const SLACK: f32 = 0.01;
+/// So a foot on its way is lifted before it meets a step: it looks this many frames ahead, and metres.
+const AHEAD: usize = 8;
+const REACH: f32 = 0.25;
 
 /// `t` of the way from `low` to `high`, 0 to 1, slow at either end.
 fn smooth(low: f32, high: f32, t: f32) -> f32 {
@@ -38,8 +47,6 @@ pub struct Leg {
     /// The hip, the knee and the ankle at rest, and the bones that begin there.
     joints: [Vec3; 3],
     bones: [usize; 3],
-    /// The ankle in the mesh as it was made, which `Skin::transform` has not touched.
-    made: Vec3,
     /// The skin of the foot: the lowest in each small square of it, and what comes to lie lowest when it
     /// is tipped.
     sole: Vec<Point>,
@@ -94,8 +101,24 @@ impl Leg {
         // the ends of what is walked on, not of a toe cap over it
         let ends = [Vec3::NEG_X, Vec3::X, Vec3::Z, Vec3::NEG_Z].map(|way| furthest(&sole, way - Vec3::Y * 2.0).unwrap_or(0));
         let joints = bones.map(|b| skin.bones[b].rest);
-        Some(Leg { part, joints, bones, made: skin.by.inverse().transform_point3(joints[2]), sole, ends, floor })
+        Some(Leg { part, joints, bones, sole, ends, floor })
     }
+}
+
+/// What was done to one foot: where the pose had its ankle, how far it went up, and how it was turned.
+#[derive(Clone, Copy)]
+struct Foot {
+    ankle: Vec3,
+    by: f32,
+    turn: Quat,
+}
+
+/// The feet of one character and how far its body went up, as last put down and the frame before that.
+#[derive(Default)]
+pub(crate) struct Stood {
+    frame: u64,
+    now: (Vec<Foot>, f32),
+    before: (Vec<Foot>, f32),
 }
 
 /// Two bones from `hip` that reach for `to`, the joint between them on the side of `pole`: where that
@@ -151,7 +174,7 @@ impl World {
     /// soles put on what is under them, whatever the pose had them do: the last thing done to a pose
     /// before it is shown. `at` is what its model is drawn at, whose floor the pose was made for. One
     /// who lies is left as they are, as is one who climbs, swims or rides.
-    pub fn put_feet_down(&self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
+    pub fn put_feet_down(&mut self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
         if self.climbing(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
             return;
         }
@@ -166,28 +189,30 @@ impl World {
         if counts == 0.0 {
             return;
         }
+        // what was done the frame before, unless they were somewhere else; posed twice in a frame, as
+        // by their day and then by what is done to them, only the last is seen
+        let mut stood = self.stood.remove(name).unwrap_or_default();
+        if stood.frame != self.frame {
+            stood.before = if stood.frame + 1 == self.frame { std::mem::take(&mut stood.now) } else { Default::default() };
+            stood.frame = self.frame;
+        }
+        let near = |(foot, [.., ankle]): (&Foot, &[Vec3; 3])| foot.ankle.distance(*ankle) < 0.4;
+        let last = Some(&stood.before).filter(|b| b.0.len() == legs.len() && b.0.iter().zip(&joints).all(near));
         let step = LOW_STEP + (STEP - LOW_STEP) * stands;
         let base = self.stood_on(origin);
         let reach = joints.iter().map(|[.., ankle]| Vec2::new(ankle.x - origin.x, ankle.z - origin.z).length()).fold(0.0, f32::max);
         let floors = self.floors_near(origin, reach + 0.4, base);
         let under = |p: Vec3| self.underfoot(p, origin, step, &floors);
-        // where the feet were as last shown
-        let shown = self.things.iter().position(|t| t.name == name).filter(|&i| self.things[i].bones.len() == moves.len());
-        let was = |leg: &Leg, ankle: Vec3| {
-            let foot = leg.bones[2];
-            shown.map_or(ankle, |i| {
-                let now = crate::render::model_of(self, i) * self.things[i].bones[foot];
-                now.transform_point3(leg.made)
-            })
-        };
         // for each foot: how it is turned from how it was, how far its ankle goes up or down, and how
         // much it stands
         let mut feet = Vec::with_capacity(legs.len());
-        for (leg, [_, _, ankle]) in legs.iter().zip(&joints) {
+        for (k, (leg, [_, _, ankle])) in legs.iter().zip(&joints).enumerate() {
+            let last = last.map(|l| l.0[k]);
             let shown = |&(p, by, w): &Point| -> Vec3 { (0..4).map(|k| world[by[k]].transform_point3(p) * w[k]).sum() };
             let sole: Vec<Vec3> = leg.sole.iter().map(shown).collect();
             let low = sole.iter().map(|&p| into.transform_point3(p).y).fold(f32::MAX, f32::min) - leg.floor;
-            let fast = ankle.distance(was(leg, *ankle)) / DT;
+            let goes = last.map_or(Vec3::ZERO, |l| *ankle - l.ankle);
+            let fast = goes.length() / DT;
             let planted = stands * (1.0 - smooth(LIFTED * 0.5, LIFTED, low)) * (1.0 - smooth(MOVES * 0.5, MOVES, fast));
             let mut turn = Quat::IDENTITY;
             if planted > 0.0 {
@@ -205,13 +230,26 @@ impl World {
                     turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(faces, lies), share);
                 }
             }
+            if let Some(l) = last {
+                turn = l.turn.slerp(turn, (TURNS / l.turn.angle_between(turn).max(1e-4)).min(1.0));
+            }
             // what the lower part pulls does not turn with the foot
             let turned = sole.iter().zip(&leg.sole).map(|(&p, (_, by, w))| {
                 let foot: f32 = (0..4).filter(|&k| leg.part[by[k]] == 3).map(|k| w[k]).sum();
                 p.lerp(*ankle + turn * (p - *ankle), foot)
             });
             let deep = turned.map(|p| under(p) - p.y).fold(f32::MIN, f32::max);
-            let by = if deep >= 0.0 { deep * counts } else { deep * planted * (1.0 - smooth(DOWN * 0.6, DOWN, -deep)) };
+            // and how deep the ends of it will be, less what it can be lifted by then
+            let mut soon = deep;
+            for n in (2..=AHEAD).step_by(2).filter(|&n| goes.length() * n as f32 <= REACH && fast > MOVES * 0.5) {
+                for p in leg.ends.map(|i| sole[i] + goes * n as f32) {
+                    soon = soon.max(under(p) - p.y - EASES * n as f32);
+                }
+            }
+            let mut by = if soon >= 0.0 { soon * counts } else { deep * planted * (1.0 - smooth(DOWN * 0.6, DOWN, -deep)) };
+            if let Some(l) = last {
+                by = by.clamp(l.by - EASES, l.by + EASES).max((deep - SLACK) * counts);
+            }
             feet.push((turn, by, planted));
         }
         // the ground is higher than the pose has it under every foot: the whole body goes up
@@ -226,7 +264,11 @@ impl World {
             let need = hip.y + raise - to.y - (long * long - aside * aside).max(0.0).sqrt();
             drop.max(need.min(DOWN) * planted)
         });
-        let body = Vec3::Y * (raise - drop);
+        let lift = last.map_or(raise - drop, |l| (raise - drop).clamp(l.1 - EASES, l.1 + EASES));
+        let kept = feet.iter().zip(&joints).map(|(&(turn, by, _), [.., ankle])| Foot { ankle: *ankle, by, turn }).collect();
+        stood.now = (kept, lift);
+        self.stood.insert(name.into(), stood);
+        let body = Vec3::Y * lift;
         if body.length() < 1e-4 && feet.iter().all(|&(turn, by, _)| by.abs() < 1e-4 && turn.w.abs() > 0.99999) {
             return;
         }
@@ -240,7 +282,11 @@ impl World {
             let middle = leg.sole.iter().map(|p| p.0).sum::<Vec3>() / leg.sole.len() as f32 - leg.joints[2];
             let ahead = Quat::from_mat4(&world[leg.bones[2]]) * Vec3::new(middle.x, 0.0, middle.z).normalize_or_zero();
             let line = hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared().max(1e-6));
-            let (bent, end) = reaches(from, ankle + Vec3::Y * by, long, knee - line + ahead * 0.01);
+            // out of reach it stays over its place, or it would slide
+            let to = ankle + Vec3::Y * by;
+            let aside = Vec2::new(to.x - from.x, to.z - from.z).length();
+            let lowest = from.y - ((long.0 + long.1).powi(2) - aside * aside).max(0.0).sqrt();
+            let (bent, end) = reaches(from, Vec3::new(to.x, to.y.max(lowest), to.z), long, knee - line + ahead * 0.01);
             let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
             let parts = [
                 about(hip, from, swung(knee - hip, bent - from)),
@@ -359,6 +405,38 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_step_is_walked_up_and_down_with_no_knee_that_snaps() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| 0.0));
+        world.add_box("step", Vec3::new(0.0, 0.08, 0.0), Vec3::new(1.0, 0.08, 0.5), [1.0; 3], false);
+        let (skin, legs) = legged(&mut world);
+        let mut was: Option<Vec<Mat4>> = None;
+        for k in 0..240 {
+            world.step(&Input::default());
+            // 1.4 m/s, a step every 0.7 m
+            let z = 1.6 - k as f32 * 1.4 * DT;
+            let phase = z / 1.4 * std::f32::consts::TAU;
+            let mut turns = vec![Quat::IDENTITY];
+            for side in [0.0, std::f32::consts::PI] {
+                let (swing, lifts) = ((phase + side).sin() * 0.4, (-(phase + side).cos()).max(0.0) * 0.9);
+                turns.extend([Quat::from_rotation_x(swing + lifts * 0.5), Quat::from_rotation_x(-lifts), Quat::from_rotation_x(lifts * 0.5 - swing)]);
+            }
+            // the body goes up onto it as a walker does, over a few frames
+            let up = 0.16 * smooth(0.75, 0.55, z.abs());
+            let at = Mat4::from_translation(Vec3::new(0.0, up, z));
+            let mut moves = posed(&skin, Vec3::ZERO, &turns);
+            world.put_feet_down("anna", &legs, at, &mut moves);
+            let deep = deep(&world, &skin, &legs, at, &moves, 0.02);
+            assert!(deep.iter().all(|&d| d < 0.015), "in it at {z:.2}: {deep:.3?}");
+            for (i, (a, b)) in was.iter().flatten().zip(&moves).enumerate() {
+                let turned = Quat::from_mat4(a).angle_between(Quat::from_mat4(b)).to_degrees();
+                assert!(turned < 30.0, "{} turns {turned:.0} degrees in a frame at {z:.2}", skin.bones[i].name);
+            }
+            was = Some(moves);
         }
     }
 

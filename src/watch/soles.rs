@@ -67,11 +67,12 @@ impl Watch {
                     world.underfoot(p, at, step, &[]).max(floor.into_iter().fold(f32::MAX, f32::min)) - p.y
                 };
                 let mut deep = places.iter().map(under).fold(0.0, f32::max);
+                let mut on = None;
                 for floor in &floors {
                     let (from, to) = floor.takes_up;
                     let size = to - from;
                     let near = places.iter().any(|p| p.cmpgt(from - OVER).all() && p.cmplt(to + OVER).all());
-                    if !near || size.x.min(size.z) < ACROSS || world.allowed("through", floor.name) || world.allowed("sunk", floor.name) {
+                    if !near || !floor.stays || size.x.min(size.z) < ACROSS || world.allowed("through", floor.name) || world.allowed("sunk", floor.name) {
                         continue;
                     }
                     let into = floor.model.inverse();
@@ -79,10 +80,15 @@ impl Watch {
                     let under = |p: &Vec3| {
                         let ray = Ray::new(into.transform_point3(*p + Vec3::Y * OVER), into.transform_vector3(Vec3::NEG_Y));
                         let hit = triangles.cast_ray_and_get_normal(&Pose::IDENTITY, &ray, OVER, false);
+                        // up through the bottom of it is into its side
+                        let hit = hit.filter(|hit| !triangles.is_backface(hit.feature));
                         let faces = hit.map(|hit| (into.transpose().transform_vector3(hit.normal).normalize_or_zero().y, hit.time_of_impact));
                         faces.filter(|&(up, _)| up > 0.7).map_or(0.0, |(_, far)| OVER - far)
                     };
-                    deep = places.iter().map(under).fold(deep, f32::max);
+                    let far = places.iter().map(under).fold(0.0, f32::max);
+                    if far > deep {
+                        (deep, on) = (far, Some(floor.name));
+                    }
                 }
                 if deep <= THROUGH {
                     continue;
@@ -93,7 +99,7 @@ impl Watch {
                 if self.told.insert(("sunk", part.clone(), String::new())) {
                     // (they are in order, the lowest first)
                     let p = places[0];
-                    let on = world.name_below(Vec3::new(p.x, at.y + 0.3, p.z)).unwrap_or("nothing");
+                    let on = on.or(world.name_below(Vec3::new(p.x, at.y + 0.3, p.z))).unwrap_or("nothing");
                     out.push(("sunk", format!("a={part} depth={deep:.2} on={on} at={:.1},{:.1},{:.1}", p.x, p.y, p.z)));
                 }
             }

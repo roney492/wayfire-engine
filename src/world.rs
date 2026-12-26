@@ -999,6 +999,8 @@ pub struct World {
     pub(crate) frame: u64,
     /// Names of everything solid, so a clip can say what went into what.
     names: Vec<String>,
+    /// Whose feet `put_feet_down` put on the ground, and how.
+    stood: HashMap<String, stand::Stood>,
     pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.

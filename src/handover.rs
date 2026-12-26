@@ -22,25 +22,28 @@ pub struct Handover {
     last: Vec<Mat4>,
     /// The pose as last given, in the world.
     given: Vec<Mat4>,
-    /// For each bone, how far it was from where the new pose has it, turned and moved, against its parent.
+    /// For each bone, how far it was from how the new pose has it: turned, and its joint moved on its parent.
     off: Vec<(Quat, Vec3)>,
     left: f32,
     takes: f32,
     begins: bool,
 }
 
-/// How each bone sits on its parent: how it is turned, and where its joint is.
-fn hinges(bones: &[Bone], moves: &[Mat4]) -> Vec<(Quat, Vec3)> {
+/// How each bone is turned, and where its joint is on its parent.
+fn joints(bones: &[Bone], moves: &[Mat4]) -> Vec<(Quat, Vec3)> {
     let world: Vec<(Quat, Vec3)> =
         bones.iter().zip(moves).map(|(bone, m)| (Quat::from_mat4(m), m.transform_point3(bone.rest))).collect();
     let on = |(i, bone): (usize, &Bone)| match bone.parent {
-        Some(p) => {
-            let back = world[p].0.inverse();
-            (back * world[i].0, back * (world[i].1 - world[p].1))
-        }
+        Some(p) => (world[i].0, world[p].0.inverse() * (world[i].1 - world[p].1)),
         None => world[i],
     };
     bones.iter().enumerate().map(on).collect()
+}
+
+/// `share` of a turn, the way round its sign says: up to half of one, or from there to a whole one.
+fn part(turn: Quat, share: f32) -> Quat {
+    let axis = Vec3::new(turn.x, turn.y, turn.z);
+    Quat::from_axis_angle(axis.normalize_or(Vec3::Y), 2.0 * axis.length().atan2(turn.w) * share)
 }
 
 impl Handover {
@@ -63,8 +66,14 @@ impl Handover {
         if std::mem::take(&mut self.begins) && self.last.len() == moves.len() {
             let back = at.inverse();
             let last: Vec<Mat4> = self.last.iter().map(|&m| back * m).collect();
-            let pairs = hinges(bones, &last).into_iter().zip(hinges(bones, &moves));
-            self.off = pairs.map(|(was, now)| ((was.0 * now.0.inverse()).normalize(), was.1 - now.1)).collect();
+            self.off.clear();
+            for (i, (was, now)) in joints(bones, &last).into_iter().zip(joints(bones, &moves)).enumerate() {
+                let turn = (was.0 * now.0.inverse()).normalize();
+                // the short way round, but a body turned about goes round in one piece, not each bone its own way
+                let turn = if turn.w < 0.0 { -turn } else { turn };
+                let apart = bones[i].parent.map_or(1.0, |p| self.off[p].0.dot(turn));
+                self.off.push((if apart < -0.7 { -turn } else { turn }, was.1 - now.1));
+            }
             // put somewhere else altogether it is simply there
             self.left = if self.off[0].1.length() < 1.0 { self.takes } else { 0.0 };
         }
@@ -72,11 +81,10 @@ impl Handover {
             let share = self.left / self.takes;
             let share = share * share * (3.0 - 2.0 * share);
             let mut world: Vec<(Quat, Vec3)> = Vec::with_capacity(moves.len());
-            for (i, (turned, joint)) in hinges(bones, &moves).into_iter().enumerate() {
+            for (i, (turned, joint)) in joints(bones, &moves).into_iter().enumerate() {
                 let (off, moved) = self.off[i];
-                let (turned, joint) = (Quat::IDENTITY.slerp(off, share) * turned, joint + moved * share);
-                let on = |p: usize| (world[p].0 * turned, world[p].1 + world[p].0 * joint);
-                let (turned, joint) = bones[i].parent.map_or((turned, joint), on);
+                let (turned, joint) = (part(off, share) * turned, joint + moved * share);
+                let joint = bones[i].parent.map_or(joint, |p| world[p].1 + world[p].0 * joint);
                 moves[i] = Mat4::from_rotation_translation(turned, joint - turned * bones[i].rest);
                 world.push((turned, joint));
             }
@@ -111,6 +119,29 @@ mod tests {
             assert!(most < 30.0, "{most} degrees in step {step}");
             assert!(step < 12 || now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)), "it gets there");
             was = now;
+        }
+    }
+
+    #[test]
+    fn a_hand_held_still_stays_still_while_the_arm_under_it_comes_round() {
+        let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
+        let bones: Vec<Bone> = (0..3).map(bone).collect();
+        let posed = |twist: f32| {
+            let mut moves = arm(&bones, 0.1);
+            let elbow = moves[1].transform_point3(bones[1].rest);
+            let turned = Quat::from_rotation_x(twist) * Quat::from_mat4(&moves[1]);
+            moves[1] = Mat4::from_rotation_translation(turned, elbow - turned * bones[1].rest);
+            let wrist = moves[1].transform_point3(bones[2].rest);
+            let hand = Quat::from_rotation_y(1.0);
+            moves[2] = Mat4::from_rotation_translation(hand, wrist - hand * bones[2].rest);
+            moves
+        };
+        let mut body = Handover::default();
+        let hand = Quat::from_mat4(&body.over(&bones, Mat4::IDENTITY, posed(0.0))[2]);
+        for step in 0..20 {
+            // most of half a turn at once, and on from there
+            let now = body.over(&bones, Mat4::IDENTITY, posed(2.8 + 0.5 * step.min(4) as f32));
+            assert!(Quat::from_mat4(&now[2]).angle_between(hand) < 0.01, "step {step}");
         }
     }
 

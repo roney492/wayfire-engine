@@ -153,6 +153,20 @@ pub(crate) fn bump() -> Vec<f32> {
     loudest(sound, 0.9)
 }
 
+/// A door's catch letting go.
+pub(crate) fn latch() -> Vec<f32> {
+    let mut noise = hiss(83);
+    loudest(made(0.12, |t| (noise() * 0.6 + (TAU * 900.0 * t).sin()) * ((-t * 90.0).exp() + 0.5 * (-(t - 0.06).abs() * 200.0).exp())), 0.6)
+}
+
+/// A door swung to.
+pub(crate) fn slam() -> Vec<f32> {
+    let mut noise = hiss(89);
+    let mut sound = made(0.35, |t| ((TAU * 110.0 * t).sin() + 0.4 * (TAU * 320.0 * t).sin() + noise() * 0.7) * (-t * 26.0).exp());
+    below(&mut sound, 1800.0);
+    loudest(sound, 0.9)
+}
+
 /// The starter turning it over, and it catching.
 pub(crate) fn starter() -> Vec<f32> {
     let mut noise = hiss(71);
@@ -178,6 +192,8 @@ pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
         ("crash".into(), crash()),
         ("bump".into(), bump()),
         ("start".into(), starter()),
+        ("door".into(), latch()),
+        ("shut".into(), slam()),
     ];
     all.extend(SURFACES.iter().map(|s| (format!("tyres_{s}"), tyres(s))));
     all.into_iter().map(|(name, sound): (String, Vec<f32>)| (name, sound.into())).collect()
@@ -281,7 +297,7 @@ mod tests {
     #[test]
     fn every_sound_of_a_car_can_be_heard_and_no_two_surfaces_alike() {
         let all = all();
-        assert_eq!(all.len(), 7 + SURFACES.len());
+        assert_eq!(all.len(), 9 + SURFACES.len());
         for (name, sound) in &all {
             let loud = sound.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loud > 0.5 && loud <= 1.0, "{name}: {loud}");

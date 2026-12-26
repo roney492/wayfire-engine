@@ -429,10 +429,17 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
     for (var i = 0u; i < frame.lamp_count.x; i++) {
         let lamp = frame.lamps[i];
         if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
-            sky_share = lamp.color.w;
             let away = lamp.at.xyz - pos;
             let far = length(away);
-            let fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            var fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            // a headlight, which throws its light one way and a little down, and has no room
+            let beam = vec2f(lamp.low.w, lamp.high.w);
+            if any(beam != vec2f(0.0)) {
+                let ahead = normalize(vec3f(beam.x, -0.1, beam.y));
+                fade *= smoothstep(0.82, 0.97, dot(-away / max(far, 0.001), ahead));
+            } else {
+                sky_share = lamp.color.w;
+            }
             // a little round the side, as light off the walls would
             let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
             lamps += lamp.color.rgb * face * fade * fade / max(far, 1.0);

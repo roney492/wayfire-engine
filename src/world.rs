@@ -1859,6 +1859,8 @@ impl World {
         };
         self.let_go(name);
         self.take_from_hands(name);
+        // out of its car's seat or boot
+        self.eject(name);
         // a car goes whole, by any of its parts
         if self.is_car(self.things[at].body) {
             self.remove_car(self.things[at].body);

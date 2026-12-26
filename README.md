@@ -297,9 +297,14 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 3840 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
-| `add_car("car", Car::default(), feet, yaw)` | a car to drive: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out, W A S D drive, Space is the handbrake, a pad does the same |
+| `add_car("car", Car::default(), feet, yaw)` | a car to drive: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck |
 | `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
+| `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
+| `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
+| `stow("car", "crate")`, `stowed("car")`, `take_out("car", "player")`, `unstow("car")` | a loose thing into the boot and out again, never a walker; `boot_spot("crate")` is where to save it |
+| `headlights("car", Some(true))`, `honk("car")` | lamps (head, tail, brake, reverse) by themselves or as asked, and the horn |
+| `damage_car("car", at, speed)`, `repair_car("car")` | dent it where it is struck, and mend it |
 | `terrain.lay_road(&Road::dirt(points), water)`, `Road::gravel(points)` | before `set_terrain`: a road levelled into the ground so a car runs smoothly, painted as ruts or gravel, bridged over water, free of grass; a car grips it better |
 | `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |

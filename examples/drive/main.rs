@@ -1,5 +1,6 @@
-//! A drive over rough country: E gets in and out, W A S D drive, Space is the handbrake. A pad
-//! does the same with its north button, left stick, triggers and south button.
+//! A drive over rough country: E gets in and out, W A S D drive, Space is the handbrake, H the
+//! horn and L the lights. A pad does the same with its north button, left stick, triggers, south
+//! button, left stick pressed and d-pad right.
 //!
 //! `cargo run --release --example drive -- --run examples/drive/drive.txt` drives it by script.
 
@@ -47,6 +48,18 @@ fn build() -> World {
     }
 
     world.on_step(|world| {
+        // a script's `tell boot crate0` puts that crate in the back, and `tell door back` opens one
+        if let Some(thing) = world.told("boot") {
+            world.stow("car", &thing);
+        }
+        if let Some(door) = world.told("door") {
+            world.open_door("car", &door, true);
+        }
+        if world.told("shut").is_some() {
+            ["fl", "fr", "rl", "rr", "back"].iter().for_each(|d| {
+                world.open_door("car", d, false);
+            });
+        }
         let Some(name) = world.riding("player").map(String::from) else {
             if world.car_near("player").is_some() {
                 world.draw_text("E: get in", Vec2::new(24.0, 24.0), 26.0, [1.0; 4]);

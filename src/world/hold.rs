@@ -20,8 +20,8 @@ const LIFT: f32 = 0.45;
 const LOWER: f32 = 0.45;
 const WIND: f32 = 0.25;
 /// The most that is picked up, in kilograms, and the longest half of its box, in metres.
-const HEAVIEST: f32 = 60.0;
-const BIGGEST: f32 = 0.8;
+pub(super) const HEAVIEST: f32 = 60.0;
+pub(super) const BIGGEST: f32 = 0.8;
 /// From this weight one walks with it, and neither runs nor jumps.
 const LUMBER: f32 = 15.0;
 /// The slowest and fastest a throw leaves the hands, metres a second.
@@ -179,7 +179,7 @@ impl World {
     }
 
     /// The box the mesh of a thing takes up, in the frame of its body: the middle and half the size.
-    fn box_of(&self, thing: &Thing) -> (Vec3, Vec3) {
+    pub(super) fn box_of(&self, thing: &Thing) -> (Vec3, Vec3) {
         let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
         for v in &self.meshes[thing.mesh].vertices {
             let p = thing.local.transform_point3(Vec3::from_array(v.pos));
@@ -228,9 +228,11 @@ impl World {
 
     /// `who` takes `name` in their hands. False if they cannot from where they are.
     pub fn pick_up(&mut self, who: &str, name: &str) -> bool {
-        if self.reach_to(who, name).is_none() {
-            return false;
-        }
+        self.reach_to(who, name).is_some() && self.take_up(who, name)
+    }
+
+    /// The lift itself: `pick_up` asks first whether it is within reach.
+    pub(super) fn take_up(&mut self, who: &str, name: &str) -> bool {
         let Some(thing) = self.things.iter().find(|t| t.name == name) else { return false };
         let (body, mesh, local) = (thing.body, thing.mesh, thing.local);
         let (middle, half) = self.box_of(thing);

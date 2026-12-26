@@ -29,6 +29,8 @@ pub(crate) const HELM_LEAN: f32 = -0.42;
 pub(crate) const DOORS: [(f32, f32, f32); 4] = [(1.0, 0.8, -0.3), (-1.0, 0.8, -0.3), (1.0, -0.3, -1.2), (-1.0, -0.3, -1.2)];
 
 const SILL: f32 = 0.55;
+/// The floor inside.
+pub(crate) const FLOOR: f32 = SILL + 0.02;
 const BELT: f32 = 1.25;
 const ROOF: f32 = 1.99;
 const ARCH: f32 = 0.53;
@@ -166,6 +168,9 @@ pub(crate) fn body(paint: [f32; 3]) -> [Build; 3] {
         skin.skin([v(x, BELT, -1.22), v(x, BELT, -2.1), v(x, BELT + 0.07, -2.1), v(x, BELT + 0.07, -1.22)], paint);
         // the tail beside its window
         skin.skin([v(x, BELT, -2.1), v(s * 0.76, BELT, -2.1), v(s * 0.76, ROOF, -2.09), v(x, ROOF, -2.09)], paint);
+        // and below it, beside the door at the back
+        let [left, right] = if s > 0.0 { [x, s * 0.76] } else { [s * 0.76, x] };
+        skin.lined([v(left, 0.68, -2.1), v(right, 0.68, -2.1), v(right, BELT + 0.07, -2.1), v(left, BELT + 0.07, -2.1)], paint, Vec3::NEG_Z);
         // the flares over the wheels
         for hub in [BASE, -BASE] {
             const STEPS: usize = 9;
@@ -195,19 +200,17 @@ pub(crate) fn body(paint: [f32; 3]) -> [Build; 3] {
     skin.skin([v(HALF, hood(0.86), 0.86), v(-HALF, hood(0.86), 0.86), v(-HALF, hood(2.1), 2.1), v(HALF, hood(2.1), 2.1)], paint);
     skin.skin([v(HALF, ROOF, 0.6), v(-HALF, ROOF, 0.6), v(-HALF, ROOF, -2.09), v(HALF, ROOF, -2.09)], paint);
     skin.skin([v(HALF, 0.68, 2.1), v(-HALF, 0.68, 2.1), v(-HALF, hood(2.1), 2.1), v(HALF, hood(2.1), 2.1)], paint);
-    skin.skin([v(HALF, 0.68, -2.1), v(-HALF, 0.68, -2.1), v(-HALF, BELT + 0.07, -2.1), v(HALF, BELT + 0.07, -2.1)], paint);
     skin.skin([v(0.76, ROOF - 0.12, -2.095), v(-0.76, ROOF - 0.12, -2.095), v(-0.76, ROOF, -2.09), v(0.76, ROOF, -2.09)], paint);
     // the frame of the windscreen, and the scuttle under it
     skin.skin([v(HALF, ROOF - 0.08, 0.63), v(-HALF, ROOF - 0.08, 0.63), v(-HALF, ROOF, 0.6), v(HALF, ROOF, 0.6)], paint);
     skin.skin([v(HALF, BELT - 0.03, 0.87), v(-HALF, BELT - 0.03, 0.87), v(-HALF, BELT + 0.03, 0.845), v(HALF, BELT + 0.03, 0.845)], paint);
-    // grille, bumpers and the spare wheel
+    // grille and bumpers
     trim.cube([0.0, 0.93, 2.1], [0.45, 0.14, 0.02], BLACK);
     for y in [0.85, 0.93, 1.01] {
         trim.cube([0.0, y, 2.125], [0.44, 0.012, 0.01], RIM);
     }
     trim.cube([0.0, 0.64, 2.16], [0.96, 0.1, 0.1], TRIM);
     trim.cube([0.0, 0.64, -2.15], [0.96, 0.1, 0.08], TRIM);
-    wheel(&mut trim, Vec3::new(-0.15, 1.02, -2.27), Quat::from_rotation_y(FRAC_PI_2), 0.38, 0.11);
     // inside: floor, bulkhead, dashboard and seats
     inside.panel([v(0.86, SILL + 0.02, 0.86), v(-0.86, SILL + 0.02, 0.86), v(-0.86, SILL + 0.02, -2.08), v(0.86, SILL + 0.02, -2.08)], INSIDE);
     inside.panel([v(0.87, SILL + 0.02, 0.87), v(-0.87, SILL + 0.02, 0.87), v(-0.87, BELT - 0.03, 0.87), v(0.87, BELT - 0.03, 0.87)], INSIDE);
@@ -222,12 +225,11 @@ pub(crate) fn body(paint: [f32; 3]) -> [Build; 3] {
     [skin, trim, inside]
 }
 
-/// The windows that do not open: the windscreen, the back and the rear sides.
+/// The windows that do not open: the windscreen and the rear sides.
 pub(crate) fn glass() -> Build {
     let mut glass = Build::default();
     let v = Vec3::new;
     glass.panel([v(0.85, BELT, 0.85), v(-0.85, BELT, 0.85), v(-0.85, ROOF - 0.06, 0.615), v(0.85, ROOF - 0.06, 0.615)], GLASS);
-    glass.panel([v(0.76, BELT + 0.07, -2.095), v(-0.76, BELT + 0.07, -2.095), v(-0.76, ROOF - 0.12, -2.095), v(0.76, ROOF - 0.12, -2.095)], GLASS);
     for s in [1.0, -1.0] {
         let x = s * (HALF - 0.012);
         glass.panel([v(x, BELT + 0.07, -1.27), v(x, BELT + 0.07, -1.99), v(x, ROOF - 0.07, -1.99), v(x, ROOF - 0.07, -1.27)], GLASS);
@@ -262,10 +264,23 @@ pub(crate) fn door(door: usize, paint: [f32; 3]) -> (Build, Build) {
     (skin, glass)
 }
 
-/// The line a door turns about.
+/// The line a door turns about: the one at the back, the fifth, on its right.
 pub(crate) fn hinge(door: usize) -> Vec3 {
-    let (side, front, _) = DOORS[door];
-    Vec3::new(side * HALF, 0.0, front)
+    DOORS.get(door).map_or(Vec3::new(-0.755, 0.0, -2.1), |&(side, front, _)| Vec3::new(side * HALF, 0.0, front))
+}
+
+/// The door at the back: its paint, the spare wheel it carries and its glass, from its hinge.
+pub(crate) fn tailgate(paint: [f32; 3]) -> [Build; 3] {
+    let hinge = hinge(4);
+    let v = |x: f32, y: f32, z: f32| Vec3::new(x, y, z) - hinge;
+    let (mut skin, mut spare, mut glass) = (Build::default(), Build::default(), Build::default());
+    let pane = |low: f32, high: f32, z: f32| [v(0.755, low, z), v(-0.755, low, z), v(-0.755, high, z), v(0.755, high, z)];
+    skin.lined(pane(0.69, BELT + 0.07, -2.1), paint, Vec3::NEG_Z);
+    skin.lined(pane(ROOF - 0.17, ROOF - 0.12, -2.1), paint, Vec3::NEG_Z);
+    skin.cube(v(0.62, 1.16, -2.118).to_array(), [0.07, 0.022, 0.012], BLACK);
+    glass.panel(pane(BELT + 0.07, ROOF - 0.17, -2.097), GLASS);
+    wheel(&mut spare, v(-0.15, 1.02, -2.27), Quat::from_rotation_y(FRAC_PI_2), 0.38, 0.11);
+    [skin, spare, glass]
 }
 
 /// A wheel `radius` in size and twice `half` wide at `at`, its axle along `axis`'s X.

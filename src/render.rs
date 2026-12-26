@@ -1502,7 +1502,13 @@ impl Renderer {
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (lamps, lamp_count) = lamps_near(&world.lamps, eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lamps, eye, strength);
+        // headlights after the lamps, or in place of the farthest: their low and high say which way
+        for (j, (at, way)) in world.car_beams().take(2).enumerate() {
+            let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };
+            let far = 1.0e9;
+            lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
+        }
         let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);

@@ -969,6 +969,8 @@ pub struct World {
     pub(crate) highlit: BTreeSet<String>,
     /// Showers, taps and the like: spray.rs.
     pub(crate) sprays: Vec<crate::spray::Spraying>,
+    /// What is burning and what was hit: fire.rs.
+    pub(crate) fires: crate::fire::Fires,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -2392,6 +2394,7 @@ impl World {
         if !self.paused {
             self.swing_hair();
             self.fly();
+            self.burn();
             self.pass_time();
         }
         self.sound_around();

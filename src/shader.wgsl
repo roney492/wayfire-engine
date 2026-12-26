@@ -68,6 +68,7 @@ const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
 const HAIR = 64u;    // and this: how far its hair has swung is just before them, after that
 const PICKED = 128u; // and this: lit round its edges, as something picked is
+const HIT = 256u;    // and this: blinking white, as something just hit is
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -911,6 +912,9 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         let facing = abs(dot(normalize(in.normal), normalize(frame.eye.xyz - in.pos)));
         let breath = 1.0 - 0.35 * (0.5 + 0.5 * sin(frame.sun.w * 4.5));
         color += vec3f(0.48, 1.0, 0.66) * (pow(1.0 - min(facing, 1.0), 2.4) * 1.5 + 0.16) * breath;
+    }
+    if (in.thing.y & HIT) != 0u {
+        color = mix(color, vec3f(1.0), 0.6);
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);

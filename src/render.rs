@@ -23,6 +23,8 @@ const WORN: u32 = 32;
 const HAIR: u32 = 64;
 /// Drawn lit, as something picked is.
 const PICKED: u32 = 128;
+/// Drawn blinking white, as something just hit is.
+const HIT: u32 = 256;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -1321,6 +1323,9 @@ impl Renderer {
             if world.highlit.contains(&thing.name) {
                 one.look |= PICKED;
             }
+            if world.flashing(&thing.name) {
+                one.look |= HIT;
+            }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
@@ -1583,7 +1588,7 @@ impl Renderer {
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (mut lamps, mut lamp_count) = lamps_near(&world.lamps, eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength);
         // headlights after the lamps, or in place of the farthest: their low and high say which way
         for (j, (at, way)) in world.car_beams().take(2).enumerate() {
             let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };

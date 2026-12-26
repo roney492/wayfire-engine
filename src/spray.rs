@@ -79,34 +79,7 @@ impl World {
         for s in &mut self.sprays {
             let Some(on) = s.on else { continue };
             let (on, off) = (on as f32 * DT, if s.off == u64::MAX { f32::MAX } else { s.off as f32 * DT });
-            let p = s.spray;
-            let life = p.life.max(DT);
-            let mut live = 0;
-            let instances = (0..p.count)
-                .map(|i| {
-                    let phase = life * i as f32 / p.count as f32;
-                    let age = (now - phase).rem_euclid(life);
-                    let born = now - age;
-                    if born < on || born >= off {
-                        return Mat4::from_scale(Vec3::ZERO);
-                    }
-                    live += 1;
-                    // another way each time round
-                    let turn = ((born / life).floor() as i64 as u64) << 20 | u64::from(i);
-                    let either = |what| chance(turn, what) * 2.0 - 1.0;
-                    let way = p.way + p.spread * Vec3::new(either(0), either(1), either(2));
-                    let at = p.from + Vec3::new(either(3), either(4), either(5)) * p.mouth + way * age
-                        - Vec3::Y * 0.5 * p.fall * age * age;
-                    let share = age / life;
-                    let size = p.size[0] + (p.size[1] - p.size[0]) * share;
-                    if s.puffs {
-                        Batch::puff(at, size, p.thick * (share * std::f32::consts::PI).sin(), chance(turn, 6))
-                    } else {
-                        let going = (way - Vec3::Y * p.fall * age).normalize_or(Vec3::NEG_Y);
-                        Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_arc(Vec3::Y, going), at)
-                    }
-                })
-                .collect::<Vec<_>>();
+            let (instances, live) = drops(&s.spray, s.puffs, now, 0, (on, off));
             s.live = live;
             if live == 0 && now >= off {
                 s.on = None;
@@ -117,6 +90,40 @@ impl World {
             self.move_batch(&name, instances);
         }
     }
+}
+
+/// Where the drops of a spray that runs from `window.0` to `window.1` are at `now`, and how many are
+/// in the air. `seed` sets one spray's drops apart from another's of the same shape.
+pub(crate) fn drops(p: &Spray, puffs: bool, now: f32, seed: u64, window: (f32, f32)) -> (Vec<Mat4>, u32) {
+    let (on, off) = window;
+    let life = p.life.max(DT);
+    let mut live = 0;
+    let instances = (0..p.count)
+        .map(|i| {
+            let phase = life * i as f32 / p.count as f32;
+            let age = (now - phase).rem_euclid(life);
+            let born = now - age;
+            if born < on || born >= off {
+                return Mat4::from_scale(Vec3::ZERO);
+            }
+            live += 1;
+            // another way each time round
+            let turn = ((born / life).floor() as i64 as u64) << 20 | seed << 8 | u64::from(i);
+            let either = |what| chance(turn, what) * 2.0 - 1.0;
+            let way = p.way + p.spread * Vec3::new(either(0), either(1), either(2));
+            let at = p.from + Vec3::new(either(3), either(4), either(5)) * p.mouth + way * age
+                - Vec3::Y * 0.5 * p.fall * age * age;
+            let share = age / life;
+            let size = p.size[0] + (p.size[1] - p.size[0]) * share;
+            if puffs {
+                Batch::puff(at, size, p.thick * (share * std::f32::consts::PI).sin(), chance(turn, 6))
+            } else {
+                let going = (way - Vec3::Y * p.fall * age).normalize_or(Vec3::NEG_Y);
+                Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_arc(Vec3::Y, going), at)
+            }
+        })
+        .collect();
+    (instances, live)
 }
 
 #[cfg(test)]

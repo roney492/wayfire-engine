@@ -138,7 +138,7 @@ const ICON: f32 = 200.0;
 const MARK: f32 = 26.0;
 
 /// What the splash says is being done, and how far along the bar that work can bring it.
-pub(crate) const STAGES: [(&str, f32); 2] = [("building the world", 0.7), ("getting the picture ready", 0.97)];
+pub(crate) const STAGES: [(&str, f32); 2] = [("Building the world", 0.7), ("Getting the picture ready", 0.97)];
 
 /// The bar `seconds` into a stage that it reached at `from`: quick at first, then slower and never
 /// at the stage's end, so that it is always moving and never claims to be done.
@@ -167,6 +167,24 @@ pub(crate) struct Art {
     mark: Option<Arc<RgbaImage>>,
     /// The icon's own colour, for the glow, the ring and the bar.
     accent: [f32; 3],
+    /// The icon's outline, in units: how wide it is within its picture and how round its corners
+    /// are (a disc's are half its width), so that what is drawn round it has its shape.
+    side: f32,
+    corner: f32,
+}
+
+/// How wide the picture's outline is and how round its corners, in pixels: from where it is first
+/// solid going in from the left, and going in along the diagonal.
+fn outline(picture: &RgbaImage) -> (f32, f32) {
+    let n = picture.width();
+    let first = |at: fn(u32, u32) -> (u32, u32)| {
+        (0..n / 2).find(|&k| { let (x, y) = at(k, n / 2); picture.get_pixel(x, y).0[3] > 127 }).unwrap_or(0) as f32
+    };
+    let inset = first(|k, mid| (k, mid));
+    let side = n as f32 - 2.0 * inset;
+    // a corner of radius r is crossed r(1 - 1/√2) in from where its sides would have met
+    let cut = first(|k, _| (k, k)) - inset;
+    (side, (cut / (1.0 - std::f32::consts::FRAC_1_SQRT_2)).clamp(0.0, side * 0.5))
 }
 
 impl Art {
@@ -178,8 +196,12 @@ impl Art {
         let icon = drawn(n, (front.icon)(n));
         // a game's icon is not ours to change: only the engine's own has a cursor to blink
         let own = (front.icon)(64) == logo(64);
+        let (side, corner) = outline(&icon);
+        let units = ICON / n as f32;
         Art {
             accent: accent(&icon),
+            side: side * units,
+            corner: corner * units,
             unlit: own.then(|| drawn(n, mark(n, false))),
             mark: (!front.note.is_empty()).then(|| drawn(small, logo(small))),
             icon,
@@ -187,16 +209,49 @@ impl Art {
     }
 }
 
-/// The colour of a picture: its pixels', the more coloured the more they count; grey-blue if none is.
+/// The colour of a picture: its pixels', the more coloured and the brighter the more they count, so
+/// that a lantern outweighs a night sky; grey-blue if none is coloured.
 fn accent(picture: &RgbaImage) -> [f32; 3] {
     let (mut sum, mut all) = ([0.0f32; 3], 0.0);
     for p in picture.pixels() {
         let [r, g, b, a] = p.0;
-        let weight = f32::from(r.max(g).max(b) - r.min(g).min(b)) * f32::from(a);
+        let bright = f32::from(r.max(g).max(b)) / 255.0;
+        let weight = f32::from(r.max(g).max(b) - r.min(g).min(b)) * f32::from(a) * bright.powi(4);
         sum = [0, 1, 2].map(|k| sum[k] + f32::from(p.0[k]) * weight);
         all += weight;
     }
-    if all > 0.0 { sum.map(|c| c / all / 255.0) } else { [0.66, 0.71, 0.8] }
+    if all == 0.0 {
+        return [0.66, 0.71, 0.8];
+    }
+    // as bright as that colour goes, so that it shows on the dark ground
+    let top = sum[0].max(sum[1]).max(sum[2]);
+    sum.map(|c| c / top * 0.97)
+}
+
+/// How wide words are with their letters `gap` apart.
+fn width_of(world: &mut World, text: &str, size: f32, gap: f32) -> f32 {
+    let wide: f32 = text.chars().map(|c| world.text_size(c.encode_utf8(&mut [0; 4]), size).x + gap).sum();
+    (wide - gap).max(0.0)
+}
+
+/// Words with their letters `gap` apart.
+fn spaced(world: &mut World, text: &str, mut from: Vec2, size: f32, gap: f32, color: [f32; 4]) {
+    for c in text.chars() {
+        let mut bytes = [0; 4];
+        let letter = c.encode_utf8(&mut bytes);
+        world.draw_text(letter, from, size, color);
+        from.x += world.text_size(letter, size).x + gap;
+    }
+}
+
+/// A four-pointed star: two crossed lines, thicker the nearer its middle, and a white heart.
+fn star(world: &mut World, at: Vec2, arm: f32, [r, g, b]: [f32; 3], shine: f32) {
+    for (long, thick, share) in [(1.0, 1.0, 0.35), (0.6, 1.5, 0.6), (0.3, 2.5, 1.0)] {
+        let (long, color) = (arm * long, [r, g, b, shine * share]);
+        world.draw_round_rect(at - Vec2::new(long, thick * 0.5), Vec2::new(2.0 * long, thick), thick * 0.5, color);
+        world.draw_round_rect(at - Vec2::new(thick * 0.5, long), Vec2::new(thick, 2.0 * long), thick * 0.5, color);
+    }
+    world.draw_round_rect(at - Vec2::splat(1.5), Vec2::splat(3.0), 1.5, [1.0, 0.97, 0.9, shine]);
 }
 
 /// Write a moment of the splash on the screen of an empty world, in place of what was there.
@@ -205,46 +260,105 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
     let screen = world.screen();
     let middle = screen.x * 0.5;
     let [r, g, b] = art.accent;
-    let centre = Vec2::new(middle, 260.0);
-    let around = |side: f32| (centre - Vec2::splat(side * 0.5), Vec2::splat(side), side * 0.5);
     world.draw_rect(Vec2::ZERO, screen, GROUND);
-    // a glow behind the icon that wavers as firelight does
-    let waver = 1.0 + 0.2 * (at.t * 7.0).sin() + 0.12 * (at.t * 17.3).sin();
-    for i in 1..=14 {
-        let (from, side, radius) = around(ICON + 11.0 * i as f32);
-        world.draw_round_rect(from, side, radius, [r, g, b, 0.012 * waver]);
+    // dusk rising from the foot of the screen
+    for i in 0..22 {
+        let share = (i + 1) as f32 / 22.0;
+        world.draw_rect(Vec2::new(0.0, 500.0 + 10.0 * i as f32), Vec2::new(screen.x, 10.0), [r, g, b, 0.11 * share * share]);
     }
-    // and a ring that goes out from it
-    let out = (at.t / 1.6).fract();
-    let (from, side, radius) = around(ICON + 150.0 * out);
-    world.draw_border(from, side, radius, 2.0, [r, g, b, 0.55 * (1.0 - out) * (1.0 - out)]);
-    // the cursor blinks as a terminal's does
-    let icon = art.unlit.as_ref().filter(|_| (at.t / 1.06).fract() >= 0.5).unwrap_or(&art.icon);
-    world.draw_picture(icon.clone(), centre - Vec2::splat(ICON * 0.5), Vec2::splat(ICON));
 
-    let centred = |world: &mut World, text: &str, y: f32, size: f32, color| {
-        let taken = world.text_size(text, size);
-        world.draw_text(text, Vec2::new(middle - taken.x * 0.5, y), size, color);
+    // the icon settles into place, and then rides gently
+    let come = 1.0 - (1.0 - (at.t / 0.45).clamp(0.0, 1.0)).powi(3);
+    let centre = Vec2::new(middle, 250.0 + 3.0 * (at.t * 1.6).sin());
+    let scale = 0.9 + 0.1 * come;
+    // the icon's own shape, `out` units larger all round
+    let shaped = |out: f32| {
+        let side = art.side * scale + 2.0 * out;
+        (centre - Vec2::splat(side * 0.5), Vec2::splat(side), art.corner * scale + out)
     };
-    centred(world, &front.name, 400.0, 72.0, [1.0; 4]);
-    // the bar, with a glint that runs along what is filled
+    // faint stars over the upper sky, each twinkling in its own time, a place from its number alone
+    for i in 1..60 {
+        let of = |k: f32| (i as f32 * k).fract();
+        let spot = Vec2::new(of(0.7548) * screen.x, 12.0 + of(0.5698) * 370.0);
+        let twinkle = 0.5 + 0.5 * (at.t * (1.0 + 2.0 * of(0.4142)) + 40.0 * of(0.618)).sin();
+        let size = 1.5 + 1.5 * of(0.2887);
+        world.draw_round_rect(spot, Vec2::splat(size), size * 0.5, [0.8, 0.85, 1.0, 0.08 + 0.3 * twinkle]);
+    }
+    // a glow that wavers as firelight does
+    let waver = 1.0 + 0.15 * (at.t * 7.0).sin() + 0.09 * (at.t * 17.3).sin();
+    for i in 1..=22 {
+        let (from, side, radius) = shaped(4.0 * i as f32);
+        world.draw_round_rect(from, side, radius, [r, g, b, 0.013 * waver * come]);
+    }
+    // bright stars that flare and fade round it
+    for i in 1..=14 {
+        let of = |k: f32| (i as f32 * k).fract();
+        // spread round the icon: a turn, and how far out
+        let turn = std::f32::consts::TAU * of(0.618);
+        let out = art.side * 0.5 + 34.0 + 110.0 * of(0.7548);
+        let spot = centre + Vec2::new(turn.cos() * out * 1.35, turn.sin() * out * 0.55);
+        let beat = (at.t * (1.2 + 1.8 * of(0.4142)) + 6.3 * of(0.3819)).sin().max(0.0);
+        if beat > 0.15 {
+            star(world, spot, (5.0 + 12.0 * of(0.2887)) * beat, art.accent, beat * beat * come);
+        }
+    }
+    // a ring of its shape that goes out from it
+    let out = (at.t / 2.2).fract();
+    let (from, side, radius) = shaped(8.0 + 46.0 * out);
+    world.draw_border(from, side, radius, 1.5, [r, g, b, 0.6 * (1.0 - out) * (1.0 - out) * come]);
+    // its shadow, then a fine frame, then itself; the cursor blinks as a terminal's does
+    for i in 1..=3 {
+        let (from, side, radius) = shaped(3.0 * i as f32);
+        world.draw_round_rect(from + Vec2::new(0.0, 10.0), side, radius, [0.0, 0.0, 0.0, 0.13]);
+    }
+    let (from, side, radius) = shaped(5.0);
+    world.draw_border(from, side, radius, 1.5, [1.0, 1.0, 1.0, 0.16 * come]);
+    let icon = art.unlit.as_ref().filter(|_| (at.t / 1.06).fract() >= 0.5).unwrap_or(&art.icon);
+    world.draw_picture(icon.clone(), centre - Vec2::splat(ICON * scale * 0.5), Vec2::splat(ICON * scale));
+
+    // the name over its own shadow
+    let from = middle - width_of(world, &front.name, 70.0, 9.0) * 0.5;
+    spaced(world, &front.name, Vec2::new(from, 404.0), 70.0, 9.0, [0.0, 0.0, 0.0, 0.5]);
+    spaced(world, &front.name, Vec2::new(from, 400.0), 70.0, 9.0, [1.0; 4]);
+    world.draw_round_rect(Vec2::new(middle - 26.0, 496.0), Vec2::new(52.0, 3.0), 1.5, [r, g, b, 0.9]);
+
+    // the bar: a soft glint runs along what is filled, and its head shines
     let (left, long, high) = (middle - 180.0, 360.0, 6.0);
     let filled = (long * at.done.clamp(0.0, 1.0)).max(high);
-    world.draw_round_rect(Vec2::new(left, 530.0), Vec2::new(long, high), 3.0, [1.0, 1.0, 1.0, 0.1]);
+    world.draw_round_rect(Vec2::new(left, 530.0), Vec2::new(long, high), 3.0, [1.0, 1.0, 1.0, 0.09]);
     world.draw_round_rect(Vec2::new(left, 530.0), Vec2::new(filled, high), 3.0, [r, g, b, 1.0]);
-    let glint = (at.t * 260.0) % (filled + 60.0) - 60.0;
-    let (start, end) = (glint.max(0.0), (glint + 60.0).min(filled));
-    if end > start {
-        world.draw_round_rect(Vec2::new(left + start, 530.0), Vec2::new(end - start, high), 3.0, [1.0, 1.0, 1.0, 0.45]);
+    let glint = (at.t * 260.0) % (filled + 80.0) - 40.0;
+    for i in 1..=4 {
+        let half = 9.0 * i as f32;
+        let (start, end) = ((glint - half).max(0.0), (glint + half).min(filled));
+        if end > start {
+            world.draw_round_rect(Vec2::new(left + start, 530.0), Vec2::new(end - start, high), 3.0, [1.0, 1.0, 1.0, 0.11]);
+        }
     }
-    centred(world, at.doing, 548.0, 18.0, [0.45, 0.5, 0.6, 1.0]);
+    for (size, color) in [(18.0, [r, g, b, 0.22]), (10.0, [r, g, b, 0.45]), (6.0, [1.0, 0.96, 0.9, 1.0])] {
+        let head = Vec2::new(left + filled - 3.0, 533.0);
+        world.draw_round_rect(head - Vec2::splat(size * 0.5), Vec2::splat(size), size * 0.5, color);
+    }
+
+    // what is being done, in small capitals set wide, and three dots that take turns
+    if !at.doing.is_empty() {
+        let doing = at.doing.to_uppercase();
+        let (wide, high) = (width_of(world, &doing, 16.0, 3.0), world.text_size(&doing, 16.0).y);
+        let from = middle - (wide + 30.0) * 0.5;
+        spaced(world, &doing, Vec2::new(from, 553.0), 16.0, 3.0, [0.78, 0.81, 0.9, 0.95]);
+        for i in 0..3 {
+            let beat = (at.t * 5.0 - i as f32 * 0.9).sin().max(0.0);
+            let dot = Vec2::new(from + wide + 8.0 + 8.0 * i as f32, 553.0 + high * 0.6 - 3.0 * beat);
+            world.draw_round_rect(dot, Vec2::splat(4.0), 2.0, [r, g, b, 0.35 + 0.65 * beat]);
+        }
+    }
 
     if let Some(mark) = &art.mark {
         let taken = world.text_size(&front.note, 22.0);
         let left = middle - (taken.x + MARK + 10.0) * 0.5;
         world.draw_picture(mark.clone(), Vec2::new(left, 646.0), Vec2::splat(MARK));
         let from = Vec2::new(left + MARK + 10.0, 646.0 + (MARK - taken.y) * 0.5);
-        world.draw_text(&front.note, from, 22.0, [0.66, 0.71, 0.8, 1.0]);
+        world.draw_text(&front.note, from, 22.0, [0.7, 0.74, 0.84, 1.0]);
     }
     world.hud.fade(at.solid);
 }
@@ -306,12 +420,13 @@ mod tests {
             front.splash_over(&mut renderer, &mut picture, Moment { t, done, doing: STAGES[stage].0, solid: 1.0 });
             picture
         });
+        // late enough that the icon has settled
         let picture = &pictures[1];
         let ground = picture.get_pixel(3, 3).0;
         assert_eq!(ground, [10, 14, 23, 255]);
         // the screen is 720 units high, so two to a pixel here
         let drawn = |rows: std::ops::Range<u32>| {
-            rows.flat_map(|y| (170..470).map(move |x| picture.get_pixel(x, y).0)).filter(|&p| p != ground).count()
+            rows.flat_map(|y| (170..470).map(move |x| (x, y))).filter(|&(x, y)| picture.get_pixel(x, y) != picture.get_pixel(3, y)).count()
         };
         let (mark, name, bar, note) = (drawn(80..180), drawn(200..245), drawn(265..268), drawn(322..336));
         assert!(mark > 5000 && name > 800 && bar == 540 && note > 200, "{mark} {name} {bar} {note}");

@@ -213,7 +213,7 @@ impl Watch {
         });
         let mut near: Vec<(usize, Mat4)> = things.map(|(i, t)| (t.mesh, model_of(world, i))).collect();
         let (from, to) = (low - UNDER, high + UNDER);
-        near.extend(self.scenery_near(from, to).into_iter().map(|(b, i)| (world.batches[b].levels[0].0, world.batches[b].instances[i])));
+        near.extend(self.scenery_near(world, from, to).into_iter().map(|(b, i)| (world.batches[b].levels[0].0, world.batches[b].instances[i])));
         near.retain(|&(mesh, model)| {
             let (a, b) = self.takes_up(world, mesh, model);
             let same = (a - low).abs().max_element() < SAME && (b - high).abs().max_element() < SAME;

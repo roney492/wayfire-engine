@@ -189,10 +189,10 @@ impl World {
         body.set_linvel(Vec3::ZERO, false);
         body.set_angvel(Vec3::ZERO, false);
         body.set_body_type(RigidBodyType::KinematicPositionBased, true);
-        body.set_position(Pose::from_translation(body.translation()), true);
         for thing in self.things.iter_mut().filter(|t| t.body == w.body) {
-            thing.local = Mat4::from_rotation_y(w.facing) * thing.local;
+            thing.local = Mat4::from_quat(*body.rotation()) * thing.local;
         }
+        body.set_position(Pose::from_translation(body.translation()), true);
         body.enable_ccd(false);
         for limb in w.limbs.drain(..) {
             self.physics.remove_collider(limb);
@@ -392,8 +392,13 @@ mod tests {
         world.place_thing("anna", Mat4::from_rotation_y(2.0));
         world.tumble("anna", Vec3::new(0.0, 0.8, 3.0));
         assert!((drawn(&world).x_axis - Mat4::from_rotation_y(2.0).x_axis).length() < 1e-3, "{}", drawn(&world));
+        // nor turned upright as they are let go of, before they are next placed
+        for _ in 0..20 {
+            world.step(&Default::default());
+        }
+        let lay = drawn(&world);
         world.release_walker("anna");
-        assert!((drawn(&world).x_axis - Mat4::from_rotation_y(2.0).x_axis).length() < 1e-3, "{}", drawn(&world));
+        assert!(lay.y_axis.y < 0.9 && drawn(&world).abs_diff_eq(lay, 1e-3), "{} was {lay}", drawn(&world));
     }
 
     #[test]

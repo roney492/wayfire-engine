@@ -41,6 +41,18 @@ pub(crate) struct Hands {
     flying: Vec<Flying>,
     /// How many times each has been struck by something thrown.
     pub(super) struck: BTreeMap<String, u32>,
+    /// The one-handed tools, by name, and the dents they have left.
+    pub(super) tools: BTreeMap<String, wield::Grip>,
+    pub(super) dents: Vec<(Option<RigidBodyHandle>, Pose)>,
+}
+
+/// How a thing is carried.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// In both hands before one.
+    Both,
+    /// A tool, in one.
+    Hand(wield::Grip),
 }
 
 #[derive(Clone, Copy)]
@@ -56,6 +68,9 @@ enum Doing {
     Into(f32, usize, Pose, Pose),
     /// Seconds into taking it out of one, by this place as seen from it.
     OutOf(f32, usize, Pose),
+    /// Seconds into a swing of a tool, how far up or down it is aimed, where its head was, and when
+    /// it met something.
+    Swing(f32, f32, Option<Vec3>, Option<f32>),
 }
 
 struct Held {
@@ -63,6 +78,7 @@ struct Held {
     name: String,
     body: RigidBodyHandle,
     doing: Doing,
+    kind: Kind,
     /// Where it was as the lifting or the setting down began.
     from: Pose,
     /// The box its mesh takes up, in its own frame: the middle and half the size.
@@ -115,7 +131,10 @@ impl Held {
 
     /// Where it is carried by one at `feet` facing `face`.
     fn carried(&self, feet: Vec3, face: f32) -> Pose {
-        self.at(feet, face, NEAR, self.high())
+        match self.kind {
+            Kind::Both => self.at(feet, face, NEAR, self.high()),
+            Kind::Hand(grip) => grip.at_rest(feet, face),
+        }
     }
 
     /// Where it is, its near side `near` ahead of the middle of one at `feet` facing `face`, and its
@@ -293,13 +312,20 @@ impl World {
         let turn = ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter;
         let grips = grips_on(&self.meshes[mesh], local, middle, half, turn);
         let mass = self.physics.bodies[body].mass();
+        let kind = self.hands.tools.get(name).map_or(Kind::Both, |&grip| Kind::Hand(grip));
         self.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, true);
         for &c in self.physics.bodies[body].colliders() {
             // so that the clip check sees it meet a wall, which it should not
             self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::all());
         }
         self.hands.flying.retain(|f| f.body != body);
-        let held = Held { who: who.into(), name: name.into(), body, doing, from, middle, half, turn, grips, mass, face };
+        // a tool is small enough to pass what its holder passes
+        if !matches!(kind, Kind::Both) {
+            for &c in self.physics.bodies[body].colliders() {
+                self.physics.colliders[c].set_enabled(false);
+            }
+        }
+        let held = Held { who: who.into(), name: name.into(), body, doing, kind, from, middle, half, turn, grips, mass, face };
         self.hands.held.push(held);
         true
     }
@@ -307,9 +333,40 @@ impl World {
     /// Where the hands go on what `who` holds, left then right: a point in the world and the way out of
     /// the thing there.
     pub fn grips(&self, who: &str) -> Option<[(Vec3, Vec3); 2]> {
+        if !self.hands.held.iter().any(|h| h.who == who && matches!(h.kind, Kind::Both)) {
+            return None;
+        }
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let at = *self.physics.bodies[h.body].position();
         Some(h.grips.map(|(point, out)| (at * point, at.rotation * out)))
+    }
+
+    /// Where the right hand of one who holds a tool is closed on it, and the way the haft goes.
+    pub fn hand_grip(&self, who: &str) -> Option<(Vec3, Vec3)> {
+        let h = self.hands.held.iter().find(|h| h.who == who)?;
+        let at = *self.physics.bodies[h.body].position();
+        match h.kind {
+            Kind::Both => None,
+            Kind::Hand(grip) => {
+                let (hand, head) = grip.ends(at);
+                Some((hand, (head - hand).normalize_or_zero()))
+            }
+        }
+    }
+
+    /// Swing the tool `who` holds: the player where the camera looks, others the way they face.
+    /// False if they hold none, or are busy with it.
+    pub fn strike(&mut self, who: &str) -> bool {
+        let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
+        let ready = |h: &&mut Held| h.who == who && matches!((h.doing, h.kind), (Doing::Carry, Kind::Hand(_)));
+        let Some(h) = self.hands.held.iter_mut().find(ready) else { return false };
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
+        let mine = who == "player";
+        if mine {
+            w.facing = yaw;
+        }
+        h.doing = Doing::Swing(0.0, if mine { (pitch + 0.2).clamp(-0.9, 0.6) } else { 0.0 }, None, None);
+        true
     }
 
     /// Where the player is looking down at a table or a shelf, if what they hold can go just there.
@@ -528,7 +585,7 @@ impl World {
         let now = self.physics.bodies[holder].translation();
         let mut next = self.physics.bodies[holder].next_position().translation;
         let high = h.high();
-        if matches!(h.doing, Doing::Lift(_) | Doing::Carry) {
+        if matches!(h.doing, Doing::Lift(_) | Doing::Carry) && !matches!(h.kind, Kind::Hand(_)) {
             let mut face = self.walkers[i].facing;
             let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.carried(to - down, face), false);
             if blocked(self, next, face) {
@@ -572,14 +629,42 @@ impl World {
                 h.doing = Doing::Lower(t, to);
                 part(h.from, to, t / LOWER)
             }
+            Doing::Swing(t, aim, last, mut met) => {
+                let Kind::Hand(grip) = h.kind else { unreachable!("only a tool is swung") };
+                let t = t + DT;
+                if t >= wield::SWING_TIME {
+                    h.doing = Doing::Carry;
+                    grip.at_rest(feet, face)
+                } else {
+                    let back = |hit: f32| grip.recoil(feet, face, hit, aim, (t - hit) / (wield::SWING_TIME - hit));
+                    let mut pose = met.map_or_else(|| grip.swinging(feet, face, t, aim), back);
+                    let (hand, head) = grip.ends(pose);
+                    if met.is_none() && wield::Grip::striking(t) {
+                        // what the head has come through, or what the haft lies across
+                        let from = last.unwrap_or(head);
+                        let blow = self.met(holder, h.body, from, head).or_else(|| self.met(holder, h.body, hand, head));
+                        if let Some(blow) = blow {
+                            self.land(&h.who, &h.name, h.mass, (head - from) / DT, blow);
+                            met = Some(t);
+                            pose = grip.swinging(feet, face, t, aim);
+                        }
+                    }
+                    h.doing = Doing::Swing(t, aim, Some(head), met);
+                    pose
+                }
+            }
             Doing::Wind(t, way) => {
                 let t = t + DT;
                 let k = t / WIND;
                 let near = NEAR + (AWAY - NEAR) * smooth((k - 0.6) / 0.4);
-                let pose = h.at(feet, face, near, high + 0.2 * smooth(k / 0.6));
+                let pose = match h.kind {
+                    Kind::Hand(grip) => grip.throwing(feet, face, k.min(1.0)),
+                    _ => h.at(feet, face, near, high + 0.2 * smooth(k / 0.6)),
+                };
                 if t >= WIND {
                     let release = h.at(feet, face, AWAY, high + 0.2);
-                    if !self.load_blocked(h.body, holder, release, false) {
+                    // a tool leaves from the hand
+                    if !matches!(h.kind, Kind::Hand(_)) && !self.load_blocked(h.body, holder, release, false) {
                         self.physics.bodies[h.body].set_position(release, true);
                     }
                     self.free(h.body, way);
@@ -606,7 +691,7 @@ impl World {
                 if t >= PUT {
                     h.doing = Doing::Carry;
                     for &c in self.physics.bodies[h.body].colliders() {
-                        self.physics.colliders[c].set_enabled(true);
+                        self.physics.colliders[c].set_enabled(!matches!(h.kind, Kind::Hand(_)));
                     }
                     to
                 } else {

@@ -103,11 +103,12 @@ world.on_step(|w| {
 - `move_thing`, `pin` (refused), `hold_walker`, swimming and climbing all end a hold.
 - Scripts: `expect player.holding 1`, `expect crate.tilt < 5` (degrees from upright), `expect anna.struck 1`.
 
-## Drawers
+## Drawers, hand tools
 
 ```rust
 let parts = load_parts(&mut world, path)?;                 // nodes named ..._drawer, ..._door
 let made = world.add_furniture("cabinet", &parts, pose);   // ["cabinet_door1", "cabinet_drawer1", ..]
+world.one_handed("hammer", -Vec3::X * 0.11, Vec3::X * 0.16, Vec3::Z); // hand, head, striking face
 world.on_step(|w| {
     if w.pressed("KeyE") {
         if let Some(store) = w.container_ahead("player").map(String::from) {
@@ -117,9 +118,14 @@ world.on_step(|w| {
             else if w.take_out("player", &store).is_none() { w.set_open(&store, false); }
         }
     }
+    if w.pressed("MouseLeft") && !w.strike("player") {     // a tool is swung, anything else thrown
+        w.throw_held("player");
+    }
 });
 ```
 
+- Picking up, carrying and `put_down` are the same for tools.
+- `hand_grip("player")` says where a character model's right hand belongs.
 - Save `containers_state()` and set it again after the loose things are where they were.
 
 ## Clothes over a character

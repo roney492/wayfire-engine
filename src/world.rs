@@ -23,6 +23,7 @@ mod furnish;
 mod hold;
 mod mover;
 mod swim;
+mod wield;
 pub use mover::{Mover, Stride};
 pub use swim::Swim;
 
@@ -2048,6 +2049,7 @@ impl World {
             self.find_hits();
             self.leave_wakes();
             self.blows();
+            self.move_dents();
             self.wade();
         }
         self.grow_grass();
@@ -2620,6 +2622,7 @@ impl World {
         }
         match name {
             "frame" => return Some(self.frame as f32),
+            "dents" => return Some(self.hands.dents.len() as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),

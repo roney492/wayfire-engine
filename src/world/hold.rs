@@ -26,6 +26,8 @@ const BIGGEST: f32 = 0.8;
 const LUMBER: f32 = 15.0;
 /// The slowest and fastest a throw leaves the hands, metres a second.
 const THROWN: [f32; 2] = [2.0, 11.0];
+/// Metres round a thing in flight within which what it comes to is already met.
+const SKIN: f32 = 0.05;
 /// Slower than this a thrown thing strikes nothing.
 const STRIKES: f32 = 1.5;
 
@@ -406,6 +408,9 @@ impl World {
         b.set_angvel(Vec3::new(way.z, 0.0, -way.x) * 0.3, true);
         for &c in b.colliders() {
             self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::default());
+            // A thing that tumbles closes on the ground faster at its rim than its speed says, and
+            // would be well in before the two were seen to touch: until it settles, meet it early.
+            self.physics.colliders[c].set_contact_skin(SKIN);
         }
     }
 
@@ -553,7 +558,17 @@ impl World {
             }
             // what it was going as this frame ended, to strike with and to tell the next jolt by
             f.way = now;
-            f.t < 4.0 && !(now.length() < 0.4 && f.t > 0.3)
+            let still_going = f.t < 4.0 && !(now.length() < 0.4 && f.t > 0.3);
+            if !still_going {
+                let parts = self.physics.bodies.get(f.body).map_or_else(Vec::new, |b| b.colliders().to_vec());
+                for c in parts {
+                    self.physics.colliders[c].set_contact_skin(0.0);
+                }
+                if let Some(body) = self.physics.bodies.get_mut(f.body) {
+                    body.wake_up(true);
+                }
+            }
+            still_going
         });
         self.hands.flying.append(&mut flying);
     }
@@ -601,6 +616,22 @@ mod tests {
         let script = "wait 60\nKeyF 1\nwait 45\nMouseLeft 1\nwait 90\nexpect holding 0\nexpect anna.struck 1\n\
             expect anna.z > 3.15\nexpect crate.z > 1.5\nexpect clips 0";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_drum_thrown_tumbling_does_not_dig_into_the_ground() {
+        // spins and heights enough that some landing comes down on its rim
+        for k in 0..24 {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| 0.0));
+            let drum = ColliderBuilder::cylinder(0.45, 0.3).density(160.0);
+            let mesh = world.add_mesh(crate::Mesh::new(Vec::new(), Vec::new(), None));
+            world.add_prop("drum", mesh, Vec3::new(0.0, 1.0 + 0.11 * (k % 8) as f32, 0.0), drum);
+            let body = world.things.last().expect("just added").body;
+            world.free(body, Vec3::new(1.0, -3.0, 0.0));
+            world.physics.bodies[body].set_angvel(Vec3::new(9.0 + 2.5 * (k / 8) as f32, 0.0, 3.0), true);
+            assert_eq!(run_script(world, "wait 90\nexpect clips 0"), 0, "throw {k}");
+        }
     }
 
     #[test]

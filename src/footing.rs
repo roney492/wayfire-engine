@@ -19,6 +19,8 @@ const HIGH: f32 = 0.09;
 /// somebody just put somewhere does.
 #[derive(Clone, Copy, Default, Debug)]
 pub struct Footing {
+    /// The step this was last asked at.
+    seen: u64,
     facing: Option<f32>,
     lag: [f32; 2],
     /// Which foot is off the ground, and how far through its step.
@@ -26,11 +28,15 @@ pub struct Footing {
 }
 
 impl Footing {
-    /// The walker faces `facing`; `busy` while its feet are put where they belong by something else,
+    /// At the world's step `frame` ([`crate::World::frame`]) the walker faces `facing`; `busy` while its feet are put where they belong by something else,
     /// as walking or falling does. For the left foot and the right: how far round from under the body
     /// it stands, in radians about the upright through the walker, and how high off the ground, in
     /// metres.
-    pub fn update(&mut self, facing: f32, busy: bool) -> [(f32, f32); 2] {
+    pub fn update(&mut self, frame: u64, facing: f32, busy: bool) -> [(f32, f32); 2] {
+        // not asked at the last step: it has been drawn some other way since, and stands as it faces
+        if frame > std::mem::replace(&mut self.seen, frame) + 1 {
+            *self = Self { seen: frame, ..Self::default() };
+        }
         let by = self.facing.replace(facing).map_or(0.0, |was| (facing - was + PI).rem_euclid(TAU) - PI);
         self.lag = self.lag.map(|lag| (lag - by).clamp(-MOST, MOST));
         if busy {
@@ -63,7 +69,7 @@ mod tests {
         for step in 0..180 {
             let facing = 2.0 + PI * (step as f32 / 120.0).min(1.0);
             let facing = (facing + PI).rem_euclid(TAU) - PI;
-            let feet = footing.update(facing, false);
+            let feet = footing.update(step, facing, false);
             // the way each foot points in the world
             let at = feet.map(|(round, high)| (facing + round, high));
             for side in 0..2 {
@@ -79,13 +85,15 @@ mod tests {
             before = Some(at);
         }
         assert!(lifted.iter().all(|&high| high > 0.08), "both feet step: {lifted:?}");
-        assert!(footing.update(2.0 - PI, false).iter().all(|&(round, high)| round.abs() <= BEHIND && high == 0.0));
+        assert!(footing.update(180, 2.0 - PI, false).iter().all(|&(round, high)| round.abs() <= BEHIND && high == 0.0));
         // taken over mid-step, the foot in the air is put down and not dropped
-        let mut feet = footing.update(3.0 - PI, false);
-        for _ in 0..30 {
-            let next = footing.update(3.0 - PI, true);
+        let mut feet = footing.update(181, 3.0 - PI, false);
+        for step in 182..212 {
+            let next = footing.update(step, 3.0 - PI, true);
             assert!((0..2).all(|side| (next[side].1 - feet[side].1).abs() < 0.035), "{feet:?} to {next:?}");
             feet = next;
         }
+        // left unasked for a while and turned meanwhile, it stands square and does not jump back
+        assert_eq!(footing.update(600, 0.5, false), [(0.0, 0.0); 2]);
     }
 }

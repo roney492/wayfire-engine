@@ -25,23 +25,50 @@ mod system {
     unsafe extern "system" {
         pub fn SystemParametersInfoW(action: u32, size: u32, data: *mut u32, save: u32) -> i32;
     }
-    /// Sticky, Toggle and Filter Keys: how each is read and set, and how many words it takes.
-    pub const KINDS: [(u32, u32, usize); 3] = [(0x3A, 0x3B, 2), (0x34, 0x35, 2), (0x32, 0x33, 6)];
+    /// Sticky, Toggle and Filter Keys: how each is read and set, how many words it takes, and
+    /// where its flags are saved.
+    pub const KINDS: [(u32, u32, usize, &str); 3] =
+        [(0x3A, 0x3B, 2, "StickyKeys"), (0x34, 0x35, 2, "ToggleKeys"), (0x32, 0x33, 6, "Keyboard Response")];
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegGetValueW(key: isize, sub: *const u16, value: *const u16, flags: u32, kind: *mut u32, data: *mut u16, size: *mut u32) -> i32;
+    }
+
+    /// The flags as the user's settings have them saved.
+    pub fn saved(name: &str) -> Option<u32> {
+        const CURRENT_USER: isize = 0x8000_0001u32 as i32 as isize;
+        const TEXT: u32 = 2;
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (key, value) = (wide(&format!("Control Panel\\Accessibility\\{name}")), wide("Flags"));
+        let (mut data, mut size) = ([0u16; 16], 32u32);
+        // SAFETY: `data` is `size` bytes and both names end in a nought
+        let failed = unsafe { RegGetValueW(CURRENT_USER, key.as_ptr(), value.as_ptr(), TEXT, std::ptr::null_mut(), data.as_mut_ptr(), &mut size) };
+        let text = String::from_utf16_lossy(&data);
+        (failed == 0).then(|| text.trim_matches('\0').parse().ok())?
+    }
 }
 
 impl Shortcuts {
     /// The game has the focus.
     pub fn quiet(&mut self) {
         #[cfg(windows)]
-        for (was, (get, set, words)) in self.was.iter_mut().zip(system::KINDS) {
+        for (was, (get, set, words, name)) in self.was.iter_mut().zip(system::KINDS) {
             let size = 4 * words as u32;
             let mut now = [size, 0, 0, 0, 0, 0];
             // SAFETY: `now` is at least `size` bytes, laid out as the structure asked for is
             if was.is_none()
                 && unsafe { system::SystemParametersInfoW(get, size, now.as_mut_ptr(), 0) } != 0
-                && let Some(flags) = quieted(now[1])
+                && now[1] & ON == 0
+                // what is saved is never written here, so after a game that was killed it still
+                // says how things were
+                && let saved = system::saved(name).unwrap_or(now[1])
+                && let Some(flags) = quieted(saved)
             {
-                *was = Some(now);
+                *was = Some(now).map(|mut was| {
+                    was[1] = saved;
+                    was
+                });
                 now[1] = flags;
                 unsafe { system::SystemParametersInfoW(set, size, now.as_mut_ptr(), 0) };
             }
@@ -51,7 +78,7 @@ impl Shortcuts {
     /// The focus has gone elsewhere: all as it was.
     pub fn restore(&mut self) {
         #[cfg(windows)]
-        for (was, (_, set, _)) in self.was.iter_mut().zip(system::KINDS) {
+        for (was, (_, set, ..)) in self.was.iter_mut().zip(system::KINDS) {
             if let Some(mut was) = was.take() {
                 // SAFETY: as it was read from the system
                 unsafe { system::SystemParametersInfoW(set, was[0], was.as_mut_ptr(), 0) };
@@ -76,5 +103,11 @@ mod tests {
         assert_eq!(quieted(510), Some(498));
         assert_eq!(quieted(511), None);
         assert_eq!(quieted(498), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_saved_flags_can_be_read() {
+        assert!(system::saved("StickyKeys").is_some());
     }
 }

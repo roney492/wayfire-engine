@@ -2365,7 +2365,7 @@ impl World {
                 && (own.is_none() || collider.parent() != own)
         };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
-        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired, |hit| hits.push(hit));
+        let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, desired - lift, |hit| hits.push(hit));
         moved.translation += lift;
         // what never moves is not gone any further into
         for side in inside.iter().filter_map(|(_, side)| *side) {

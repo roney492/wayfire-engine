@@ -83,6 +83,8 @@ impl Watch {
                 .min_by(|a, b| a.1.y.total_cmp(&b.1.y));
             if let (false, Some((i, here)), Some((before, there))) = (fresh, foot, gait.foot)
                 && i == before
+                // (one off their feet slides, and is meant to)
+                && world.tumbling(body.name).is_none()
                 && (here.y - there.y).abs() < STILL * DT
             {
                 let went = Vec3::new(at.x - gait.at.x, 0.0, at.z - gait.at.z).length();

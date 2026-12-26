@@ -1,0 +1,7 @@
+# The two sides standing, on the march and met, with no fog so that all of them are drawn.
+# cargo run --release --example rts -- --bench examples/rts/bench.txt
+tell fog off
+wait 60
+bench wait 120
+tell blue 0,14
+bench wait 480

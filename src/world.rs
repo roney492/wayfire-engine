@@ -111,6 +111,9 @@ pub struct Mesh {
     pub(crate) parts: Vec<crate::body::Part>,
     /// How its hair swings, from `Skin::grow_hair`.
     pub(crate) hair: Option<crate::hair::Hair>,
+    /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
+    /// than so many pixels, from `World::thin_far_off`.
+    pub(crate) lighter: Vec<(usize, f32)>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -134,7 +137,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None, lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -1010,6 +1013,8 @@ pub struct World {
     pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
+    /// What each side sees; see `set_sight`.
+    pub(crate) fog: crate::fog::Fog,
 }
 
 /// Frames a skip to another hour takes: a third going dark, a third dark, a third coming back.
@@ -1154,6 +1159,8 @@ impl World {
         }
         self.meshes[id].vertices = vertices;
         self.meshes[id].revision += 1;
+        // copies of the shape it had
+        self.meshes[id].lighter.clear();
     }
 
     pub(crate) fn name_id(&mut self, name: &str) -> usize {
@@ -1536,6 +1543,8 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+        // what a side saw was of other ground
+        self.fog.count = 0;
         self.build_bridges();
     }
 
@@ -2012,6 +2021,7 @@ impl World {
         self.walkers.retain(|w| w.body != thing.body);
         self.hinges.retain(|h| h.body != thing.body);
         self.physics.remove_body(thing.body);
+        self.forget_sight(&thing.name);
         self.gone.insert(thing.name);
         true
     }
@@ -2245,6 +2255,7 @@ impl World {
             self.blows();
             self.move_dents();
             self.wade();
+            self.look_about();
         }
         self.grow_grass();
         let mut animators = std::mem::take(&mut self.animators);
@@ -2836,7 +2847,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// (volume now), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
@@ -2894,6 +2905,7 @@ impl World {
             }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "seen" => return found.and_then(|i| self.seen_value(i)),
             "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
@@ -2975,6 +2987,7 @@ impl World {
             print.text(name);
             print.floats(&[value]);
         }
+        self.fog.print().for_each(|v| print.add(v));
         self.hud.print(&mut print);
         self.sounds.print(&mut print);
         for flag in [self.paused, self.fullscreen, self.free_mouse, self.quitting] {

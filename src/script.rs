@@ -1033,7 +1033,9 @@ fn look(world: &World, frame: &Frame) {
                 .map(|v| view * model * Vec3::from_array(v.pos).extend(1.0))
                 .collect();
             let all = |out: fn(&Vec4) -> bool| corners.iter().all(out);
-            let why = if all(|c| c.w <= 0.0) {
+            let why = if world.hides(index) {
+                "in_fog"
+            } else if all(|c| c.w <= 0.0) {
                 "behind_camera"
             } else if all(|c| c.x > c.w) || all(|c| c.x < -c.w) || all(|c| c.y > c.w) || all(|c| c.y < -c.w) {
                 "off_screen"

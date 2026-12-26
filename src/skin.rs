@@ -80,6 +80,25 @@ impl Skin {
         Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() }
     }
 
+    /// A character made in code and not read from a file: its bones, each after its parent, its mesh
+    /// as it stands at rest, and for each vertex the four bones that pull it and how hard, which add
+    /// up to 1. The mesh is added to the world; `bend` poses it.
+    pub fn new(world: &mut World, bones: Vec<Bone>, mut mesh: Mesh, pulls: Vec<([usize; 4], [f32; 4])>) -> Skin {
+        let fits = pulls.len() == mesh.vertices.len() && pulls.iter().flat_map(|p| p.0).all(|b| b < bones.len());
+        let pulls = if fits {
+            pulls
+        } else {
+            let (told, vertices, bones) = (pulls.len(), mesh.vertices.len(), bones.len());
+            world.mistake(format!("Skin::new: {told} pulls for {vertices} vertices, by {bones} bones: it hangs on the first bone"));
+            vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); vertices]
+        };
+        let rest = mesh.vertices.clone();
+        mesh.parts = crate::body::fit(&bones, &rest, &pulls);
+        mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
+        let mesh = world.add_mesh(mesh);
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() }
+    }
+
     /// The first skinned mesh of a model, added to the world as it stands at rest.
     pub fn load(world: &mut World, path: &Path) -> Result<Skin, Box<dyn Error>> {
         let (file, buffers) = open(path)?;
@@ -174,11 +193,8 @@ impl Skin {
         let rest = skinned(&rest, &as_bound, &carry);
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();
         let material = material_of(world, path, &buffers, &part.material());
-        let mut mesh = Mesh::new(rest.clone(), indices, material);
-        mesh.parts = crate::body::fit(&bones, &rest, &pulls);
-        mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
-        let mesh = world.add_mesh(mesh);
-        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() })
+        let skin = Skin::new(world, bones, Mesh::new(rest, indices, material), pulls);
+        Ok(Skin { clips, nodes, ..skin })
     }
 
     /// The moves that `pose` and `bend` take to show clip `clip` at `t` seconds, going round again

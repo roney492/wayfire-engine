@@ -302,7 +302,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
 | `skip_to(7.0)`, `skipping()` | sleep or wait: the screen goes dark, the clock is turned while it is, and it lifts |
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
-| `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 3840 bones in all |
+| `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 16128 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck |

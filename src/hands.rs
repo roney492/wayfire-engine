@@ -171,7 +171,6 @@ fn like_most(rest: &[Vertex], faces: &[[usize; 3]], picture: Option<&RgbaImage>)
 }
 
 /// The bones of one hand, and the way it lies as the model stands.
-#[allow(dead_code)] // `upper` is for the wrists' own module
 pub(crate) struct HandBones {
     pub upper: usize,
     pub fore: usize,

@@ -9,6 +9,7 @@ use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::assets::{material_of, open, tinted};
 use crate::world::Pulled;
+use crate::wrists::Arm;
 use crate::{Mesh, Vertex, World};
 
 pub struct Bone {
@@ -66,13 +67,15 @@ pub struct Skin {
     pub(crate) pulls: Vec<Pull>,
     /// All that `transform` has done, which the mesh on the card has not.
     pub(crate) by: Mat4,
+    /// The arms that have twist bones, left and right.
+    pub(crate) wrists: [Option<Arm>; 2],
 }
 
 impl Skin {
     /// A skin put together by hand, for tests.
     #[cfg(test)]
     pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2] }
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
@@ -173,7 +176,7 @@ impl Skin {
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY })
+        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2] })
     }
 
     /// The moves that `pose` and `bend` take to show clip `clip` at `t` seconds, going round again
@@ -311,7 +314,7 @@ mod tests {
         mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; 2];
         let bones = vec![Bone { name: "head".into(), parent: None, rest: Vec3::ZERO }];
         let pulls = vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); 2];
-        let mut skin = Skin { mesh: world.add_mesh(mesh), bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY };
+        let mut skin = Skin::of(world.add_mesh(mesh), bones, rest, pulls);
         let jaw = skin.add_bone(&mut world, "jaw", 0, Vec3::X, |p| if p.x > 1.0 { 0.5 } else { 0.0 });
         assert_eq!((jaw, skin.bones[jaw].parent), (1, Some(0)));
         // the card is told as much as the arithmetic here

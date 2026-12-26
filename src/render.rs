@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
+use crate::crowd::{Kind, Sorted};
 use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
@@ -219,7 +220,7 @@ fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32) -> ([[[f32; 4]; 4]; LAMP
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Instance {
+pub(crate) struct Instance {
     model: [[f32; 4]; 4],
     id: u32,
     look: u32,
@@ -1243,6 +1244,8 @@ impl Renderer {
         open: Option<Vec3>,
         // the water's level and the sides of its mirrored view, when that is to be drawn
         mirror: Option<(f32, [Vec4; 6])>,
+        // the picture's, in pixels
+        height: u32,
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>, Vec<Run>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
@@ -1286,6 +1289,13 @@ impl Renderer {
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
+        // the pixels of a metre, a metre from the eye, and in each of the sun's squares
+        let near_pixels = height as f32 * 0.5 / 30f32.to_radians().tan();
+        let shade_pixels = SHADOW_REACH.map(|reach| self.shadow_side as f32 / (2.0 * reach));
+        // things of one mesh, whatever they are posed as, by the list they are for: what is seen, what
+        // casts in each of the squares, and what is mirrored
+        const SHOWN: usize = 4;
+        let mut sorted = Sorted::default();
         for (i, thing) in world.things.iter().enumerate() {
             let model = model_of(world, i);
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
@@ -1293,57 +1303,58 @@ impl Renderer {
             let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
             let bends = world.gives_way(&thing.name, thing.look)
                 && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
-            let mut one = vec![instance(model, i + 1, thing.look, bends)];
+            let mut one = instance(model, i + 1, thing.look, bends);
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
                 if let Some(worn) = thing.worn.told().filter(|_| room) {
                     let [low, high] = self.meshes[thing.mesh].span;
                     bones.push([worn, [low, (high - low).max(0.001), 0.0, 0.0], [0.0; 4], [0.0; 4]]);
-                    one[0].look |= WORN;
+                    one.look |= WORN;
                 }
                 let swings = world.meshes[thing.mesh].hair.is_some();
                 if swings && UNMOVED + bones.len() + thing.bones.len() < BONES {
                     bones.push([thing.sway.shift.extend(0.0).to_array(), [0.0; 4], [0.0; 4], [0.0; 4]]);
-                    one[0].look |= HAIR;
+                    one.look |= HAIR;
                 }
-                one[0].bones = (UNMOVED + bones.len()) as u32;
+                one.bones = (UNMOVED + bones.len()) as u32;
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
             }
             let ground = thing.look == Look::Ground;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
+                let mut big = radius;
                 if skinned {
                     // its bones may size it, and a pose may reach past where it stood at rest
                     let size = thing.bones.first().map_or(1.0, |b| b.x_axis.truncate().length());
-                    radius = (radius * size * 1.5).max(2.5);
+                    big = radius * size;
+                    radius = (big * 1.5).max(2.5);
                 }
                 let center = model.w_axis.truncate();
+                let pixels = big * near_pixels / center.distance(eye).max(0.01);
+                // panes and water are drawn in their turn, and the ground as ground
+                let apart = matches!(thing.look, Look::Glass | Look::Water | Look::Ground).then_some(i);
+                let mut keep = |list: usize, pixels: f32| {
+                    sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
+                };
                 if thing.look != Look::Water && thing.look != Look::Glass {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
-                    for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
+                    for (k, side) in lit.iter().enumerate() {
                         let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { far && stays };
                         if falls && casts(side, center, radius, k) {
-                            push(square, thing.mesh, false, one.clone());
-                            square.last_mut().expect("just pushed").skinned = skinned;
+                            keep(1 + k, pixels.min(big * shade_pixels[k]));
                         }
                     }
                     if stays && !skinned && keeps_off(thing.look, center, radius) {
-                        push(&mut casters[2], thing.mesh, false, one.clone());
+                        keep(3, pixels);
                     }
                 }
                 if in_water(thing.look, center, radius) {
-                    push(&mut shown, thing.mesh, ground, one.clone());
-                    shown.last_mut().expect("just pushed").skinned = skinned;
+                    keep(SHOWN, pixels / MIRROR_SHRINK as f32);
                 }
                 if seen(&frustum, center, radius) {
-                    push(&mut visible, thing.mesh, ground, one);
-                    visible.last_mut().expect("just pushed").skinned = skinned;
-                    if thing.look == Look::Glass {
-                        visible.last_mut().expect("just pushed").glass = true;
-                    }
-                    visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
+                    keep(0, pixels);
                 }
                 continue;
             }
@@ -1356,27 +1367,39 @@ impl Renderer {
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
                     let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
                     if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
-                        push(square, thing.mesh, false, one.clone());
+                        push(square, thing.mesh, false, vec![one]);
                         // the far square is too wide to show what the pieces would add
                         let part = if k == 0 && !low { fine(chunk, center) } else { chunk.coarse.clone() };
                         square.last_mut().expect("just pushed").part = Some(part);
                     }
                 }
                 if keeps_off(thing.look, center, chunk.radius) {
-                    push(&mut casters[2], thing.mesh, false, one.clone());
+                    push(&mut casters[2], thing.mesh, false, vec![one]);
                     casters[2].last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
                 }
                 if in_water(thing.look, center, chunk.radius) {
-                    push(&mut shown, thing.mesh, ground, one.clone());
+                    push(&mut shown, thing.mesh, ground, vec![one]);
                     shown.last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
                 }
                 if seen(&frustum, center, chunk.radius) {
-                    push(&mut visible, thing.mesh, ground, one.clone());
+                    push(&mut visible, thing.mesh, ground, vec![one]);
                     let part = if low { chunk.coarse.clone() } else { fine(chunk, center) };
                     visible.last_mut().expect("just pushed").part = Some(part);
                     visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
                 }
             }
+        }
+        for (Kind { list, mesh, apart, .. }, found) in sorted.runs {
+            let look = apart.map_or(Look::Plain, |i| world.things[i].look);
+            let runs = match list {
+                0 => &mut visible,
+                SHOWN => &mut shown,
+                _ => &mut casters[list - 1],
+            };
+            push(runs, mesh, look == Look::Ground, found);
+            let run = runs.last_mut().expect("just pushed");
+            run.skinned = !world.meshes[mesh].pulled.is_empty();
+            (run.glass, run.water) = (look == Look::Glass, look == Look::Water);
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
@@ -1509,7 +1532,7 @@ impl Renderer {
         let reflection = level.map(|y| mirrored(view_proj, y));
         let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
         let (instances, visible, casters, bones, shown) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror);
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height);
         let mirroring = level.is_some() && water_shows(world, &sides(view_proj), eye, &visible);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));

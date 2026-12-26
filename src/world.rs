@@ -111,6 +111,9 @@ pub struct Mesh {
     pub(crate) parts: Vec<crate::body::Part>,
     /// How its hair swings, from `Skin::grow_hair`.
     pub(crate) hair: Option<crate::hair::Hair>,
+    /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
+    /// than so many pixels, from `World::thin_far_off`.
+    pub(crate) lighter: Vec<(usize, f32)>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -134,7 +137,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None, lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -1154,6 +1157,8 @@ impl World {
         }
         self.meshes[id].vertices = vertices;
         self.meshes[id].revision += 1;
+        // copies of the shape it had
+        self.meshes[id].lighter.clear();
     }
 
     pub(crate) fn name_id(&mut self, name: &str) -> usize {

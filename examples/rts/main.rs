@@ -106,6 +106,8 @@ fn build() -> World {
     scenery(&mut world, &here.join("assets"));
 
     let skins: Vec<Skin> = SIDES.iter().map(|&(_, cloth, _)| soldier::make(&mut world, cloth)).collect();
+    // drawn a side at once, and the lighter the smaller they are
+    skins.iter().for_each(|skin| world.thin_far_off(skin.mesh));
     let mut soldiers = Vec::new();
     let wide = (each as f32 * 2.4).sqrt().ceil() as usize;
     for (side, &(name, _, z)) in SIDES.iter().enumerate() {

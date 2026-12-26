@@ -7,6 +7,7 @@ mod android;
 mod assets;
 mod bench;
 mod body;
+mod crowd;
 mod day;
 mod footing;
 mod front;

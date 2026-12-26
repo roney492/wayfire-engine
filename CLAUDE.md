@@ -25,6 +25,7 @@ text script with no window and answers in text.
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
+- `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen
 - `src/refine.rs` a finer mesh where a character has to bend closely, as at the lips
 - `examples/planted` a small scene with twelve bugs to try `wayfire soak` on
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts

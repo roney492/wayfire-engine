@@ -41,6 +41,8 @@ pub struct Tumble {
 pub struct Sent {
     /// Something solid as high as a body, people aside.
     pub wall: Option<f32>,
+    /// Something solid knee high, the ground aside: what one falls over.
+    pub low: Option<f32>,
     /// An edge they would go over, or a slope down too steep to stand on.
     pub drop: Option<f32>,
     /// Water too deep to stand in.
@@ -62,7 +64,9 @@ impl World {
         if *t >= *seconds {
             return Vec3::ZERO;
         }
-        let fast = way.normalize_or_zero() * 2.0 * way.length() / *seconds * (1.0 - *t / *seconds);
+        // up to speed in the first fifth, and slowing for the rest
+        let gone = (*t + 0.5 * DT) / *seconds;
+        let fast = way.normalize_or_zero() * 2.0 * way.length() / *seconds * (gone / 0.2).min((1.0 - gone) / 0.8).max(0.0);
         *t += DT;
         fast
     }
@@ -93,8 +97,9 @@ impl World {
             let shape = SharedShape::capsule(line - Vec3::Y * LONG, line + Vec3::Y * LONG, THICK);
             let half = ColliderBuilder::new(shape)
                 .mass(WEIGHT / 2.0)
-                .friction(0.8)
+                .friction(1.0)
                 .restitution(0.0)
+                .contact_skin(0.02)
                 .collision_groups(loose_groups())
                 .user_data(id);
             w.limbs.push(self.physics.insert_collider(half, Some(w.body)));
@@ -199,6 +204,8 @@ impl World {
         }
         let hit = |high: f32| self.first_hit(feet + Vec3::Y * high, way, far + 0.3).map(|h| (h.1 - 0.3).max(0.0));
         sent.wall = [0.6, 1.0, 1.4].into_iter().filter_map(hit).reduce(f32::min);
+        let knees = self.first_hit(feet + Vec3::Y * 0.3, way, far + 0.3);
+        sent.low = knees.filter(|&(name, _)| Some(name) != self.ground.map(|g| self.names[g].as_str())).map(|k| (k.1 - 0.3).max(0.0));
         let mut was = feet.y;
         for k in 1..=(far / STEP) as usize {
             let gone = k as f32 * STEP;

@@ -401,7 +401,9 @@ impl Watch {
             }
             for (b, i) in self.scenery_near(low, high) {
                 let batch = &world.batches[b];
-                let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
+                // a batch moved since it was filed may have lost copies
+                let Some(&model) = batch.instances.get(i) else { continue };
+                let mesh = batch.levels[0].0;
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
                     found.push(batch.name.as_str());
                 }
@@ -595,7 +597,8 @@ impl Watch {
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
         for (batch, i) in self.scenery_near(low, high) {
             let batch = &world.batches[batch];
-            let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
+            let Some(&model) = batch.instances.get(i) else { continue };
+            let mesh = batch.levels[0].0;
             near.push((batch.name.as_str(), mesh, model));
         }
         for (what, mesh, model) in near {
@@ -659,6 +662,18 @@ mod tests {
         let mut world = shelf(Look::Plain);
         world.allow("through", "bough");
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_batch_that_has_lost_copies_since_it_was_looked_over_is_no_trouble() {
+        // the player walks to where the only copy was
+        let mut world = shelf(Look::Plain);
+        world.on_step(|w| {
+            if w.frame == 30 {
+                w.move_batch("bough", Vec::new());
+            }
+        });
+        assert_eq!(run_script(world, "wait 10\nforward 120\nexpect warnings 0"), 0);
     }
 
     #[test]

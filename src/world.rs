@@ -2014,6 +2014,7 @@ impl World {
             // what was struck has been told, and is not struck again
             self.hits.clear();
             self.hush_water();
+            self.hush_cars();
         } else {
             if let Some(hour) = &mut self.hour {
                 if self.day_seconds > 0.0 {
@@ -2608,6 +2609,9 @@ impl World {
         }
         if let Some(sound) = name.strip_prefix("loop.") {
             return self.loop_volume(sound);
+        }
+        if let Some(sound) = name.strip_prefix("pitch.") {
+            return self.pitch(sound);
         }
         match name {
             "frame" => return Some(self.frame as f32),

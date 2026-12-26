@@ -1,0 +1,303 @@
+//! What blows do to a car. It is dented where it is struck, its glass crazes and a lamp breaks, the
+//! motor loses power and smokes, and in the end it stops. `repair_car` puts it right.
+
+use std::f32::consts::{PI, TAU};
+
+use super::*;
+
+/// A change of speed in one step, m/s, that does no harm, and the health each m/s above it takes.
+const SOFT: f32 = 2.5;
+const HARM: f32 = 0.045;
+/// The most a blow pushes the skin in, metres, and how far round the place it does.
+const DEEP: f32 = 0.3;
+const ROUND: f32 = 0.85;
+/// The most puffs of smoke in the air at once, from all cars.
+const PUFFS: usize = 90;
+const BATCH: &str = "car_smoke";
+
+/// Smoke: where it is, how old, and how high it was born.
+pub(crate) struct Puff {
+    at: Vec3,
+    age: f32,
+}
+
+/// 0 to 1, the same for the same place, so that a dent looks crumpled and not moulded.
+fn rough(p: Vec3) -> f32 {
+    ((p.x * 127.1 + p.y * 311.7 + p.z * 74.7).sin() * 43758.547).fract().abs()
+}
+
+/// A small ball with holes all over it, so that what is behind shows through.
+fn puff() -> (Mesh, RgbaImage) {
+    let (around, up) = (10usize, 7usize);
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for j in 0..=up {
+        let lat = PI * j as f32 / up as f32 - PI / 2.0;
+        for i in 0..=around {
+            let lon = TAU * i as f32 / around as f32;
+            let out = Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
+            let lumpy = out * (0.8 + 0.4 * rough(out));
+            vertices.push(Vertex { pos: lumpy.to_array(), normal: out.to_array(), color: [0.12, 0.12, 0.13], uv: [i as f32 / around as f32 * 3.0, j as f32 / up as f32 * 2.0] });
+        }
+    }
+    for j in 0..up {
+        for i in 0..around {
+            let a = (j * (around + 1) + i) as u32;
+            let b = a + around as u32 + 1;
+            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
+        }
+    }
+    let holes = RgbaImage::from_fn(32, 32, |x, y| {
+        let filled = rough(Vec3::new(x as f32, y as f32, 0.5)) < 0.62;
+        image::Rgba([255, 255, 255, if filled { 255 } else { 0 }])
+    });
+    (Mesh::new(vertices, indices, None), holes)
+}
+
+impl World {
+    /// Hurt a car at a place in the world, as a blow of this many m/s would: for what the engine
+    /// does not see strike it, as a falling tree or a hammer. False for no such car.
+    pub fn damage_car(&mut self, name: &str, at: Vec3, speed: f32) -> bool {
+        let Some(i) = self.car_index(name) else { return false };
+        let local = self.physics.bodies[self.cars.list[i].body].position().inverse_transform_point(at);
+        self.hurt(i, local, (speed - SOFT).max(0.0) * HARM);
+        true
+    }
+
+    /// Make a car as it was when new. False for no such car.
+    pub fn repair_car(&mut self, name: &str) -> bool {
+        let Some(i) = self.car_index(name) else { return false };
+        self.cars.list[i].health = 1.0;
+        for (mesh, vertices) in std::mem::take(&mut self.cars.list[i].unhurt) {
+            self.set_vertices(mesh, vertices);
+        }
+        true
+    }
+
+    /// After the physics step: harm from what has just struck car `i`.
+    pub(super) fn car_harm(&mut self, i: usize) {
+        let car = &self.cars.list[i];
+        if car.blow > SOFT {
+            let at = self.struck_where(i);
+            self.hurt(i, at, (car.blow - SOFT) * HARM);
+        }
+        // somebody run down leaves a mark on the bonnet, and no great harm
+        let car = &self.cars.list[i];
+        let pose = *self.physics.bodies[car.body].position();
+        let soft: Vec<(Vec3, f32)> = self
+            .cars
+            .hits
+            .iter()
+            .filter(|h| h.car == car.name && h.speed > 6.0 && self.walkers.iter().any(|w| w.name == h.what))
+            .map(|h| (pose.inverse_transform_point(h.at), (h.speed - 6.0) * 0.006))
+            .collect();
+        for (at, harm) in soft {
+            self.hurt(i, at.clamp(Vec3::new(-0.9, -0.2, -2.2), Vec3::new(0.9, 0.35, 2.2)), harm);
+        }
+    }
+
+    /// Where on car `i`, in its own terms, the blow of this step landed: where something presses
+    /// hardest, or else the side it was pushed from.
+    fn struck_where(&self, i: usize) -> Vec3 {
+        let car = &self.cars.list[i];
+        let body = &self.physics.bodies[car.body];
+        let mut hardest: Option<(f32, Vec3)> = None;
+        for &handle in body.colliders() {
+            for pair in self.physics.narrow_phase.contact_pairs_with(handle) {
+                for manifold in pair.manifolds() {
+                    for point in &manifold.points {
+                        let local = if pair.collider1 == handle { point.local_p1 } else { point.local_p2 };
+                        let at = self.physics.colliders[handle].position() * local;
+                        if point.data.impulse > hardest.map_or(0.0, |h| h.0) {
+                            hardest = Some((point.data.impulse, body.position().inverse_transform_point(at)));
+                        }
+                    }
+                }
+            }
+        }
+        hardest.map_or_else(
+            || {
+                let from = (body.rotation().inverse() * -car.push).normalize_or(Vec3::Z);
+                let out = (0.96 / from.x.abs().max(1e-3)).min(2.2 / from.z.abs().max(1e-3)).min(0.8 / from.y.abs().max(1e-3));
+                from * out
+            },
+            |h| h.1,
+        )
+    }
+
+    /// Take `harm` of a car's health (1 is all of it), at `at` in its own terms.
+    fn hurt(&mut self, i: usize, at: Vec3, harm: f32) {
+        if harm <= 0.0 {
+            return;
+        }
+        let car = &mut self.cars.list[i];
+        car.health = (car.health - harm).max(0.0);
+        let parts: Vec<(usize, Mat4, String)> = car
+            .parts
+            .iter()
+            .filter(|(_, part)| matches!(part, Part::Still | Part::Door(_)))
+            .filter_map(|(name, part)| self.things.iter().find(|t| t.name == *name).map(|t| (t.mesh, car.local(*part), name.clone())))
+            .collect();
+        let deep = (harm * 2.0).min(1.0) * DEEP;
+        // towards the middle of the car
+        let inward = (Vec3::new(0.0, at.y * 0.8, at.z * 0.5) - at).normalize_or(-Vec3::Y);
+        for (mesh, local, name) in parts {
+            let back = local.inverse();
+            let was = self.meshes[mesh].vertices.clone();
+            let mut vertices = was.clone();
+            let glass = name.contains("glass");
+            let lamp = name.ends_with("_lamps") || name.ends_with("_tail");
+            let mut hit = false;
+            for v in &mut vertices {
+                let p = local.transform_point3(Vec3::from_array(v.pos));
+                // lamps break from farther off than tin bends
+                let near = (1.0 - p.distance(at) / if lamp { ROUND * 1.6 } else { ROUND }).max(0.0);
+                if near == 0.0 {
+                    continue;
+                }
+                hit = true;
+                let by = deep * near * near * (0.5 + rough(p));
+                v.pos = back.transform_point3(p + inward * by).to_array();
+                let color = Vec3::from_array(v.color);
+                v.color = if lamp && harm > 0.08 {
+                    [0.015; 3]
+                } else if glass {
+                    // crazed: milky where it was struck
+                    color.lerp(Vec3::new(0.75, 0.8, 0.85), (near * harm * 6.0).min(0.8) * rough(p * 3.0)).to_array()
+                } else {
+                    (color * (1.0 - near * (harm * 3.0).min(0.6) * rough(p * 7.0))).to_array()
+                };
+            }
+            if !hit {
+                continue;
+            }
+            // the light is to show the dents: the faces say again which way they look
+            let mut normals = vec![Vec3::ZERO; vertices.len()];
+            for t in self.meshes[mesh].indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from_array(vertices[t[k] as usize].pos));
+                let face = (b - a).cross(c - a);
+                let face = if face.dot(Vec3::from_array(vertices[t[0] as usize].normal)) < 0.0 { -face } else { face };
+                t.iter().for_each(|&k| normals[k as usize] += face);
+            }
+            for (v, n) in vertices.iter_mut().zip(normals) {
+                if let Some(n) = n.try_normalize() {
+                    v.normal = n.to_array();
+                }
+            }
+            if !self.cars.list[i].unhurt.iter().any(|u| u.0 == mesh) {
+                self.cars.list[i].unhurt.push((mesh, was));
+            }
+            self.set_vertices(mesh, vertices);
+        }
+    }
+
+    /// What smoke is drawn with, made with the first car, before anything is drawn.
+    pub(super) fn car_smoke_ready(&mut self) {
+        if self.batches.iter().any(|b| b.name == BATCH) {
+            return;
+        }
+        let (mut mesh, holes) = puff();
+        mesh.material = Some(self.add_material(holes));
+        let mesh = self.add_mesh(mesh);
+        self.add_batch(Batch { name: BATCH.into(), levels: vec![(mesh, 200.0)], instances: Vec::new(), look: Look::Plain, shadows: false });
+    }
+
+    /// Smoke from whatever is badly hurt, once a step for all cars.
+    pub(super) fn car_smoke(&mut self) {
+        let frame = self.frame;
+        let mut born = Vec::new();
+        for car in &self.cars.list {
+            // a puff every so many steps, the worse off the oftener
+            let every = 2 + (car.health * 24.0) as u64;
+            if car.health < 0.55 && (car.rpm > 0.0 || car.health < 0.25) && frame % every == 0 {
+                let pose = self.physics.bodies[car.body].position();
+                let at = pose * Vec3::new((rough(Vec3::splat(frame as f32)) - 0.5) * 0.9, 0.45, 1.5);
+                born.push(Puff { at, age: 0.0 });
+            }
+        }
+        if born.is_empty() && self.cars.smoke.is_empty() {
+            return;
+        }
+        let wind = Vec3::new(0.35, 0.0, 0.15);
+        for p in &mut self.cars.smoke {
+            p.age += DT;
+            p.at += (Vec3::Y * 0.9 + wind * p.age) * DT;
+        }
+        self.cars.smoke.retain(|p| p.age < 2.2);
+        self.cars.smoke.extend(born);
+        let spare = self.cars.smoke.len().saturating_sub(PUFFS);
+        self.cars.smoke.drain(..spare);
+        let puffs = self.cars.smoke.iter().map(|p| {
+            // swelling, then thinning away
+            let size = (0.1 + p.age * 0.3) * ((2.2 - p.age) / 0.6).min(1.0);
+            Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(p.age * 2.0 + p.at.x * 7.0), p.at)
+        });
+        let puffs = puffs.collect();
+        self.move_batch(BATCH, puffs);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn world() -> World {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 1.0));
+        world.add_car("car", Car::default(), Vec3::new(0.0, 1.0, -100.0), 0.0);
+        world
+    }
+
+    fn drive(world: &mut World, frames: usize, throttle: f32) {
+        world.drive("car", Drive { throttle, ..Default::default() });
+        (0..frames).for_each(|_| world.step(&Input::default()));
+    }
+
+    /// The farthest forward any point of the skin reaches, and how much it has moved in all.
+    fn skin(world: &World) -> (f32, Vec<[f32; 3]>) {
+        let thing = world.things.iter().find(|t| t.name == "car").unwrap();
+        let points: Vec<[f32; 3]> = world.meshes[thing.mesh].vertices.iter().map(|v| v.pos).collect();
+        (points.iter().map(|p| p[2]).fold(f32::MIN, f32::max), points)
+    }
+
+    #[test]
+    fn a_crash_dents_it_where_it_is_struck_and_repair_undoes_it() {
+        let mut world = world();
+        world.add_box("wall", Vec3::new(0.0, 2.0, -40.0), Vec3::new(6.0, 2.0, 0.5), [0.5; 3], false);
+        let new = skin(&world).1;
+        assert_eq!(world.value("car.health"), Some(100.0));
+        drive(&mut world, 400, 1.0);
+        let health = world.value("car.health").unwrap();
+        assert!(health < 80.0, "{health}");
+        let hurt = skin(&world).1;
+        // the nose is bent, the tail is as it was
+        let moved = |front: bool| {
+            new.iter().zip(&hurt).filter(|(a, _)| (a[2] > 1.5) == front && (front || a[2] < -1.5)).map(|(a, b)| Vec3::from_array(*a).distance(Vec3::from_array(*b))).fold(0.0, f32::max)
+        };
+        assert!(moved(true) > 0.05 && moved(false) == 0.0, "front {} back {}", moved(true), moved(false));
+        assert!(world.repair_car("car"));
+        assert_eq!((world.value("car.health"), skin(&world).1 == new), (Some(100.0), true));
+    }
+
+    #[test]
+    fn hurt_it_is_slower_smokes_and_at_last_stops() {
+        let pace = |harm: f32| {
+            let mut world = world();
+            drive(&mut world, 30, 0.0);
+            let nose = world.car("car").unwrap().at * Vec3::new(0.0, 0.0, 2.2);
+            if harm > 0.0 {
+                world.damage_car("car", nose, harm);
+            }
+            drive(&mut world, 180, 1.0);
+            (world.car("car").unwrap().speed, world.value("car.health").unwrap(), world.cars.smoke.len(), world)
+        };
+        let (whole, _, none, _) = pace(0.0);
+        let (hurt, health, smoke, _) = pace(SOFT + 0.7 / HARM);
+        assert!(health < 32.0 && hurt < whole * 0.8 && smoke > 5 && none == 0, "{whole} {hurt} {health} {smoke}");
+        let (dead, health, _, mut world) = pace(SOFT + 1.1 / HARM);
+        assert!(health == 0.0 && dead.abs() < 0.5 && world.value("car.rpm") == Some(0.0), "{dead} {health}");
+        world.repair_car("car");
+        drive(&mut world, 120, 1.0);
+        assert!(world.car("car").unwrap().speed > 4.0);
+    }
+}

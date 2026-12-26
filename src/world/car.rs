@@ -6,6 +6,8 @@
 //! `car.occupied`, `car.wheels`, `car.skid`, `car.facing` and `car.x`.
 
 pub(super) mod model;
+mod damage;
+mod sound;
 
 use std::f32::consts::{PI, TAU};
 
@@ -62,6 +64,8 @@ pub struct Drive {
 pub struct CarState {
     /// Its body: the middle of it, 0.9 m above the ground it stands on.
     pub at: Pose,
+    /// The way its nose points, radians: 0 to +Z, growing to the left, as a walker's.
+    pub facing: f32,
     /// Metres a second the way it faces; less than 0 backwards.
     pub speed: f32,
     /// The engine's turns a minute; 0 with nobody in it.
@@ -72,6 +76,8 @@ pub struct CarState {
     pub wheels: u8,
     /// How much its tyres slide, 0 to 1.
     pub skid: f32,
+    /// 1 as new; at 0 the motor will not go. `damage_car` and `repair_car` change it.
+    pub health: f32,
 }
 
 /// Where somebody sits who is in a car, for a game that poses them.
@@ -110,6 +116,10 @@ pub(crate) struct Cars {
     hits: Vec<CarHit>,
     /// The frame each was last struck, so that one blow is told once.
     struck: BTreeMap<String, u64>,
+    /// Every sound a car makes, by what it is of.
+    sounds: Vec<(String, std::sync::Arc<[f32]>)>,
+    /// The smoke in the air, and whether there has been any.
+    smoke: Vec<damage::Puff>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +150,20 @@ struct Driven {
     speed: f32,
     skid: f32,
     wheels: u8,
+    /// How hard the motor is pulling, 0 to 1.
+    load: f32,
+    /// For the ear: where it was and how it went a step ago, whether it was running, and the frame
+    /// it was last heard to be struck.
+    was: (Vec3, Vec3),
+    running: bool,
+    struck_at: u64,
+    /// 1 as new, 0 and it will not go.
+    health: f32,
+    /// The skins as they were before the first dent.
+    unhurt: Vec<(usize, Vec<Vertex>)>,
+    /// The change of its way that no engine or brake made this step, and which way it was.
+    blow: f32,
+    push: Vec3,
     /// Where it was left standing: nothing moves it until somebody gets in or puts it elsewhere.
     parked: Option<Pose>,
     still: f32,
@@ -256,6 +280,14 @@ impl World {
             speed: 0.0,
             skid: 0.0,
             wheels: 0,
+            load: 0.0,
+            was: (at.translation, Vec3::ZERO),
+            running: false,
+            struck_at: 0,
+            health: 1.0,
+            unhurt: Vec::new(),
+            blow: 0.0,
+            push: Vec3::ZERO,
             parked: None,
             still: 0.0,
             looked: 0.0,
@@ -292,6 +324,8 @@ impl World {
         add(self, "lamps", model::lamps(true, [0.5, 0.52, 0.5]).mesh(Some(metal)), Look::Plain, Part::Still);
         add(self, "tail", model::lamps(false, [0.22, 0.006, 0.004]).mesh(Some(paint)), Look::Plain, Part::Still);
         self.cars.list.push(car);
+        self.car_sounds_named(name);
+        self.car_smoke_ready();
     }
 
     fn car_index(&self, name: &str) -> Option<usize> {
@@ -316,7 +350,7 @@ impl World {
     pub fn car(&self, name: &str) -> Option<CarState> {
         let car = &self.cars.list[self.car_index(name)?];
         let at = *self.physics.bodies[car.body].position();
-        Some(CarState { at, speed: car.speed, rpm: car.rpm, gear: car.gear, wheels: car.wheels, skid: car.skid })
+        Some(CarState { at, facing: yaw_of(at.rotation), speed: car.speed, rpm: car.rpm, gear: car.gear, wheels: car.wheels, skid: car.skid, health: car.health })
     }
 
     /// Drive a car that the player does not: what is given holds until the next call. For the
@@ -477,6 +511,7 @@ impl World {
         }
         self.things.retain(|t| t.body != body);
         self.physics.remove_body(body);
+        self.hush_car(&car.name);
         self.gone.extend(car.parts.into_iter().map(|p| p.0));
     }
 
@@ -637,6 +672,7 @@ impl World {
             (grip, rolling, contact.is_in_contact)
         });
 
+        let frame = self.frame;
         let car = &mut self.cars.list[i];
         car.drive = drive;
         let body = &mut self.physics.bodies[car.body];
@@ -667,14 +703,18 @@ impl World {
         }
         let road = turns(car.gear);
         // the clutch slips at a walk, so the revs rise with the pedal; with nobody in it, it is off
-        let running = car.driver.is_some() || car.asked != Drive::default();
+        let running = car.health > 0.0 && (car.driver.is_some() || car.asked != Drive::default());
         let revs = if running { road.max(IDLE + power * 1600.0).min(REDLINE) } else { 0.0 };
         car.rpm += (revs - car.rpm) * 0.2;
+        car.load = power;
         let curve = (1.0 - ((car.rpm - 3400.0) / 5200.0).powi(2)).max(0.5);
         let mut force = if car.shifting > 0.0 || road >= REDLINE { 0.0 } else { car.spec.torque * curve * ratio(car.gear) * FINAL * 0.85 / WHEEL * power };
         if car.gear < 0 {
             force *= -0.6;
         }
+        // hurt, it pulls less; badly hurt, it misses as well; with nothing left it does not go
+        let misses = car.health < 0.35 && (frame / 14).wrapping_mul(2654435761) % 100 < 30;
+        force *= if running { (0.35 + 0.65 * car.health) * if misses { 0.2 } else { 1.0 } } else { 0.0 };
         // newton seconds a step, at each wheel
         let mut brake = braking * mass * 10.0 * DT / 4.0;
         if power == 0.0 && braking == 0.0 && speed.abs() < 1.0 {
@@ -719,6 +759,12 @@ impl World {
             let (pose, velocity, turning) = (*body.position(), body.linvel(), body.angvel().length());
             let ahead = pose.rotation * Vec3::Z;
             car.speed = velocity.dot(ahead);
+            // a blow shows as a change of its way that no engine or brake could make in a step,
+            // unless it was put somewhere else
+            car.push = velocity - car.was.1;
+            let moved = car.parked.is_none() && pose.translation.distance(car.was.0) < 1.5;
+            car.blow = if moved { car.push.length() } else { 0.0 };
+            car.was = (pose.translation, velocity);
             if car.parked.is_none() {
                 let wheels = car.control.wheels();
                 car.wheels = wheels.iter().filter(|w| w.raycast_info().is_in_contact).count() as u8;
@@ -758,6 +804,11 @@ impl World {
             }
         }
         self.place_parts();
+        for i in 0..self.cars.list.len() {
+            self.car_harm(i);
+            self.car_sounds(i);
+        }
+        self.car_smoke();
     }
 
     fn place_parts(&mut self) {
@@ -779,6 +830,7 @@ impl World {
         Some(match what {
             "speed" => car.speed,
             "rpm" => car.rpm,
+            "health" => (car.health * 100.0).ceil(),
             "gear" => car.gear as f32,
             "occupied" => car.driver.is_some() as u8 as f32,
             "wheels" => car.wheels as f32,

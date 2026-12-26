@@ -114,8 +114,9 @@ pub struct Seat {
     pub turned: f32,
     /// At the wheel, and not one who only rides.
     pub driving: bool,
-    /// How far somebody outside has got hauling them out, 0 sat to 1 on their feet: `floor`,
-    /// `facing` and `turn` go with them, so a pose mixed from sitting to standing by this follows.
+    /// How far out of the seat they are, 0 sat to 1 on their feet: climbing in or out, or hauled
+    /// out by somebody. `floor`, `facing` and `turn` go with them, so a pose mixed from sitting to
+    /// standing by this follows.
     pub hauled: f32,
 }
 
@@ -246,6 +247,15 @@ impl Rider {
     fn seated(&self) -> bool {
         self.local.is_some()
     }
+
+    /// 0 sat to 1 on their feet, of their own accord: climbing in just after `time` starts again in
+    /// the seat, or out once the door has had `ALIGHT` to open.
+    fn stood(&self) -> f32 {
+        match self.out {
+            Some(out) => ((out - ALIGHT) / CLIMB).clamp(0.0, 1.0),
+            None => (1.0 - self.time / CLIMB).clamp(0.0, 1.0),
+        }
+    }
 }
 
 struct Stowed {
@@ -265,6 +275,8 @@ const BOOT: [[f32; 2]; 4] = [[0.42, -1.68], [-0.42, -1.68], [0.42, -1.86], [-0.4
 const STEP_TO: f32 = 0.35;
 const BOARD: f32 = 0.7;
 const ALIGHT: f32 = 0.4;
+/// Seconds over the sill and down into the seat, and the same again out of it.
+const CLIMB: f32 = 0.8;
 /// Seconds it takes to haul somebody out of a seat and onto their feet, and the share of that after
 /// which they are over the sill: until then driving off shakes the hold.
 const HAUL: f32 = 1.8;
@@ -673,16 +685,14 @@ impl World {
         let (name, from, time, door) = (rider.walker.clone(), rider.from, rider.time, rider.door);
         let pose = *self.physics.bodies[car.body].position();
         if time < BOARD {
-            let spot = pose * beside(door);
-            let floor = self.floor_below(spot + Vec3::Y).or_else(|| self.height_at(spot.x, spot.z)).unwrap_or(spot.y - RIDE);
-            let feet = from.lerp(Vec3::new(spot.x, floor + 0.02, spot.z), (time / STEP_TO).min(1.0));
+            let feet = from.lerp(self.stepped(i, door), (time / STEP_TO).min(1.0));
             // turned to face the car
             let side = if door % 2 == 0 { 1.0 } else { -1.0 };
             return self.hold_at(&name, feet, wrapped(yaw_of(pose.rotation) - side * PI / 2.0));
         }
         let local = self.walker_thing(&name).map_or(Mat4::IDENTITY, |t| std::mem::replace(&mut t.local, Mat4::from_scale(Vec3::ZERO)));
         if let Some(rider) = &mut self.cars.list[i].seats[k] {
-            rider.local = Some(local);
+            (rider.local, rider.time) = (Some(local), 0.0);
         }
         self.place_rider(i, k);
     }
@@ -693,7 +703,13 @@ impl World {
         match &mut self.cars.list[i].seats[k] {
             // somebody has hold of them already
             Some(rider) if rider.haul.is_some() => {}
-            Some(rider) if rider.seated() => rider.leaving = true,
+            // half way in, they go back from where they are
+            Some(rider) if rider.seated() => {
+                if rider.out.is_none() && rider.stood() > 0.0 {
+                    rider.out = Some(ALIGHT + rider.stood() * CLIMB);
+                }
+                rider.leaving = true;
+            }
             // not in yet: they think better of it
             _ => self.eject(walker),
         }
@@ -741,7 +757,7 @@ impl World {
         car.boot_time = (car.boot_time - DT).max(0.0);
         let mut heard = Vec::new();
         for (door, open) in car.doors.iter_mut().enumerate() {
-            let by_it = |r: &Rider| r.door == door && (!r.seated() || r.out.is_some() || r.haul.is_some());
+            let by_it = |r: &Rider| r.door == door && (!r.seated() || r.out.is_some() || r.haul.is_some() || r.stood() > 0.0);
             let used = car.seats.iter().flatten().any(by_it) || (door == 4 && car.boot_time > 0.0);
             let was = *open;
             *open = (was + if car.held_open[door] || used { DT } else { -DT } * 3.0).clamp(0.0, 1.0);
@@ -780,9 +796,9 @@ impl World {
         if self.cars.list[i].seats[k].is_none() {
             return;
         }
-        let feet = self.spot_out(i, k);
+        let feet = self.alight_spot(i, k).unwrap_or_else(|| self.spot_out(i, k));
         let yaw = yaw_of(*self.physics.bodies[self.cars.list[i].body].rotation());
-        self.put_out(i, k, feet, yaw);
+        self.put_out(i, k, feet, wrapped(yaw + side(k) * PI / 2.0));
     }
 
     /// Seat `k` empties, and who was in it stands at `feet` facing `yaw`.
@@ -807,19 +823,45 @@ impl World {
     }
 
     /// Where the floor under seat `k`'s rider is, how far round from the car's way they are turned
-    /// and how far hauled out they are: in their seat unless somebody has hold of them.
+    /// and how far out of the seat they are: in it unless they climb in or out, or are hauled.
     fn sat_at(&self, i: usize, k: usize) -> (Vec3, f32, f32) {
         let car = &self.cars.list[i];
         let pose = *self.physics.bodies[car.body].position();
         let seat = seat_at(k) - Vec3::Y * RIDE;
-        let Some(haul) = car.seats[k].as_ref().and_then(|r| r.haul.as_ref()) else { return (pose * seat, 0.0, 0.0) };
-        let u = (haul.time / HAUL).min(1.0);
-        // round to face out of the door, then out over the sill and down onto their feet
-        let turned = side(k) * PI / 2.0 * eased(0.0, OVER_SILL, u);
+        let sat = (pose * seat, 0.0, 0.0);
+        let Some(rider) = car.seats[k].as_ref() else { return sat };
+        let side = side(rider.door);
+        let (u, turned, ground) = if let Some(haul) = &rider.haul {
+            // round to face out of the door, then out over the sill and down onto their feet
+            let u = (haul.time / HAUL).min(1.0);
+            (u, side * PI / 2.0 * eased(0.0, OVER_SILL, u), self.alight_spot(i, k))
+        } else {
+            let u = rider.stood();
+            if u == 0.0 {
+                return sat;
+            }
+            match rider.out {
+                Some(_) => (u, side * PI / 2.0 * eased(0.0, 0.6, u), self.alight_spot(i, k)),
+                // in from where they stepped to, facing the car, and round to the front as they sit
+                None => (u, -side * PI / 2.0 * eased(0.0, 1.0, u), Some(self.stepped(i, rider.door))),
+            }
+        };
+        let ground = ground.unwrap_or_else(|| self.spot_out(i, k));
         let out = eased(0.2, 0.85, u);
-        let sill = pose * Vec3::new(side(k) * model::HALF, seat.y - 0.06, seat.z);
-        let ground = self.by_door(i, k, DRAGGED_TO).unwrap_or_else(|| self.spot_out(i, k));
+        let sill = pose * Vec3::new(side * model::HALF, seat.y - 0.06, seat.z);
         ((pose * seat).lerp(sill, out).lerp(sill.lerp(ground, out), out), turned, u)
+    }
+
+    /// Where one stands to get in by `door`.
+    fn stepped(&self, i: usize, door: usize) -> Vec3 {
+        let spot = *self.physics.bodies[self.cars.list[i].body].position() * beside(door);
+        let floor = self.floor_below(spot + Vec3::Y).or_else(|| self.height_at(spot.x, spot.z)).unwrap_or(spot.y - RIDE);
+        Vec3::new(spot.x, floor + 0.02, spot.z)
+    }
+
+    /// Where one comes out of seat `k` onto their feet: as far from the car as there is room for.
+    fn alight_spot(&self, i: usize, k: usize) -> Option<Vec3> {
+        [DRAGGED_TO, TAKE_HOLD].into_iter().find_map(|out| self.by_door(i, k, out))
     }
 
     /// Where one stands outside to take hold of somebody sat in a car, by that one's own door, and
@@ -838,11 +880,11 @@ impl World {
     pub fn haul_out(&mut self, walker: &str, by: &str) -> bool {
         let Some((i, k)) = self.sat(walker) else { return false };
         let car = &self.cars.list[i];
-        let sat = car.seats[k].as_ref().is_some_and(|r| r.seated() && r.haul.is_none() && r.out.is_none());
+        let sat = car.seats[k].as_ref().is_some_and(|r| r.seated() && r.haul.is_none() && r.out.is_none() && r.stood() == 0.0);
         let open = car.doors[k] > 0.9 && car.speed.abs() < 0.8;
         let Some((spot, _)) = self.at_their_door(walker).filter(|_| sat && open) else { return false };
         let Some(from) = self.walker(by).filter(|w| !w.held).map(|w| self.feet_of(w)) else { return false };
-        if (from - spot).length() > 0.7 || self.sat(by).is_some() || self.by_door(i, k, DRAGGED_TO).is_none() {
+        if (from - spot).length() > 0.7 || self.sat(by).is_some() {
             return false;
         }
         self.let_go(by);
@@ -885,7 +927,7 @@ impl World {
             return;
         }
         if u >= 1.0 {
-            let feet = self.by_door(i, k, DRAGGED_TO).unwrap_or_else(|| self.spot_out(i, k));
+            let feet = self.alight_spot(i, k).unwrap_or_else(|| self.spot_out(i, k));
             return self.put_out(i, k, feet, wrapped(yaw + side(k) * PI / 2.0));
         }
         self.place_rider(i, k);
@@ -1261,7 +1303,7 @@ impl World {
         let car = &self.cars.list[i];
         let mut drive = car.asked;
         drive.horn |= car.honk > 0.0;
-        if self.controls.on && car.seats[0].as_ref().is_some_and(|d| d.walker == "player" && d.seated()) {
+        if self.controls.on && car.seats[0].as_ref().is_some_and(|d| d.walker == "player" && d.seated() && d.stood() == 0.0) {
             let any = |keys: &[String]| keys.iter().any(|k| self.held(k));
             let pedals = any(&self.controls.gas) as i8 as f32 - any(&self.controls.brake) as i8 as f32;
             drive.throttle = (drive.throttle + input.forward + pedals).clamp(-1.0, 1.0);
@@ -1411,8 +1453,8 @@ impl World {
             for k in 0..4 {
                 let car = &mut self.cars.list[i];
                 let Some(rider) = &mut car.seats[k] else { continue };
+                rider.time += DT;
                 if !rider.seated() {
-                    rider.time += DT;
                     self.step_in(i, k);
                     continue;
                 }
@@ -1432,7 +1474,7 @@ impl World {
                 if rider.leaving && car.speed.abs() < 0.6 {
                     let out = rider.out.unwrap_or(0.0) + DT;
                     (rider.out, rider.door) = (Some(out), k);
-                    if out >= ALIGHT {
+                    if out >= ALIGHT + CLIMB {
                         self.leave(i, k);
                         continue;
                     }
@@ -1558,7 +1600,7 @@ mod tests {
         play(&mut world, Input { jump: true, ..Default::default() }, 180);
         assert!(get(&world, "car.speed").abs() < 0.5, "the handbrake: {}", get(&world, "car.speed"));
         tap(&mut world, "KeyE");
-        play(&mut world, Input::default(), 90);
+        play(&mut world, Input::default(), 150);
         assert_eq!(get(&world, "player.driving"), 0.0);
         assert!(world.walker_motion("player").unwrap().grounded);
         let off = Vec2::new(get(&world, "player.x") - get(&world, "car.x"), get(&world, "player.z") - get(&world, "car.z")).length();
@@ -1711,12 +1753,18 @@ mod tests {
         assert!(world.seat("player").is_none(), "not sat down yet");
         play(&mut world, Input::default(), 20);
         assert!(get(&world, "car.door_fl") > 0.5);
-        play(&mut world, Input::default(), 70);
-        assert!(world.seat("player").is_some_and(|s| s.driving) && get(&world, "car.door_fl") == 0.0);
+        // over the sill and down into the seat by degrees, and the car goes nowhere meanwhile
+        play(&mut world, GO, 40);
+        assert!(world.seat("player").is_some_and(|s| s.hauled > 0.1 && s.hauled < 0.9), "climbing in");
+        assert!(get(&world, "car.speed").abs() < 0.1);
+        play(&mut world, Input::default(), 80);
+        assert!(world.seat("player").is_some_and(|s| s.driving && s.hauled == 0.0) && get(&world, "car.door_fl") == 0.0);
         tap(&mut world, "KeyE");
         play(&mut world, Input::default(), 10);
         assert!(get(&world, "car.door_fl") > 0.0 && get(&world, "player.driving") == 1.0, "the door first");
-        play(&mut world, Input::default(), 90);
+        play(&mut world, Input::default(), 40);
+        assert!(world.seat("player").is_some_and(|s| s.hauled > 0.1 && s.hauled < 0.9), "climbing out");
+        play(&mut world, Input::default(), 60);
         assert!(get(&world, "player.driving") == 0.0 && get(&world, "car.door_fl") == 0.0);
         assert!(world.door_near("player").is_some_and(|(car, door, open)| car == "car" && door == "fl" && !open));
         for door in ["fl", "fr", "rl", "rr", "back"] {

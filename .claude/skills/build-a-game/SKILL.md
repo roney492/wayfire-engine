@@ -201,6 +201,8 @@ world.on_step(|world| {
   fixed things and other doors, so keep its swing clear. `swing(name, speed)` sets it going; it slows by
   itself and, arriving slowly at an end, stays. `swung(name)` is `(radians from shut, radians a second)`,
   `"name.swung"` in a script is degrees. `move_thing` puts it back where a save had it.
+- `lock(name, true)` on a shut door: it is neither pushed nor swung until `lock(name, false)`.
+- A shower, a tap or steam: `add_spray(name, mesh, look, Spray { .. })`, then `set_spray(name, on)`.
 - `first_hit(from, toward, reach)` says what is in front of someone, for an action list.
 - `world.lamps.push(Lamp { at, color, reach, room, sky })`: `color` is linear light a metre off, `room` the box
   (low, high) outside which the lamp lights nothing, and `sky` the share of the sky's light left in that box.

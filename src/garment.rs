@@ -45,6 +45,29 @@ impl Mesh {
         }
         made
     }
+
+    /// The triangles of a character whose three corners `keep` says yes to, loose hair and all, with
+    /// the bones that pull them: a head on its own, or a pair of hands. `keep` is given each vertex
+    /// as the mesh was made and the bone that pulls it most.
+    pub fn part(&self, keep: impl Fn(&Vertex, usize) -> bool) -> Mesh {
+        let mut made = Mesh::new(Vec::new(), Vec::new(), self.material);
+        let at: Vec<Option<u32>> = (self.vertices.iter().zip(&self.pulled))
+            .map(|(v, pulled)| {
+                let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);
+                keep(v, pulled.bones[most] as usize).then(|| {
+                    made.vertices.push(*v);
+                    made.pulled.push(*pulled);
+                    made.vertices.len() as u32 - 1
+                })
+            })
+            .collect();
+        for three in self.indices.chunks_exact(3) {
+            if let [Some(a), Some(b), Some(c)] = [three[0], three[1], three[2]].map(|i| at[i as usize]) {
+                made.indices.extend([a, b, c]);
+            }
+        }
+        made
+    }
 }
 
 #[cfg(test)]
@@ -68,5 +91,11 @@ mod tests {
         let two = body.garment(&[&|v, _| Some(grown(v)), &|v, bone| (bone == 2).then_some(v)]);
         assert_eq!((two.vertices.len(), two.indices.len()), (24 + 12, 36 + 6));
         assert!(two.indices[36..].iter().all(|&i| two.pulled[i as usize].bones[1] == 2));
+        // a part is cut out with its hair and its pulls as they are: here what the upper bone holds
+        body.pulled.iter_mut().for_each(|p| p.hair = 0.5);
+        body.material = Some(3);
+        let top = body.part(|_, bone| bone == 2);
+        assert_eq!((top.vertices.len(), top.indices.len(), top.material), (12, 6, Some(3)));
+        assert!(top.pulled.iter().all(|p| p.hair == 0.5 && p.bones[1] == 2) && top.vertices.iter().all(|v| v.pos[1] > 0.0));
     }
 }

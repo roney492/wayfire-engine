@@ -329,6 +329,9 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
+| `Mesh::turned(&rings, square, color)`, `Mesh::sculpted(&clay, blend, cell, color)`, `mesh.part(keep)` | a tub or basin, oval to nearly rectangular; a soft body round a skeleton with its pulls for `Skin::new`; a skinned character's head or hands on their own |
+| `add_spray("shower", mesh, look, spray)`, `set_spray("shower", true)` | drops or puffs let go from one place over and over: a shower, a tap, a kettle's steam |
+| `lock("door", true)` | a shut door that is neither pushed nor swung until it is unlocked |
 | `add_drawer("desk", mesh, at)`, `add_cupboard("larder", mesh, hinge, depth)`, `add_furniture("cabinet", &parts, at)` | a drawer that slides out, a door with room behind it, or a model whose parts are named `drawer` and `door` made into them (`load_parts`) |
 | `set_open(name, true)`, `opened(name)`, `container_ahead("player")`, `put_in("player", name)`, `take_out("player", name)`, `stow(name, "hammer")`, `contents(name)` | open and shut it, put what is held inside and take it out again; what is inside rides with the drawer |
 | `containers_state()`, `set_containers_state(&state)` | how far each stands open and what is in it, as one string for a save |

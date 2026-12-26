@@ -14,6 +14,7 @@ mod hand_pose;
 mod hands;
 mod hud;
 mod live;
+mod refine;
 mod render;
 mod report;
 mod scenery;

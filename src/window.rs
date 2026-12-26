@@ -825,9 +825,11 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, events: &ActiveEventLoop) {
         let Some(window) = self.screen.as_ref().and_then(|s| s.window.clone()) else { return };
-        // minimised, nothing is drawn or heard and the world stands still, after one step in which
-        // the game can see that the focus has gone
-        let away = self.build.is_none() && window.is_minimized() == Some(true);
+        // minimised or not in front, nothing is drawn or heard and the world stands still, after one
+        // step in which the game can see that the focus has gone: a game drawing flat out behind other
+        // windows heats a laptop for nobody. A check run plays on whatever has the focus.
+        let behind = self.stop_after.is_none() && !window.has_focus();
+        let away = self.build.is_none() && (window.is_minimized() == Some(true) || behind);
         if away != self.away {
             self.away = away;
             events.set_control_flow(if away { ControlFlow::Wait } else { ControlFlow::Poll });

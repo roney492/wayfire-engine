@@ -2213,7 +2213,8 @@ mod tests {
         let red = |f: &Frame, x: usize, y: usize| i32::from(f.rgba[4 * (y * 320 + x)]);
         let (before, after) = (red(&clear, 160, 90), red(&seen, 160, 90));
         assert!(after < before - 10 && after > before / 5, "greyed, not hidden: {before} {after}");
-        assert_eq!(red(&clear, 188, 62), red(&seen, 188, 62), "the sheet's corner shows");
+        // a card drawn in software may round one step of colour otherwise
+        assert!((red(&clear, 188, 62) - red(&seen, 188, 62)).abs() <= 1, "the sheet's corner shows");
     }
 
     #[test]

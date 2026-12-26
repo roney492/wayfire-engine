@@ -38,6 +38,7 @@ mod wrists;
 pub use assets::{Part, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
+pub use hand_pose::HandPose;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
 pub use rapier3d::glamx as math;
@@ -46,6 +47,7 @@ pub use render::{Renderer, Stats};
 pub use scenery::Solid;
 pub use script::run_script;
 pub use skin::{Bone, Clip, Skin};
+pub use wrists::Wrist;
 pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
 pub use handover::Handover;
 pub use struggle::{Struggle, Throes};

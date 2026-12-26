@@ -390,10 +390,23 @@ impl Terrain {
         .normalize()
     }
 
-    /// How much of a crag the ground is at a grid point: none where one can stand, so that what is
-    /// stood on is drawn where it is.
+    /// How much of a crag the ground is at a grid point: none if one can stand on any of the six
+    /// triangles that meet there, so that what is stood on is drawn where it is.
     fn steep(&self, i: isize, j: isize) -> f32 {
-        let t = ((HANDS.to_radians().cos() - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
+        let at = |x: isize, z: isize| self.grid(i + x, j + z);
+        let (mid, east, west, south, north) = (at(0, 0), at(1, 0), at(-1, 0), at(0, 1), at(0, -1));
+        let (beside, across) = (at(-1, 1), at(1, -1));
+        let rises = [
+            (east - mid, south - mid),
+            (mid - west, beside - west),
+            (south - beside, south - mid),
+            (across - north, mid - north),
+            (east - mid, east - across),
+            (mid - west, mid - north),
+        ];
+        let least = rises.iter().map(|(x, z)| x * x + z * z).fold(f32::MAX, f32::min);
+        let up = self.cell / (self.cell * self.cell + least).sqrt();
+        let t = ((HANDS.to_radians().cos() - up) / 0.12).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -3105,6 +3118,26 @@ mod tests {
                 assert!((told - drawn).abs() < 0.01, "at {x} {z}: told {told}, drawn {drawn}");
             }
         }
+        // and what one can stand on is drawn where it is, to half a metre from a face, which bulges
+        let ground = Terrain::from_fn(64, 2.0, |x, z| (x * 0.21).sin() * 3.0 + (z * 0.17 + x * 0.1).cos() * 5.0 + (x * 0.8).max(0.0));
+        let (mut stood, mut broken) = (0, 0);
+        for k in 0..4000 {
+            let (x, z) = ((k as f32 * 0.377) % 120.0 - 60.0, (k as f32 * 0.719) % 120.0 - 60.0);
+            let slope = |x: f32, z: f32| {
+                let h = |x: f32, z: f32| ground.height_at(x, z);
+                let rise = Vec2::new(h(x + 0.01, z) - h(x - 0.01, z), h(x, z + 0.01) - h(x, z - 0.01));
+                (rise.length() / 0.02).atan().to_degrees()
+            };
+            let off = (ground.drawn_at(x, z, true) - ground.height_at(x, z)).abs();
+            let round = (0..9).map(|k| ((k % 3) as f32 * 0.5 - 0.5, (k / 3) as f32 * 0.5 - 0.5));
+            if round.into_iter().all(|(a, b)| slope(x + a, z + b) < HANDS - 1.0) {
+                stood += 1;
+                assert!(off < 0.01, "at {x} {z} what is stood on is drawn {off} off");
+            } else if off > 0.1 {
+                broken += 1;
+            }
+        }
+        assert!(stood > 1000 && broken > 100, "{stood} {broken}");
         // every cell is there both ways, and drawn plain it costs no more than before
         assert_eq!(mesh.chunks.iter().map(|c| c.coarse.len()).sum::<usize>(), 64 * 64 * 6);
         assert!(mesh.chunks.iter().any(|c| c.indices.len() > c.coarse.len()));

@@ -346,22 +346,21 @@ impl Terrain {
         (at + normal * push, much, normal, 1.0 + (lumps * 1.1).clamp(-0.45, 0.25) * much)
     }
 
-    /// See `World::relief_at`. `fine` cells are drawn in pieces; else a cell is its two triangles,
-    /// moved only at their corners.
+    /// See `World::relief_at`. Taken on the same triangles as are drawn: the pieces of a cut cell
+    /// when `fine`, else the cell's own two, moved only at their corners.
     fn relief(&self, x: f32, z: f32, fine: bool) -> f32 {
-        let (u, v) = ((x + self.half()) / self.cell, (z + self.half()) / self.cell);
-        let off = |u: f32, v: f32| {
+        let cut = if fine { self.cell.round().max(1.0) } else { 1.0 };
+        let top = self.cells as f32 * cut - 0.001;
+        let u = ((x + self.half()) / self.cell * cut).clamp(0.0, top);
+        let v = ((z + self.half()) / self.cell * cut).clamp(0.0, top);
+        let (i, j) = (u.floor(), v.floor());
+        let (a, b) = (u - i, v - j);
+        let off = |i: f32, j: f32| {
+            let (u, v) = (i / cut, j / cut);
             let (drawn, _, normal, _) = self.crag(u, v);
             let (x, z) = (u * self.cell - self.half(), v * self.cell - self.half());
             (drawn - Vec3::new(x, self.height_at(x, z), z)).dot(normal)
         };
-        if fine {
-            return off(u, v);
-        }
-        let top = self.cells as f32 - 0.001;
-        let (u, v) = (u.clamp(0.0, top), v.clamp(0.0, top));
-        let (i, j) = (u.floor(), v.floor());
-        let (a, b) = (u - i, v - j);
         if a + b <= 1.0 {
             let near = off(i, j);
             near + (off(i + 1.0, j) - near) * a + (off(i, j + 1.0) - near) * b

@@ -295,14 +295,14 @@ mod tests {
             world.set_bones("crowd", vec![Mat4::IDENTITY; crate::render::POSABLE + 1]);
             world
         };
-        assert_eq!(super::run_file(world(), &script, false), 1, "a warning nobody accepted");
-        assert_eq!(super::run_file(world(), &script, true), 0);
+        assert_eq!(super::run_file(world(), &script, false, true), 1, "a warning nobody accepted");
+        assert_eq!(super::run_file(world(), &script, true, true), 0);
         assert_eq!(std::fs::read_to_string(folder.join("crowd.warnings")).unwrap(), "posed\n");
-        assert_eq!(super::run_file(world(), &script, false), 0, "accepted");
+        assert_eq!(super::run_file(world(), &script, false, true), 0, "accepted");
         // a script that judges its warnings is left to do so
         std::fs::remove_file(folder.join("crowd.warnings")).unwrap();
         std::fs::write(&script, "wait 3\nexpect warnings 1\n").unwrap();
-        assert_eq!(super::run_file(world(), &script, false), 0);
+        assert_eq!(super::run_file(world(), &script, false, true), 0);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -512,8 +512,9 @@ pub fn run_script(world: World, text: &str) -> i32 {
 
 /// `run_script` for a script in a file, where a warning fails the run too: one that is not listed
 /// in the file of the same name ending `.warnings`, unless the script has an `expect warnings` of
-/// its own and so judges them itself. With `accept` what this run warns of is written there.
-pub(crate) fn run_file(world: World, path: &Path, accept: bool) -> i32 {
+/// its own and so judges them itself. With `accept` what this run warns of is written there. Without
+/// `pictures`, `look` and `shot` are skipped.
+pub(crate) fn run_file(world: World, path: &Path, accept: bool, pictures: bool) -> i32 {
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
         Err(e) => {
@@ -530,7 +531,7 @@ pub(crate) fn run_file(world: World, path: &Path, accept: bool) -> i32 {
     };
     let judged = steps.iter().any(|s| matches!(s, Step::Expect { name, .. } if name.starts_with("warnings")));
     let mut found = BTreeSet::new();
-    let code = play_noting(world, steps, &mut found);
+    let code = play_noting(world, steps, &mut found, pictures);
     let list = path.with_extension("warnings");
     if accept {
         let lines: String = found.iter().map(|w| format!("{w}\n")).collect();
@@ -566,10 +567,10 @@ fn named(kind: &str, rest: &str) -> String {
 
 /// `run_script` for steps that may still be on their way, as those of `--live` are.
 pub(crate) fn play(world: World, steps: impl IntoIterator<Item = Step>) -> i32 {
-    play_noting(world, steps, &mut BTreeSet::new())
+    play_noting(world, steps, &mut BTreeSet::new(), true)
 }
 
-fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &mut BTreeSet<String>) -> i32 {
+fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &mut BTreeSet<String>, pictures: bool) -> i32 {
     // Only pictures need the graphics card, so a physics-only script stays small.
     let mut renderer: Option<Renderer> = None;
     let mut as_window: Option<Renderer> = None;
@@ -665,6 +666,8 @@ fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &
                     thought.push_front(Step::Play(Input::default(), Vec::new(), 1));
                 }
             }
+            Step::Look if !pictures => say!("skipped frame={} look", world.frame),
+            Step::Shot(file, ..) if !pictures => say!("skipped frame={} shot file={file}", world.frame),
             Step::Look => {
                 let Some(r) = drawing(&mut renderer, 1) else { return 2 };
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));

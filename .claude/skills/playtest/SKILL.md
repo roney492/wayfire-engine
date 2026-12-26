@@ -28,6 +28,15 @@ A mistake is something the engine names and goes round: an `error:` line on stde
 `done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
 **A warning fails a run of a script file** unless the script has an `expect warnings` of its own, or the warning is listed in the file beside it ending `.warnings` (`--run walk.txt --accept` writes that list; read what it accepts). `wayfire test` runs `test.txt` and every `scripts/*.txt`.
 
+`wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]` builds once and runs the scripts
+several at a time (6 on six cores or more, about 450 MB each), longest first, with `look` and `shot` skipped, so no
+graphics card is used; `--run FILE --no-pictures` does the same to one script, with the same `state=`. It prints a
+line for each script and why a failed one failed; all that was said is in `target/wayfire-test/`. `--pictures` takes
+the pictures too, one such script at a time: run it before merging, since skipped pictures are pictures nobody saw.
+`--changed` runs only the scripts that cover what differs from the last commit. A script says so among its first
+lines, `# covers: farm chop`, naming source files under `src` without `.rs`; a changed file that no script covers,
+or an uncommitted change to the engine, runs them all. Leave core files out of every `covers` line.
+
 ## A live world
 
 With the `wayfire` MCP server (from the game's `.mcp.json` or the Wayfire plugin) the world stays loaded between

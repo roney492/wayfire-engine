@@ -1232,14 +1232,23 @@ impl World {
             .map(|w| {
                 let (climbing, swimming) = (w.climbing.is_some(), self.swimming(&w.name).is_some());
                 let middle = self.physics.bodies[w.body].translation();
-                let limbs = if climbing || swimming {
+                let own = self.held_limbs(w);
+                // (one held in a pose with no capsules of its own is where `set_limbs` says)
+                let limbs = if climbing || swimming || w.held && own.is_empty() {
                     w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
                 } else {
-                    self.held_limbs(w)
+                    own
                 };
                 Person { name: &w.name, feet: self.feet_of(w), to: w.steer.to, held: w.held, climbing, swimming, limbs }
             })
             .collect()
+    }
+
+    /// What the parts of the posed character of this name are in as they are now: things, and
+    /// other bodies for hands, forearms and the head, by the rules a script run warns by. For a
+    /// test that goes through poses and asks of each.
+    pub fn contacts(&self, name: &str) -> Vec<crate::Contact> {
+        crate::watch::Watch::default().contacts(self, name)
     }
 
     /// The names of what turns on a hinge.

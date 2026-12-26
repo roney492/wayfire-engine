@@ -39,6 +39,7 @@ pub use skin::{Bone, Clip, Skin};
 pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
 pub use water::Splash;
 pub use ways::Ways;
+pub use watch::Contact;
 pub use weather::{Weather, Worn};
 pub use world::{Batch, Camera, Controls, DT, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Steer, Surface, Swim, Terrain, Vertex, World};
 

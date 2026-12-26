@@ -20,7 +20,9 @@ use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
 mod hold;
+mod mover;
 mod swim;
+pub use mover::{Mover, Stride};
 pub use swim::Swim;
 
 /// Metres between two people within which they are kept apart by `beside`.

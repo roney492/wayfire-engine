@@ -144,6 +144,45 @@ impl Mesh {
         mesh
     }
 
+    /// A round thing turned about +Y, as on a potter's wheel: `outline` goes from the bottom up, as
+    /// (radius, height). One that goes up the outside, over the rim and down the inside is hollow: a
+    /// pot, a cup, a plate.
+    pub fn lathe(outline: &[(f32, f32)], color: [f32; 3]) -> Mesh {
+        const SIDES: u32 = 20;
+        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
+        for band in outline.windows(2) {
+            let ((r0, y0), (r1, y1)) = (band[0], band[1]);
+            // each band has corners of its own, so that an edge of the outline stays sharp
+            let from = mesh.vertices.len() as u32;
+            for s in 0..=SIDES {
+                let (sin, cos) = (std::f32::consts::TAU * s as f32 / SIDES as f32).sin_cos();
+                let n = Vec3::new(cos * (y1 - y0), r0 - r1, sin * (y1 - y0)).normalize_or(Vec3::Y);
+                for (r, y) in [(r0, y0), (r1, y1)] {
+                    let uv = [s as f32 / SIDES as f32, -y];
+                    mesh.vertices.push(Vertex { pos: [cos * r, y, sin * r], normal: n.to_array(), color, uv });
+                }
+            }
+            for s in 0..SIDES {
+                let a = from + s * 2;
+                mesh.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+            }
+        }
+        mesh
+    }
+
+    /// This mesh with another on it, as that lies at `at`: a handle on a pot, a head on a haft. All is
+    /// drawn with this one's picture.
+    pub fn with(mut self, other: Mesh, at: Pose) -> Mesh {
+        let from = self.vertices.len() as u32;
+        self.vertices.extend(other.vertices.iter().map(|v| Vertex {
+            pos: (at * Vec3::from_array(v.pos)).to_array(),
+            normal: (at.rotation * Vec3::from_array(v.normal)).to_array(),
+            ..*v
+        }));
+        self.indices.extend(other.indices.iter().map(|i| from + i));
+        self
+    }
+
     /// An upright capsule; with `half` zero it is a ball.
     pub fn capsule(half: f32, radius: f32, color: [f32; 3]) -> Mesh {
         const SEGMENTS: u32 = 20;

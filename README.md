@@ -282,7 +282,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
-| `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room, throw it (the heavier the less far: `throw_energy`), or drop it |
+| `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
+| `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room (on the table or shelf the player looks down at), throw it (the heavier the less far: `throw_energy`), or drop it |
 | `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
 | `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
 | `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |

@@ -83,7 +83,7 @@ world.can_pick_up("crate");                       // loose, at most 60 kg and 1.
 world.on_step(|w| {
     if w.pressed("KeyF") {
         if w.holding("player").is_some() {
-            w.put_down("player");                 // false if there is no room
+            w.put_down("player");                 // on the table or shelf looked down at; false if no room
         } else if let Some(name) = w.within_reach("player").map(String::from) {
             w.pick_up("player", &name);
         }

@@ -115,10 +115,14 @@ impl Held {
     }
 }
 
-/// From one pose to another, `up` of the way in height and `along` over the ground.
-fn part(from: Pose, to: Pose, along: f32, up: f32) -> Pose {
+/// `s` of the way from one pose to another: what goes up rises and then goes over, what goes down
+/// goes over first, and either way it is lifted clear of what it stood on: off a counter or onto it.
+fn part(from: Pose, to: Pose, s: f32) -> Pose {
+    let (lead, lag) = (smooth(s * 1.6), smooth((s - 0.375) * 1.6));
+    let (along, up) = if to.translation.y > from.translation.y { (lag, lead) } else { (lead, lag) };
     let mut at = from.translation.lerp(to.translation, along);
     at.y = from.translation.y + (to.translation.y - from.translation.y) * up;
+    at.y += (s.clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0) * 0.07;
     Pose::from_parts(at, from.rotation.slerp(to.rotation, along))
 }
 
@@ -223,7 +227,8 @@ impl World {
         let chest = feet + Vec3::Y * 1.2;
         let line = centre - chest;
         let blocked = self.first_hit(chest, line, line.length()).is_some_and(|(hit, d)| hit != name && d < line.length() - size.max_element());
-        (!blocked).then_some(far.max(0.0))
+        // of two as near, such as plates in a pile, the upper one
+        (!blocked).then_some(far.max(0.0) - to.y * 0.25)
     }
 
     /// `who` takes `name` in their hands. False if they cannot from where they are.
@@ -267,12 +272,41 @@ impl World {
         Some(h.grips.map(|(point, out)| (at * point, at.rotation * out)))
     }
 
+    /// Where the player is looking down at a table or a shelf, if what they hold can go just there.
+    fn place_seen(&self, h: &Held, holder: RigidBodyHandle, feet: Vec3, facing: f32) -> Option<Pose> {
+        let pitch = self.camera.pitch;
+        if h.who != "player" || pitch > -0.35 {
+            return None;
+        }
+        let way = ahead(facing) * pitch.cos() + Vec3::Y * pitch.sin();
+        let others = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && !self.in_hands(co);
+        let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&others));
+        let eye = feet + Vec3::Y * 1.55;
+        let (_, hit) = queries.cast_ray_and_get_normal(&Ray::new(eye, way), 2.2, true)?;
+        let point = eye + way * hit.time_of_impact;
+        // a surface to stand on, within an arm's length: not the floor, which is what the rest is for
+        if hit.normal.y < 0.8 || point.y - feet.y < 0.2 || Vec2::new(point.x - feet.x, point.z - feet.z).length() > 1.3 {
+            return None;
+        }
+        let mut at = h.at(feet, facing, NEAR, 0.0);
+        let off = point - at * h.middle;
+        at.translation += Vec3::new(off.x, 0.0, off.z);
+        [0.004, 0.012, 0.05].into_iter().find_map(|over| {
+            at.translation.y = point.y + h.half.y + over - (at.rotation * h.middle).y;
+            (!self.load_blocked(h.body, holder, at, true)).then_some(at)
+        })
+    }
+
     /// Where what `who` holds would be if they set it down now: upright, in front of them, clear of
-    /// everything. None if there is no room, or they hold nothing. Save a held thing as being here.
+    /// everything; on what a player looks down at, if it can go there. None if there is no room, or
+    /// they hold nothing. Save a held thing as being here.
     pub fn put_place(&self, who: &str) -> Option<Pose> {
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let w = self.walker(who)?;
         let feet = self.feet_of(w);
+        if let Some(at) = self.place_seen(h, w.body, feet, w.facing) {
+            return Some(at);
+        }
         let chest = feet + Vec3::Y * 1.2;
         for further in [0.1, 0.35, 0.6] {
             for aside in [0.0, 0.6, -0.6, 1.2, -1.2] {
@@ -483,9 +517,7 @@ impl World {
             Doing::Lift(t) => {
                 let t = t + DT;
                 h.doing = if t < LIFT { Doing::Lift(t) } else { Doing::Carry };
-                let s = t / LIFT;
-                // up first, then in
-                part(h.from, h.at(feet, face, NEAR, high), smooth(s), smooth((s * 1.6).min(1.0)))
+                part(h.from, h.at(feet, face, NEAR, high), t / LIFT)
             }
             Doing::Carry => h.at(feet, face, NEAR, high),
             Doing::Lower(t, to) => {
@@ -496,9 +528,7 @@ impl World {
                     return false;
                 }
                 h.doing = Doing::Lower(t, to);
-                let s = t / LOWER;
-                // out first, then down
-                part(h.from, to, smooth((s * 1.6).min(1.0)), smooth(s))
+                part(h.from, to, t / LOWER)
             }
             Doing::Wind(t, way) => {
                 let t = t + DT;

@@ -15,6 +15,9 @@
 //!
 //! `wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]`:
 //! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
+//!
+//! `wayfire bench [SCRIPT.txt] [--sizes WxH,WxH] [..] [cargo build arguments]`: frame time and fps of the
+//! game as a table (the engine's `bench.rs`).
 
 mod game;
 mod new;
@@ -45,6 +48,7 @@ fn main() {
         Some("soak") => std::process::exit(soak(args.collect())),
         Some("new") => std::process::exit(start(args.collect())),
         Some("test") => std::process::exit(test(&args.collect::<Vec<_>>())),
+        Some("bench") => std::process::exit(bench(args.collect())),
         _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
@@ -102,6 +106,35 @@ fn soak(args: Vec<String>) -> i32 {
         println!("{}", part["text"].as_str().unwrap_or_default());
     }
     i32::from(!clean)
+}
+
+/// `wayfire bench`: build the game of this folder and have it time itself with `--bench`. A script and
+/// the options go to the game, the rest to cargo.
+fn bench(args: Vec<String>) -> i32 {
+    let (mut game, mut build) = (vec!["--bench".to_string()], Vec::new());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if ["--sizes", "--msaa", "--shadows", "--scale", "--graphics"].contains(&arg.as_str()) {
+            game.push(arg);
+            game.extend(args.next());
+        } else if arg.ends_with(".txt") {
+            game.push(arg);
+        } else if arg != "--" {
+            build.push(arg);
+        }
+    }
+    // kept to the end, as it removes the copy of the game it made
+    let mut games = Games::new(build);
+    let ran = games.built().and_then(|(program, _)| {
+        std::process::Command::new(program).args(&game).status().map_err(|e| format!("cannot start the game: {e}"))
+    });
+    match ran {
+        Ok(status) => status.code().unwrap_or(1),
+        Err(e) => {
+            eprintln!("{e}");
+            2
+        }
+    }
 }
 
 const TEST: &str = "wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]";
@@ -315,7 +348,7 @@ fn why(told: &str) -> Vec<&str> {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    eprintln!("usage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]");
     std::process::exit(2);
 }
 

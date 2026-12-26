@@ -163,6 +163,39 @@ walkers face, text and rectangles on screen, lamps, `set_loop`s, every sound of 
 Not in it: what the game was made with (colours, pictures, meshes it has not changed) and a camera a script has
 placed. It is for comparing runs made by one version of the engine.
 
+## Frame time and fps
+
+One command times any game built on the engine while its world moves, and prints one table:
+
+```sh
+wayfire bench                                            # in the game's folder
+cargo run --release --example valley -- --bench          # the same, here
+wayfire bench --sizes 1280x720,1920x1080 --shadows off,low,high --msaa 1,4
+```
+
+Each row has the milliseconds of a simulation step (physics, `on_step`, posing, with no script watchers) and of
+a whole frame, its 95th and 99th percentile and worst, and fps; vsync caps none of it. With no settings asked
+for, the game is timed at 1920x1080, 1280x720 and 2560x1440, and at the first size with one thing changed: MSAA 1,
+shadows low, shadows off, render scale 0.5, low graphics. `--sizes`, `--msaa`, `--shadows`, `--scale` and
+`--graphics` take lists, and every combination is timed.
+
+With no `bench.txt` the world runs for a second and is then timed for 600 frames while the camera goes once
+round. A `bench.txt` in the game's folder says what to time instead, and what it must keep to:
+
+```text
+# bench.txt
+wait 120
+bench forward 600           # or `bench around 600`, `bench wait 600`
+expect step_ms < 4
+expect frame_ms < 16.7      # judged at the first size
+```
+
+Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
+the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
+
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`; the default is 4,
+`Shadows::High`, 1.0), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5"` sets it for one run.
+
 ## The valley
 
 <p align="center">
@@ -435,6 +468,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `print` | position, grounded, clip count, and what the game reports |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
+| `bench forward 600`, `bench around 600` | play those frames live, a step and a picture each, and time them; `around` turns the camera once round. Then `expect` knows `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms` and `fps` (see [Frame time and fps](#frame-time-and-fps)) |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |

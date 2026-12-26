@@ -973,11 +973,15 @@ pub struct World {
     pub weather: crate::Weather,
     /// High, as at the start, or low for a weak card: `world.graphics = Graphics::Low`.
     pub graphics: Graphics,
+    /// Samples to a pixel, shadows and the size of the scene; see `Quality`.
+    pub quality: crate::Quality,
     /// How far the rain has blown, and the snow.
     pub(crate) blown: [Vec2; 2],
     /// What a script's `tell` lines have said, until the game asks.
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
+    /// What the last `bench` took, for `expect`; not in the fingerprint, as it differs every run.
+    pub(crate) timed: Vec<(&'static str, f32)>,
     hands: hold::Hands,
     cars: car::Cars,
     /// Drawers and cupboards.
@@ -2785,7 +2789,8 @@ impl World {
     /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
-        self.engine_value(name).or_else(|| self.reports.get(name).copied())
+        let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
+        self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
     }
 
     fn engine_value(&self, name: &str) -> Option<f32> {

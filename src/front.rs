@@ -286,9 +286,12 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
     }
     // a glow that wavers as firelight does
     let waver = 1.0 + 0.15 * (at.t * 7.0).sin() + 0.09 * (at.t * 17.3).sin();
+    // fainter and rounder the further out, so that it has no edge
     for i in 1..=22 {
-        let (from, side, radius) = shaped(4.0 * i as f32);
-        world.draw_round_rect(from, side, radius, [r, g, b, 0.013 * waver * come]);
+        let out = 4.0 * i as f32;
+        let (from, side, radius) = shaped(out);
+        let radius = (radius + 0.8 * out).min(side.x * 0.5);
+        world.draw_round_rect(from, side, radius, [r, g, b, 0.0012 * (23 - i) as f32 * waver * come]);
     }
     // bright stars that flare and fade round it
     for i in 1..=14 {

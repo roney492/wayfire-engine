@@ -71,6 +71,9 @@ impl Default for Harm {
     }
 }
 
+/// Pieces the rim of a hole is walled in, round it.
+const ROUND: u32 = 30;
+
 /// A hole to cut, in mesh space.
 struct Cut {
     at: Vec3,
@@ -112,6 +115,11 @@ impl Cut {
         let q = self.seen(p);
         q.z.abs() < DEPTH && q.x.hypot(q.y) < self.edge(q.y.atan2(q.x))
     }
+
+    /// Which of the `ROUND` pieces of the rim an angle is in.
+    fn sector(angle: f32) -> u32 {
+        (angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * ROUND as f32) as u32 % ROUND
+    }
 }
 
 /// How far the origin of the plane is from the triangle as it lies on it.
@@ -138,8 +146,9 @@ fn between(a: &Vertex, b: &Vertex) -> Vertex {
 }
 
 /// Take what lies in the hole out of a mesh, cutting fine the faces round it so the edge is ragged.
-/// Gives how deep, out of the face, the pieces taken lay.
-fn cut_out(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, cut: &Cut) -> Option<[f32; 2]> {
+/// Gives how deep, out of the face, the pieces taken lay, and a bit for each piece of the rim where
+/// something is left: at an edge of the thing there is nothing for a splinter to stand on.
+fn cut_out(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, cut: &Cut) -> Option<([f32; 2], u32)> {
     let fine = (cut.r * 0.3).max(0.006);
     let reach = cut.r * 1.8;
     let mut kept = Vec::with_capacity(indices.len());
@@ -172,8 +181,17 @@ fn cut_out(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, cut: &Cut) -> Opt
             }
         }
     }
+    let mut rim = 0u32;
+    for &i in &kept {
+        let q = cut.seen(Vec3::from_array(vertices[i as usize].pos));
+        let (angle, out) = (q.y.atan2(q.x), q.x.hypot(q.y));
+        let edge = cut.edge(angle);
+        if q.z.abs() < DEPTH && out > edge * 0.8 && out < edge + fine * 2.0 {
+            rim |= 1 << Cut::sector(angle);
+        }
+    }
     *indices = kept;
-    deep
+    deep.map(|deep| (deep, rim))
 }
 
 /// A triangle seen from either side.
@@ -192,7 +210,7 @@ fn torn(whole: &Mesh, cuts: &[Cut]) -> Mesh {
     let mut indices = whole.indices.clone();
     let deep: Vec<_> = cuts.iter().map(|cut| cut_out(&mut vertices, &mut indices, cut)).collect();
     for (k, (cut, deep)) in cuts.iter().zip(deep).enumerate() {
-        let Some([low, high]) = deep else { continue };
+        let Some(([low, high], rim)) = deep else { continue };
         if !cut.wood {
             continue;
         }
@@ -202,9 +220,8 @@ fn torn(whole: &Mesh, cuts: &[Cut]) -> Mesh {
             let dim = 0.55 + 0.45 * ((n.wrapping_mul(2_654_435_761) ^ cut.seed) >> 24) as f32 / 255.0;
             BARE.map(|c| c * dim)
         };
-        const ROUND: u32 = 30;
         if high - low > 0.004 {
-            for n in 0..ROUND {
+            for n in (0..ROUND).filter(|n| rim & (1 << n) != 0) {
                 let [a, b] = [n, n + 1].map(|n| std::f32::consts::TAU * n as f32 / ROUND as f32);
                 let [p, q, r, s] = [cut.round(a, 1.0, low), cut.round(b, 1.0, low), cut.round(b, 1.0, high), cut.round(a, 1.0, high)];
                 if clear((p + r) * 0.5) {
@@ -221,7 +238,7 @@ fn torn(whole: &Mesh, cuts: &[Cut]) -> Mesh {
             let deep = if n % 3 == 0 { low } else { high };
             let tip = cut.round(angle, 0.25 + (own % 300) as f32 / 1000.0, deep + 0.004);
             let [a, b] = [-0.13, 0.13].map(|d| cut.round(angle + d, 1.04, deep));
-            if clear(tip) {
+            if rim & (1 << Cut::sector(angle)) != 0 && clear(tip) {
                 flake(&mut vertices, &mut indices, [a, b, tip], shade(n + 40));
             }
         }
@@ -748,6 +765,15 @@ mod tests {
         world.set_matter("cup", Matter::Crockery);
         world.add_player(Vec3::ZERO, 0.0);
         world
+    }
+
+    #[test]
+    fn nothing_of_a_hole_at_an_edge_hangs_in_the_air() {
+        let board = Mesh::cuboid(Vec3::new(0.3, 0.3, 0.02), [0.5; 3]);
+        let cut = Cut { at: Vec3::new(0.28, 0.0, 0.02), out: Vec3::Z, along: Vec3::Y, across: Vec3::X, r: 0.06, long: 1.6, seed: 7, wood: true };
+        let holed = torn(&board, &[cut]);
+        assert!(holed.indices.len() > board.indices.len() + 60, "walls and splinters where there is board");
+        assert!(holed.indices.iter().all(|&i| holed.vertices[i as usize].pos[0] < 0.32), "and no more than a splinter beyond it");
     }
 
     #[test]

@@ -1143,6 +1143,10 @@ mod tests {
         world.controls.look_speed = 2.0;
         let fast = looked(&mut world);
         assert!((fast.turn - 2.0 * held.turn).abs() < 1e-6 && (fast.look - 2.0 * held.look).abs() < 1e-6);
+        world.camera.zoom = 4.0;
+        let scoped = looked(&mut world);
+        assert!((scoped.turn - fast.turn / 4.0).abs() < 1e-6 && (scoped.look - fast.look / 4.0).abs() < 1e-6);
+        world.camera.zoom = 1.0;
 
         // the wheel adds up between steps and is told for one
         assert_eq!(notches(MouseScrollDelta::PixelDelta((0.0, -80.0).into())), -2.0);

@@ -16,6 +16,8 @@ use crate::Spray;
 const UNDERWATER: f32 = 1.5;
 /// The most that a shot speeds up a loose thing, metres a second.
 const SENDS: f32 = 3.0;
+/// Kilograms under which a shot throws a thing about, not just nudges it.
+const LIGHT: f32 = 12.0;
 
 /// What a thing is made of, as a shot finds it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -333,10 +335,11 @@ impl World {
         if self.sounds.known.contains_key(&sound) {
             self.play(&sound, at, 1.0);
         }
-        // what is loose is shoved
+        // what is loose is shoved, and what is light (a chair, a cup) is sent over; a door only stirs
         let body = self.things.iter().find(|t| t.name == hit.name).map(|t| t.body);
         if let Some(body) = body.and_then(|b| self.physics.bodies.get_mut(b)).filter(|b| b.is_dynamic()) {
-            let push = (power * 0.9).min(SENDS * body.mass());
+            let light = if body.mass() < LIGHT { body.mass() } else { 1.0 };
+            let push = (power * 0.9 * light).min(SENDS * body.mass());
             body.apply_impulse_at_point(hit.way * push, at, true);
         }
         if hit.matter != Matter::Flesh {
@@ -373,7 +376,12 @@ impl World {
                 (Mesh::sheet(color), Look::Smoke, spray)
             };
             let (mesh, look, spray) = match kind {
-                "chips" => bit([0.62, 0.45, 0.24], 5.0, 0.35, 16, 0.006, 1.4, 9.8, 1.6),
+                "chips" => {
+                    let (mut mesh, look, spray) = bit([0.62, 0.45, 0.24], 5.0, 0.35, 16, 0.006, 1.4, 9.8, 1.6);
+                    // split wood comes to a point, askew
+                    taper(&mut mesh, |p| p.y > 0.0, |p| Vec3::new(p.x * 0.1 + 0.6, p.y, p.z));
+                    (mesh, look, spray)
+                }
                 "grit" => bit([0.34, 0.33, 0.31], 1.4, 0.8, 14, 0.007, 1.5, 9.8, 1.3),
                 "soil" => bit([0.2, 0.13, 0.07], 1.2, 1.0, 16, 0.012, 1.1, 9.8, 1.2),
                 "dust" => puff([0.55, 0.5, 0.42], 5, [0.02, 0.12], 0.3, -0.12, 1.1, 0.45),
@@ -387,10 +395,12 @@ impl World {
                 "smoke" => puff([0.74, 0.74, 0.76], 8, [0.015, 0.16], 0.12, -0.3, 1.6, 0.35),
                 "flash" => bit([14.0, 8.0, 2.0], 5.0, 1.0, 9, 0.011, 1.2, 0.0, 0.08),
                 "birds" => {
-                    let (mut mesh, look, spray) = bit([0.04, 0.04, 0.05], 1.0, 0.2, 14, 0.035, 2.2, -0.5, 4.0);
-                    // two wings swept back from the body
+                    let (mut mesh, look, spray) = bit([0.04, 0.04, 0.05], 2.2, 0.5, 14, 0.035, 2.2, -0.5, 4.0);
+                    // a body to a point at both ends, and two wings to a point, swept back from it
+                    taper(&mut mesh, |_| true, |p| Vec3::new(p.x * if p.y > 0.0 { 0.15 } else { 0.4 }, p.y, p.z));
                     for side in [-1.0, 1.0] {
-                        let wing = Mesh::cuboid(Vec3::new(2.4, 0.6, 0.12), [0.05, 0.05, 0.06]);
+                        let mut wing = Mesh::cuboid(Vec3::new(2.4, 0.9, 0.1), [0.05, 0.05, 0.06]);
+                        taper(&mut wing, |p| p.x * side > 0.0, |p| Vec3::new(p.x, p.y * 0.08 - 0.5, p.z));
                         let turned = Pose::from_parts(Vec3::new(side * 2.6, -0.7, 0.0), Quat::from_rotation_z(side * -0.45));
                         mesh = mesh.with(wing, turned);
                     }
@@ -402,6 +412,16 @@ impl World {
             self.add_burst(&name, mesh, look, spray);
         }
         self.burst(&name, from, way);
+    }
+}
+
+/// Move the corners of a plain solid for which `which` holds to where `to` puts them.
+fn taper(mesh: &mut Mesh, which: impl Fn(Vec3) -> bool, to: impl Fn(Vec3) -> Vec3) {
+    for v in &mut mesh.vertices {
+        let p = Vec3::from_array(v.pos);
+        if which(p) {
+            v.pos = to(p).to_array();
+        }
     }
 }
 
@@ -496,8 +516,11 @@ mod tests {
             w.shot_lands(&pool, 1.0);
             let jug = shot(w, Vec3::new(2.0, 1.05, 4.0)).expect("the jug");
             w.shot_lands(&jug, 1.0);
+            let stool = shot(w, Vec3::new(4.0, 0.3, 4.0)).expect("the stool");
+            w.shot_lands(&stool, 2.0);
         });
-        let script = "wait 45\nexpect post 1\nexpect brushed 1\nexpect bob 1\nexpect pool 1\nexpect marks 1\n\
+        world.add_box("stool", Vec3::new(4.0, 0.2, 4.0), Vec3::splat(0.2), [0.5; 3], true);
+        let script = "wait 90\nexpect stool.z > 4.15\nexpect post 1\nexpect brushed 1\nexpect bob 1\nexpect pool 1\nexpect marks 2\n\
                       expect post.struck 1\nexpect broken 1\nexpect shot_crock.drops > 5\nexpect shot_drops.drops > 20\nexpect shot_chips.drops > 5";
         assert_eq!(run_script(world, script), 0);
     }

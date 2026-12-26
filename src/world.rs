@@ -2312,8 +2312,9 @@ impl World {
         input.run |= any(&controls.run);
         input.jump |= any(&controls.jump);
         input.dive |= any(&controls.dive);
-        input.turn += look.x * TURN * DT * controls.look_speed;
-        input.look += look.y * TILT * DT * controls.look_speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
+        let speed = controls.look_speed / self.camera.zoom.max(1.0);
+        input.turn += look.x * TURN * DT * speed;
+        input.look += look.y * TILT * DT * speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
         input
     }
 
@@ -2415,11 +2416,12 @@ impl World {
         }
     }
 
-    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free.
+    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free,
+    /// and as much less as the view is zoomed, so that a sight is as steady under the hand.
     pub(crate) fn looked(&mut self, mut input: Input) -> Input {
         let drag = std::mem::take(&mut self.drag_new);
         if !self.free_mouse {
-            let speed = 0.0025 * self.controls.look_speed;
+            let speed = 0.0025 * self.controls.look_speed / self.camera.zoom.max(1.0);
             input.turn += drag.x * speed;
             input.look -= drag.y * speed;
         }

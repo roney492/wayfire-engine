@@ -128,10 +128,11 @@ impl World {
             }
         }
 
-        // as far into things as it is now, and no further
+        // as far into things as it is now, and no further (not a hair further each frame: two that
+        // walk at each other would creep right through)
         let (body, turn) = (Mover { half: m.half, wide: m.wide, low: m.low, high: m.high, ..Default::default() }, m.turn);
         let now = self.into_solid(id, &body, at, yaw, open);
-        let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now + 0.001;
+        let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now.max(0.001);
         m.hold -= DT;
         m.back = (m.back - DT).max(0.0);
         let next = |pick: (f32, f32), from: Vec2, yaw: f32, dt: f32, speed: f32| {
@@ -335,5 +336,34 @@ mod tests {
         let world = yard(&[wall(-0.8, 0.0, 0.1, 2.0), wall(0.8, 0.0, 0.1, 2.0), wall(0.0, 2.0, 0.9, 0.1)]);
         let (took, deepest, at) = sent(&world, Vec2::new(0.0, 0.7), 0.0, Vec2::new(0.0, 6.0));
         assert!(took.is_some_and(|t| t < 30.0) && deepest < 0.02, "{took:?}, into {deepest}, at {at}");
+    }
+
+    #[test]
+    fn two_sent_at_each_other_never_pass_into_one_another() {
+        let mut world = yard(&[]);
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]));
+        let built = Mover { half: 0.6, wide: 0.2, low: 0.2, high: 0.8, pace: 2.0, turn: 2.0, ..Default::default() };
+        let mut both: Vec<(&str, Mover, Vec2, f32, Vec2)> = vec![
+            ("one", built.clone(), Vec2::new(0.0, -3.0), 0.0, Vec2::new(0.0, 3.0)),
+            ("two", built, Vec2::new(0.02, 3.0), std::f32::consts::PI, Vec2::new(0.02, -3.0)),
+        ];
+        let place = |at: Vec2, yaw: f32| Pose::from_parts(Vec3::new(at.x, 0.0, at.y), Quat::from_rotation_y(yaw));
+        for &(name, _, at, yaw, _) in &both {
+            let shape = ColliderBuilder::cuboid(0.2, 0.3, 0.6).translation(Vec3::Y * 0.5);
+            world.add_prop(name, mesh, Vec3::ZERO, shape);
+            world.move_thing(name, place(at, yaw));
+        }
+        world.step(&Input::default());
+        for _ in 0..60 * 15 {
+            for one in &mut both {
+                let step = world.go(one.0, &mut one.1, one.2, one.3, one.4, &|_| true);
+                (one.2, one.3) = (step.at, step.yaw);
+                world.move_thing(one.0, place(step.at, step.yaw));
+            }
+            world.step(&Input::default());
+            let (a, b) = (&both[0], &both[1]);
+            let into = world.into_solid(world.names.iter().position(|n| n == a.0), &a.1, a.2, a.3, &|_| true);
+            assert!(into < 0.02, "into each other by {into}: {} {}", a.2, b.2);
+        }
     }
 }

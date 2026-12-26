@@ -1817,6 +1817,12 @@ impl World {
         } else {
             let (_, turned, at) = thing.local.to_scale_rotation_translation();
             body.set_position(to * Pose::from_parts(at, turned).inverse(), true);
+            // what else moves this frame must find it where it now is, not at the next step
+            for &c in body.colliders() {
+                let held = &mut self.physics.colliders[c];
+                let on = held.position_wrt_parent().copied().unwrap_or_default();
+                held.set_position(*body.position() * on);
+            }
             if !thing.moved {
                 thing.moved = true;
                 self.still += 1;

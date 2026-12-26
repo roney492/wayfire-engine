@@ -104,7 +104,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 their hair has swung from where it lies, and how much of that is behind them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu
@@ -168,6 +168,8 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   2 s, or a skinned character has stayed put for 1 s, with nothing within 5 cm under it (ground, water, something
   solid or drawn), nothing over its top to hang from, and no hand or body at it. Loose things are not asked: they
   lie on something. `allow("float", name)` for what stays in the air.
+- `warn frame=N kind=run_through a=anna b=car depth=0.12`: a limb of somebody, or of an animal, is that far inside the body
+  of a car on the move. The engine puts them out of it, so this is a pose the game made since.
 - `warn frame=N kind=waded a=anna b=bush at=x,y,z`: somebody's legs are in the middle of a bush: scenery drawn as
   `Look::Foliage`, 0.7 to 2.5 m high. `add_thicket` keeps people out; `allow("waded", name)` for what is meant.
 - `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says

@@ -12,10 +12,12 @@
 
 pub(super) mod model;
 mod damage;
+pub(crate) mod keep;
 mod sound;
 
 use std::f32::consts::{PI, TAU};
 
+use rapier3d::glamx::Mat3;
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 
 use super::*;
@@ -125,7 +127,13 @@ pub struct CarHit {
     pub way: Vec3,
     /// How fast they came together, metres a second.
     pub speed: f32,
+    /// What it sends a walker or an animal off at, for `World::tumble`; nothing for one it only
+    /// shoves aside. The car has lost what that takes.
+    pub throw: Vec3,
 }
+
+/// Somebody a car meets faster than this is taken off their feet, slower only pushed aside.
+const KNOCKS: f32 = 3.0;
 
 #[derive(Default)]
 pub(crate) struct Cars {
@@ -133,6 +141,8 @@ pub(crate) struct Cars {
     hits: Vec<CarHit>,
     /// The frame each was last struck, so that one blow is told once.
     struck: BTreeMap<String, u64>,
+    /// Who had to be put out of a car's way in the last step.
+    brushed: BTreeSet<String>,
     /// Every sound a car makes, by what it is of.
     sounds: Vec<(String, std::sync::Arc<[f32]>)>,
     /// The smoke in the air, and whether there has been any.
@@ -334,6 +344,7 @@ impl World {
             // loose, so that bushes let it in
             self.physics.insert_collider(collider.collision_groups(loose_groups()), Some(body));
         }
+        self.physics.insert_collider(keep::skirt().user_data(id), Some(body));
 
         let mut control = DynamicRayCastVehicleController::new(body);
         (control.index_up_axis, control.index_forward_axis) = (1, 2);
@@ -963,10 +974,11 @@ impl World {
         }
         // how far it gets in four frames, in its own terms
         let lead = pose.rotation.inverse() * velocity * (4.0 * DT);
-        let reaches = |middle: Vec3, round: f32| {
+        // (`round` is how far it is from the middle of the other to its side and its end, as the car lies)
+        let reaches = |middle: Vec3, round: Vec3| {
             let at = pose.inverse_transform_point(middle);
-            let within = |at: f32, half: f32, lead: f32| at > -half - round + lead.min(0.0) && at < half + round + lead.max(0.0);
-            within(at.x, 0.96, lead.x) && within(at.z, 2.2, lead.z) && at.y > -1.4 && at.y < 1.4
+            let within = |at: f32, half: f32, lead: f32| at > -half + lead.min(0.0) && at < half + lead.max(0.0);
+            within(at.x, 0.96 + round.x, lead.x) && within(at.z, 2.2 + round.z, lead.z) && at.y > -1.4 && at.y < 1.4
         };
         // forward, and off to the side it is nearer
         let away = |middle: Vec3, by: f32| {
@@ -978,37 +990,66 @@ impl World {
             (velocity - theirs).dot(to)
         };
         let (frame, mass) = (self.frame, self.cars.list[i].spec.mass);
+        // one of so many kilos goes off faster than the car is left going, so that it flies clear of it,
+        // up, and to the side it is on: the heavier the less
+        let thrown = |middle: Vec3, speed: f32, kilos: f32| {
+            let share = mass / (mass + kilos);
+            let side = pose.inverse_transform_point(middle).x;
+            let aside = side.signum() * (side.abs() / 1.2).clamp(0.3, 1.0) * (0.6 + 0.12 * speed);
+            let up = (0.8 + 0.25 * speed).min(4.5);
+            (speed > KNOCKS).then(|| velocity * share * 1.35 + (pose.rotation * Vec3::X * aside + Vec3::Y * up) * share)
+        };
         let mut lost = 0.0;
-        for w in &mut self.walkers {
+        // what throwing people and animals takes out of it, which is no blow to the car
+        let mut spent = 0.0;
+        for k in 0..self.walkers.len() {
+            let w = &self.walkers[k];
             let middle = self.physics.bodies[w.body].translation();
-            if w.held || w.loose.0 > 0.0 || !reaches(middle, 0.32) {
+            // (one held in a pose is not moved off by it, and so would be told of at every step)
+            let lies = w.held && w.tumble.is_none() && !w.limbs.is_empty();
+            let round = if lies { self.spread(w, pose) } else { (middle, Vec3::splat(0.32)) };
+            let told = w.loose.0 > 0.0 || w.held && self.cars.struck.get(&w.name).is_some_and(|&last| frame <= last + 30);
+            if told || w.tumble.is_some() || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
                 continue;
             }
             let speed = closing(middle, w.velocity);
             if speed > 1.0 {
-                let push = away(middle, 2.5);
-                w.loose = (0.35, Vec3::new(push.x, 0.0, push.z));
-                lost += 70.0 / mass;
-                self.cars.hits.push(CarHit { car: name.clone(), what: w.name.clone(), at: middle, way: velocity, speed });
+                let throw = thrown(middle, speed, super::tumble::WEIGHT).unwrap_or_default();
+                spent += super::tumble::WEIGHT / mass;
+                let w = &mut self.walkers[k];
+                if !w.held {
+                    let push = away(middle, 2.5);
+                    w.loose = (0.35, Vec3::new(push.x, 0.0, push.z));
+                }
+                self.cars.struck.insert(w.name.clone(), frame);
+                self.cars.hits.push(CarHit { car: name.clone(), what: w.name.clone(), at: middle, way: velocity, speed, throw });
             }
         }
         for thing in &self.things {
             let other = &self.physics.bodies[thing.body];
-            if other.is_fixed() || thing.body == body || self.walkers.iter().any(|w| w.body == thing.body) || self.hinges.iter().any(|h| h.body == thing.body) {
+            if other.is_fixed() || thing.body == body || self.flung.iter().any(|f| f.body == thing.body) || self.walkers.iter().any(|w| w.body == thing.body) || self.hinges.iter().any(|h| h.body == thing.body) {
                 continue;
             }
             let Some(&collider) = other.colliders().first() else { continue };
             let collider = &self.physics.colliders[collider];
-            let size = collider.compute_aabb();
-            let middle = size.center();
-            if !collider.is_enabled() || !reaches(middle, size.half_extents().min_element()) {
+            let size = collider.shape().compute_local_aabb();
+            let (middle, half) = (*collider.position() * size.center(), size.half_extents());
+            // a long one is met at its nose and not at its middle
+            let lies = Mat3::from_quat(pose.rotation.inverse() * collider.position().rotation);
+            let round = lies.x_axis.abs() * half.x + lies.y_axis.abs() * half.y + lies.z_axis.abs() * half.z;
+            if !collider.is_enabled() || !reaches(middle, round) {
                 continue;
             }
             let speed = closing(middle, other.linvel());
             let fresh = self.cars.struck.get(&thing.name).is_none_or(|&last| frame > last + 30);
             if speed > 1.0 && fresh {
                 self.cars.struck.insert(thing.name.clone(), frame);
-                self.cars.hits.push(CarHit { car: name.clone(), what: thing.name.clone(), at: middle, way: velocity, speed });
+                let alive = !self.meshes[thing.mesh].pulled.is_empty();
+                let throw = thrown(middle, speed, other.mass()).filter(|_| alive).unwrap_or_default();
+                if throw != Vec3::ZERO {
+                    spent += other.mass() / (mass + other.mass());
+                }
+                self.cars.hits.push(CarHit { car: name.clone(), what: thing.name.clone(), at: middle, way: velocity, speed, throw });
             }
         }
         // what is loose is thrown: the game moves what it holds itself, as an animal
@@ -1021,10 +1062,26 @@ impl World {
                 lost += other.mass() / mass;
             }
         }
-        if lost > 0.0 {
+        if lost + spent > 0.0 {
             let car = &mut self.physics.bodies[body];
-            car.set_linvel(car.linvel() * (1.0 - lost.min(0.3)), true);
+            car.set_linvel(car.linvel() * (1.0 - lost.min(0.3)) * (1.0 - spent.min(0.5)), true);
+            self.cars.list[i].was.1 *= 1.0 - spent.min(0.5);
         }
+    }
+
+    /// The middle of one held in a pose, as it lies, and how far from that to their ends as seen from `pose`.
+    fn spread(&self, w: &Walker, pose: Pose) -> (Vec3, Vec3) {
+        let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+        for (a, b, r) in self.held_limbs(w) {
+            let (a, b) = (pose.inverse_transform_point(a), pose.inverse_transform_point(b));
+            (low, high) = (low.min(a.min(b) - r), high.max(a.max(b) + r));
+        }
+        (pose.transform_point((low + high) * 0.5), (high - low) * 0.5)
+    }
+
+    /// Whether what a car has struck is somebody, or an animal: soft, and with bones.
+    fn alive(&self, name: &str) -> bool {
+        self.walkers.iter().any(|w| w.name == name) || self.things.iter().any(|t| t.name == name && !self.meshes[t.mesh].pulled.is_empty())
     }
 
     /// What there is under a wheel: its grip and how hard it is to roll over.
@@ -1353,6 +1410,88 @@ mod tests {
         let z = get(&world, "car.z");
         play(&mut world, Input::default(), 300);
         assert!((get(&world, "car.z") - z).abs() < 0.01, "it rolled {}", get(&world, "car.z") - z);
+    }
+
+    /// A beast as a game has one: a mesh with bones, stood across the road and moved by hand.
+    fn cow(world: &mut World, kilos: f32, at: Vec3, yaw: f32) {
+        let mut mesh = crate::Mesh::cuboid(Vec3::new(0.3, 0.4, 1.0), [0.5; 3]);
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()];
+        let mesh = world.add_mesh(mesh);
+        world.add_prop("cow", mesh, at, ColliderBuilder::cuboid(0.3, 0.45, 1.0).translation(Vec3::Y * 0.7).mass(kilos));
+        world.pin("cow", true);
+        world.move_thing("cow", Pose::from_parts(at, Quat::from_rotation_y(yaw)));
+    }
+
+    /// Drive at whatever stands 14 m off, throwing what it strikes: the hit, how it went and what of
+    /// its speed the car kept.
+    fn run_down(world: &mut World, who: &str, speed: f32) -> (CarHit, Tumble, f32) {
+        let mut met = None;
+        for _ in 0..900 {
+            let going = get(world, "car.speed");
+            world.drive("car", Drive { throttle: if met.is_none() && going < speed { 0.7 } else { 0.0 }, handbrake: met.is_some(), ..Default::default() });
+            world.step(&Input::default());
+            if let Some(hit) = world.car_hits().iter().find(|h| h.what == who).cloned().filter(|_| met.is_none()) {
+                assert!(hit.throw != Vec3::ZERO, "only shoved at {}", hit.speed);
+                world.tumble(who, hit.throw);
+                met = Some((hit, world.car("car").unwrap().speed / going));
+            }
+            if let (Some((hit, kept)), Some(t)) = (&met, world.tumbling(who)) {
+                let p = t.at.translation;
+                assert!(p.y > world.height_at(p.x, p.z).unwrap() - 0.3, "under the ground at {p}");
+                if t.still > 0.3 {
+                    return (hit.clone(), t, *kept);
+                }
+            }
+        }
+        panic!("{who} was not struck or never came to rest");
+    }
+
+    #[test]
+    fn who_is_run_into_is_thrown_the_way_the_car_was_going() {
+        let mut world = road(0.0);
+        world.add_walker("anna", Vec3::new(0.3, 0.0, 14.0), 0.0);
+        let (hit, t, kept) = run_down(&mut world, "anna", 8.0);
+        assert!(hit.throw.z > hit.way.z && hit.throw.y > 0.5, "{:?} after {:?}", hit.throw, hit.way);
+        // well down the road, flat, and not in the car
+        assert!(t.at.translation.z > 17.5 && (t.at.rotation * Vec3::Y).y.abs() < 0.4, "{t:?}");
+        assert!(kept > 0.85, "{kept}");
+        assert!(get(&world, "heard.car.thump") == 1.0 && get(&world, "heard.car.crash") == 0.0 && get(&world, "heard.car.bump") == 0.0);
+    }
+
+    #[test]
+    fn a_beast_is_met_at_its_nose_thrown_and_stood_up_again() {
+        for yaw in [0.0, PI / 2.0] {
+            let mut world = road(0.0);
+            cow(&mut world, 450.0, Vec3::new(0.2, 0.0, 14.0), yaw);
+            let (hit, t, kept) = run_down(&mut world, "cow", 8.0);
+            assert!(t.at.translation.z > 15.0, "{t:?}");
+            // a heavy one takes some of its speed and is no wall
+            assert!((0.6..0.95).contains(&kept) && hit.throw.z < hit.way.z * 1.2, "{kept} {:?}", hit.throw);
+            assert!(get(&world, "heard.car.thump") == 1.0 && get(&world, "heard.car.crash") == 0.0, "yaw {yaw}");
+            assert!(world.car("car").unwrap().health > 0.9);
+            world.move_thing("cow", Pose::from_translation(t.at.translation.with_y(0.0)));
+            assert!(world.tumbling("cow").is_none());
+            let z = get(&world, "cow.z");
+            play(&mut world, Input::default(), 60);
+            assert_eq!(get(&world, "cow.z"), z, "pinned again");
+        }
+    }
+
+    #[test]
+    fn at_a_crawl_nobody_is_thrown() {
+        let mut world = road(0.0);
+        world.add_walker("anna", Vec3::new(0.3, 0.0, 6.0), 0.0);
+        let mut met = false;
+        for _ in 0..400 {
+            let slow = get(&world, "car.speed") < 2.2;
+            world.drive("car", Drive { throttle: if slow { 0.4 } else { 0.0 }, ..Default::default() });
+            world.step(&Input::default());
+            for hit in world.car_hits() {
+                met |= hit.what == "anna";
+                assert_eq!(hit.throw, Vec3::ZERO);
+            }
+        }
+        assert!(met && get(&world, "anna.x") > 0.8);
     }
 
     #[test]

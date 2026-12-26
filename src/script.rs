@@ -36,6 +36,8 @@ pub(crate) enum Step {
     Look,
     /// What a frame of this size costs, drawn as the window draws it.
     Stats((u32, u32)),
+    /// So many live frames, each a step and a picture, timed; and whether the camera goes once round.
+    Bench(Input, Vec<String>, u32, bool),
     Listen,
     /// What the window's close button does.
     Close,
@@ -170,6 +172,17 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["look"] => Step::Look,
             ["stats"] => Step::Stats((1280, 720)),
             ["stats", size] => Step::Stats(picture_size(size).ok_or_else(bad)?),
+            ["bench", keys, frames] => {
+                let around = *keys == "around";
+                let keys = if around { "wait" } else { keys };
+                // a line of play, and not one that only looks like it, such as `turn 90`
+                match parse(&format!("{keys} {frames}")).ok().as_deref() {
+                    Some([Step::Play(input, held, n)]) if *n > 0 && n.to_string() == *frames => {
+                        Step::Bench(*input, held.clone(), *n, around)
+                    }
+                    _ => return Err(bad()),
+                }
+            }
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
             ["close"] => Step::Close,
@@ -758,6 +771,16 @@ fn play_noting(
                 say!("{line}");
                 cost = Some(counts);
             }
+            Step::Bench(input, keys, frames, around) => {
+                let Some(r) = drawing(&mut as_window, 4) else { return 2 };
+                let Some(line) = crate::bench::word(r, &mut world, *input, keys, *frames, *around) else {
+                    complain!("bench: the game has left, so there is nothing to time");
+                    return 2;
+                };
+                say!("{line}");
+                // the watchers were not looking meanwhile
+                watch.jumped();
+            }
             Step::Listen => listen(&mut world),
             Step::Close => {
                 if !world.quitting {
@@ -902,7 +925,7 @@ fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, n
         ("warnings", _) => Some(warned.values().sum::<u32>() as f32),
         (
             "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
-            | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
+            | "warnings.run_through" | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
             | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap",
             _,
         ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),

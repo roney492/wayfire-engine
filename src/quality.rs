@@ -1,0 +1,175 @@
+//! What a frame is drawn with: samples to a pixel, shadows and the size of the scene. A game sets
+//! `world.quality`; `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5"` sets it for one run, over what
+//! the game says.
+
+use std::sync::OnceLock;
+
+use crate::{Renderer, World};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub enum Shadows {
+    Off,
+    /// A shadow map of half the width, with softer and coarser edges.
+    Low,
+    #[default]
+    High,
+}
+
+impl Shadows {
+    /// The side of the shadow map in texels; with no shadows one lit texel is all that is read.
+    pub(crate) fn side(self) -> u32 {
+        match self {
+            Shadows::Off => 1,
+            Shadows::Low => 1024,
+            Shadows::High => 2048,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Quality {
+    /// Samples a pixel in the window: 4, or 1, which is quicker on a weak card and has rough edges.
+    pub msaa: u32,
+    pub shadows: Shadows,
+    /// The scene is drawn at this share of the window's width and height, 0.25 to 2, and stretched
+    /// to it. The game's text is drawn after, and stays sharp.
+    pub scale: f32,
+}
+
+impl Default for Quality {
+    fn default() -> Quality {
+        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0 }
+    }
+}
+
+impl Quality {
+    /// Set `msaa`, `shadows` or `scale` from words; false if they are not one of those and its value.
+    pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
+        match (name, value) {
+            ("msaa", "1") => self.msaa = 1,
+            ("msaa", "4") => self.msaa = 4,
+            ("shadows", "off") => self.shadows = Shadows::Off,
+            ("shadows", "low") => self.shadows = Shadows::Low,
+            ("shadows", "high") => self.shadows = Shadows::High,
+            ("scale", value) => match value.parse() {
+                Ok(scale) if (0.25..=2.0).contains(&scale) => self.scale = scale,
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
+    }
+
+    /// With what `name=value` words say, and within what a card takes, as a game may set anything.
+    fn over(mut self, said: &str) -> Quality {
+        for (name, value) in said.split_whitespace().filter_map(|word| word.split_once('=')) {
+            self.set(name, value);
+        }
+        self.msaa = if self.msaa > 1 { 4 } else { 1 };
+        self.scale = if self.scale.is_nan() { 1.0 } else { self.scale.clamp(0.25, 2.0) };
+        self
+    }
+}
+
+/// What this world is drawn with now.
+pub(crate) fn of(world: &World) -> Quality {
+    static SAID: OnceLock<String> = OnceLock::new();
+    let said = SAID.get_or_init(|| {
+        let run = std::env::var("WAYFIRE_QUALITY").unwrap_or_default();
+        for word in run.split_whitespace() {
+            if !word.split_once('=').is_some_and(|(name, value)| Quality::default().set(name, value)) {
+                eprintln!("WAYFIRE_QUALITY: cannot read \"{word}\"");
+            }
+        }
+        // a row of `--bench` has the last word
+        run + " " + &std::env::var(crate::bench::ROW).unwrap_or_default()
+    });
+    world.quality.over(said)
+}
+
+/// The pictures a scaled scene is drawn into before it is stretched over the whole one.
+pub(crate) struct Scaled {
+    size: (u32, u32),
+    /// With many samples to a pixel, what is drawn into and then averaged into `one`.
+    many: Option<wgpu::TextureView>,
+    one: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    stretch: wgpu::util::TextureBlitter,
+}
+
+impl Renderer {
+    /// Build anew what is built for the world's settings, if they have changed. True if so: targets
+    /// that the caller keeps must then be made anew. One that tells what each pixel is stays as it is.
+    pub(crate) fn fit(&mut self, world: &World) -> bool {
+        let quality = of(world);
+        if self.ids || (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
+            return false;
+        }
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        let (software, card) = (self.software.take(), std::mem::take(&mut self.card));
+        *self = Renderer::made(device, queue, self.format, self.views, quality.msaa, false, quality.shadows.side(), software, card);
+        true
+    }
+
+    /// A frame of the world, its scene at the size the settings ask for.
+    pub(crate) fn draw(
+        &mut self,
+        world: &World,
+        size: (u32, u32),
+        color: &wgpu::TextureView,
+        resolve: Option<&wgpu::TextureView>,
+        ids: Option<&wgpu::TextureView>,
+        depth: &wgpu::TextureView,
+    ) {
+        // with one sample there is nothing to average: straight into the picture
+        let (color, resolve) = match resolve {
+            Some(onto) if self.samples == 1 => (onto, None),
+            _ => (color, resolve),
+        };
+        let scale = of(world).scale;
+        // what each pixel is, is told at the size asked for
+        if scale == 1.0 || ids.is_some() {
+            return self.draw_scene(world, size, color, resolve, ids, depth);
+        }
+        let most = self.device.limits().max_texture_dimension_2d;
+        let share = |side: u32| ((side as f32 * scale).round() as u32).clamp(1, most);
+        let small = (share(size.0), share(size.1));
+        let kept = self.scaled.take().filter(|kept| kept.size == small).unwrap_or_else(|| self.scaled_to(small));
+        let (into, averaged) = match &kept.many {
+            Some(many) => (many, Some(&kept.one)),
+            None => (&kept.one, None),
+        };
+        self.draw_scene(world, small, into, averaged, None, &kept.depth);
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        kept.stretch.copy(&self.device, &mut encoder, &kept.one, resolve.unwrap_or(color));
+        self.queue.submit([encoder.finish()]);
+        self.scaled = Some(kept);
+    }
+
+    fn scaled_to(&self, size: (u32, u32)) -> Scaled {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        Scaled {
+            size,
+            many: (self.samples > 1).then(|| self.color_view(size.0, size.1)),
+            one: crate::render::target(&self.device, size, self.format, usage).create_view(&Default::default()),
+            depth: self.depth_view(size.0, size.1),
+            stretch: wgpu::util::TextureBlitterBuilder::new(&self.device, self.format)
+                .sample_type(wgpu::FilterMode::Linear)
+                .build(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
+        let game = Quality { msaa: 8, shadows: Shadows::Low, scale: f32::NAN };
+        assert_eq!(game.over(""), Quality { msaa: 4, shadows: Shadows::Low, scale: 1.0 });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9");
+        assert_eq!(run, Quality { msaa: 1, shadows: Shadows::Off, scale: 0.5 });
+        assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
+    }
+}

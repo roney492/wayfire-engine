@@ -34,6 +34,11 @@ Remove-Item Env:WAYFIRE_FRAMES
 
 ## Frame cost
 
+- **While the world moves:** `cargo run --release --example valley -- --bench`, or `wayfire bench` in a game's
+  folder. One table: step ms, frame ms, 95th and 99th percentile, worst and fps, at three sizes and with MSAA,
+  shadows, render scale and graphics changed one at a time. A `bench.txt` says what is timed
+  (`bench forward 600`) and may `expect frame_ms < 16.7`; it is never part of `wayfire test`. Give the card the
+  table names with any figure. Close what else is drawing, and run it twice before trusting a small difference.
 - **Drawing:** put `stats` in a script where the view matters. It draws 30 frames with no window, as the window
   draws them (4 samples a pixel), and prints `ms`, `triangles` and `shadow_triangles`. `stats 1600x900` times
   another size: the window is 1280x720 times the screen's scaling, so 1600x900 at 125%.

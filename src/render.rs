@@ -38,7 +38,7 @@ const MIRROR_LEAST: f32 = 1.2;
 const FINE_REACH: f32 = 60.0;
 const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const TEXTURE: u32 = 1024;
-const SHADOW_MAP: u32 = 2048;
+pub(crate) const SHADOW_MAP: u32 = 2048;
 /// Half the width of the two squares round the player that shadows are drawn for, in metres:
 /// a sharp one close by and a coarse one out to the hills.
 const SHADOW_REACH: [f32; 2] = [45.0, 220.0];
@@ -436,6 +436,14 @@ pub struct Renderer {
     pub(crate) software: Option<String>,
     /// The name of what draws.
     pub(crate) card: String,
+    /// Whether it tells what each pixel is, as `capture` needs.
+    pub(crate) ids: bool,
+    /// The side of the shadow map it was built with.
+    pub(crate) shadow_side: u32,
+    /// Whether a window can be painted on without sRGB.
+    pub(crate) views: bool,
+    /// Targets for a scene drawn at another size than the picture.
+    pub(crate) scaled: Option<crate::quality::Scaled>,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -473,9 +481,10 @@ pub(crate) fn model_of(world: &World, thing: usize) -> Mat4 {
 }
 
 /// The sun's view of the square round `at`, moved in whole texels so shadow edges do not crawl.
-fn sun_view(sun: Vec3, at: Vec3, reach: f32) -> Mat4 {
+fn sun_view(sun: Vec3, at: Vec3, reach: f32, side: u32) -> Mat4 {
     let view = camera::rh::view::look_at_mat4(sun * 100.0, Vec3::ZERO, Vec3::Y);
-    let texel = 2.0 * reach / SHADOW_MAP as f32;
+    // with no shadows the map is one texel, which would move the square in great leaps
+    let texel = 2.0 * reach / side.max(SHADOW_MAP / 2) as f32;
     let c = (view.transform_point3(at) / texel).floor() * texel;
     // deep enough for a hill to shade the square from outside it
     let (r, deep) = (reach, reach + SHADOW_DEEP);
@@ -517,7 +526,7 @@ pub(crate) fn filled(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], us
     b
 }
 
-fn target(
+pub(crate) fn target(
     device: &wgpu::Device,
     (width, height): (u32, u32),
     format: wgpu::TextureFormat,
@@ -717,13 +726,29 @@ impl Renderer {
             Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
             None => wgpu::TextureFormat::Rgba8UnormSrgb,
         };
+        // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
+        let views = surface.is_none()
+            || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        Ok(Renderer::made(device, queue, format, views, samples, samples == 1, SHADOW_MAP, software, found.name))
+    }
+
+    /// The pipelines and targets on a device, built anew when a setting they are built with changes.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn made(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        views: bool,
+        samples: u32,
+        ids: bool,
+        shadow_side: u32,
+        software: Option<String>,
+        card: String,
+    ) -> Renderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
             source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
         });
-        // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
-        let views = surface.is_none()
-            || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
         let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -859,7 +884,7 @@ impl Renderer {
         ];
         // ids cannot be drawn with more than one sample, so a smoothed picture goes without
         let colour = [Some(format.into()), Some(IDS.into())];
-        let colour = &colour[..if samples == 1 { 2 } else { 1 }];
+        let colour = &colour[..if ids { 2 } else { 1 }];
         let less = wgpu::CompareFunction::Less;
         let flat = wgpu::DepthBiasState::default();
         let ground_pipeline =
@@ -954,7 +979,7 @@ impl Renderer {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let shadows = depths(SHADOW_MAP, 2);
+        let shadows = depths(shadow_side, 2);
         let open_map = depths(OPEN_MAP, 1).create_view(&Default::default());
         let shadow_layers = [0, 1].map(|layer| {
             shadows.create_view(&wgpu::TextureViewDescriptor {
@@ -1015,7 +1040,7 @@ impl Renderer {
         let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
         let ao_half = [ao_pipeline("fs_half", SHADE, None), ao_pipeline("fs_smooth_half", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
-        Ok(Renderer {
+        Renderer {
             device,
             queue,
             format,
@@ -1059,8 +1084,12 @@ impl Renderer {
             samples,
             stats: Stats::default(),
             software,
-            card: found.name,
-        })
+            card,
+            ids,
+            shadow_side,
+            views,
+            scaled: None,
+        }
     }
 
     /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
@@ -1249,9 +1278,10 @@ impl Renderer {
         let frustum = sides(view_proj);
         let lit = lit.map(sides);
         let low = world.graphics == Graphics::Low;
+        let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
         // what casts into square `k`; low, only what is also near what the square is round
         let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
-            seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+            shadows && seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
         };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
@@ -1427,7 +1457,8 @@ impl Renderer {
         (all, visible, casters, bones, shown)
     }
 
-    pub(crate) fn draw(
+    /// A frame at the size of its targets; `draw` in `quality.rs` is what to call.
+    pub(crate) fn draw_scene(
         &mut self,
         world: &World,
         (width, height): (u32, u32),
@@ -1467,11 +1498,11 @@ impl Renderer {
         }
         let bodies = people_near(pushers, eye);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1]), |(_, view, ..)| view);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1], self.shadow_side), |(_, view, ..)| view);
         if kept.is_none() {
             self.far_drawn = Some((at, far_view, held, sun));
         }
-        let near_view = sun_view(sun, at, SHADOW_REACH[0]);
+        let near_view = sun_view(sun, at, SHADOW_REACH[0], self.shadow_side);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         // still water mirrors the scene, but not on low graphics nor to an eye under it
         let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
@@ -1824,7 +1855,7 @@ impl Renderer {
         Mirror {
             size,
             many: (self.samples > 1).then(|| view(self.format, self.samples, drawn)),
-            ids: (self.samples == 1).then(|| view(IDS, 1, drawn)),
+            ids: self.ids.then(|| view(IDS, 1, drawn)),
             depth: view(DEPTH, self.samples, drawn),
             picture,
             read,
@@ -1888,6 +1919,7 @@ impl Renderer {
     /// ready, and on a card that tells, what each pass took there. Far shadows are drawn only when
     /// the view has moved on, so theirs are those of the one time.
     pub fn measure_passes(&mut self, world: &World, width: u32, height: u32, frames: u32) -> (Stats, f32, Vec<(&'static str, f32)>) {
+        self.fit(world);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let out = target(&self.device, (width, height), self.format, usage);
         let out_view = out.create_view(&Default::default());
@@ -1895,7 +1927,7 @@ impl Renderer {
         // one sample draws straight into the picture, with what each pixel is beside it; many are
         // averaged into it, as in the window
         let many = (self.samples > 1).then(|| self.color_view(width, height));
-        let ids = (self.samples == 1).then(|| self.id_target(width, height).create_view(&Default::default()));
+        let ids = self.ids.then(|| self.id_target(width, height).create_view(&Default::default()));
         let (color, resolve) = match &many {
             Some(many) => (many, Some(&out_view)),
             None => (&out_view, None),
@@ -1949,6 +1981,7 @@ impl Renderer {
 
     /// A picture at its own size, drawn as a window does, by a renderer of 4 samples.
     pub(crate) fn capture_as_window(&mut self, world: &World, width: u32, height: u32) -> RgbaImage {
+        self.fit(world);
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out = target(&self.device, (width, height), self.format, usage);
         let (color, depth) = (self.color_view(width, height), self.depth_view(width, height));

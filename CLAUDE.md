@@ -10,6 +10,7 @@ text script with no window and answers in text.
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet
+- `src/world/stand.rs` soles put on what is under them, in any pose
 - `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
@@ -25,9 +26,12 @@ text script with no window and answers in text.
 - `src/assets.rs` glTF models and lighter copies
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
+- `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen
+- `src/fog.rs` fog of war: what each side sees now and has ever seen, and whose view is drawn
 - `src/refine.rs` a finer mesh where a character has to bend closely, as at the lips
 - `examples/planted` a small scene with twelve bugs to try `wayfire soak` on
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
+- `examples/rts` two sides of soldiers seen from above, to time a crowd in; `rts.txt` and `bench.txt` its scripts
 - `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with
 - `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
 

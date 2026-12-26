@@ -33,6 +33,7 @@ struct Frame {
     blown: vec4f,         // how far drops have blown along x and z, and flakes
     weather: vec4f,       // the rain, how wet it is, the cloud, how dark by night or by cloud
     haze: vec4f,          // how much thicker the haze is, seconds drops have fallen, snow in the air and lying
+    fog: vec4f,           // 1 where a side's view is drawn, half the ground, what a metre is of fog_map, the ground's end on it
 }
 
 struct Limb {
@@ -50,6 +51,7 @@ struct Limb {
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
 @group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
 @group(0) @binding(9) var ground_map: texture_2d<f32>;  // a metre a texel: road, how far from its middle, gravel
+@group(0) @binding(10) var fog_map: texture_2d<f32>;  // red where a side has ever seen the ground, green where it does now
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 @group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
@@ -378,7 +380,28 @@ fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
     return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 
+// The fog of war: black where the side whose view this is has never seen, dim and nearly grey where
+// it does not see now. Four taps round about make the edges of its squares soft.
+fn fogged(color: vec3f, pos: vec3f) -> vec3f {
+    if frame.fog.x < 0.5 {
+        return color;
+    }
+    const TEXEL = 1.0 / 256.0;
+    let at = (pos.xz + frame.fog.y) * frame.fog.z;
+    var known = vec2f(0.0);
+    for (var i = 0u; i < 4u; i++) {
+        let off = (vec2f(f32(i & 1u), f32(i >> 1u)) - 0.5) * TEXEL * 1.3;
+        known += textureSampleLevel(fog_map, smp, clamp(at + off, vec2f(0.5 * TEXEL), vec2f(frame.fog.w)), 0.0).rg * 0.25;
+    }
+    let recalled = mix(vec3f(dot(color, vec3f(0.3, 0.59, 0.11))), color, 0.35) * 0.4;
+    return mix(vec3f(0.008, 0.009, 0.012), mix(recalled, color, known.g), known.r);
+}
+
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
+    return fogged(through_air(color, pos), pos);
+}
+
+fn through_air(color: vec3f, pos: vec3f) -> vec3f {
     if eye_under() {
         return color;  // the water hides what is far off
     }

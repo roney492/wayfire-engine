@@ -79,7 +79,12 @@ impl Watch {
             let foot = ends
                 .iter()
                 .filter(|&&i| low(i) < bottom + LOW * (top - bottom))
-                .filter_map(|&i| body.at[i].map(|(a, b, _)| (i, a.midpoint(b))))
+                // a hoof is under a shin that leans as it is walked over: where it stands is its end
+                .filter_map(|&i| {
+                    let (a, b, _) = body.at[i]?;
+                    let upright = (a.y - b.y).abs() > 0.7 * a.distance(b);
+                    Some((i, if !upright { a.midpoint(b) } else if a.y < b.y { a } else { b }))
+                })
                 .min_by(|a, b| a.1.y.total_cmp(&b.1.y));
             if let (false, Some((i, here)), Some((before, there))) = (fresh, foot, gait.foot)
                 && i == before

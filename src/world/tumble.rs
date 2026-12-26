@@ -98,6 +98,10 @@ impl World {
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else { return };
         let body = &mut self.physics.bodies[w.body];
         let at = Pose::from_parts(m.feet + Vec3::Y * MIDDLE, Quat::from_rotation_y(m.facing));
+        // drawn as they were until they are next placed: a walker's body does not turn, and this one does
+        for thing in self.things.iter_mut().filter(|t| t.body == w.body) {
+            thing.local = Mat4::from_quat(at.rotation.inverse()) * thing.local;
+        }
         body.set_body_type(RigidBodyType::Dynamic, true);
         body.set_position(at, true);
         body.set_linvel(velocity.clamp_length_max(FASTEST), true);
@@ -185,6 +189,9 @@ impl World {
         body.set_linvel(Vec3::ZERO, false);
         body.set_angvel(Vec3::ZERO, false);
         body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        for thing in self.things.iter_mut().filter(|t| t.body == w.body) {
+            thing.local = Mat4::from_quat(*body.rotation()) * thing.local;
+        }
         body.set_position(Pose::from_translation(body.translation()), true);
         body.enable_ccd(false);
         for limb in w.limbs.drain(..) {
@@ -375,6 +382,23 @@ mod tests {
         assert!(spot.z > 0.3 && spot.y.abs() < 0.05, "{spot}");
         let m = world.walker_motion("anna").unwrap();
         assert!(m.grounded && world.clips.is_empty());
+    }
+
+    #[test]
+    fn who_is_knocked_over_is_not_drawn_turned_about_as_they_go() {
+        let mut world = flat(|_, _| 0.0);
+        world.move_thing("anna", Pose::from_parts(Vec3::ZERO, Quat::from_rotation_y(2.0)));
+        let drawn = |world: &World| model_of(world, world.things.iter().position(|t| t.name == "anna").unwrap());
+        world.place_thing("anna", Mat4::from_rotation_y(2.0));
+        world.tumble("anna", Vec3::new(0.0, 0.8, 3.0));
+        assert!((drawn(&world).x_axis - Mat4::from_rotation_y(2.0).x_axis).length() < 1e-3, "{}", drawn(&world));
+        // nor turned upright as they are let go of, before they are next placed
+        for _ in 0..20 {
+            world.step(&Default::default());
+        }
+        let lay = drawn(&world);
+        world.release_walker("anna");
+        assert!(lay.y_axis.y < 0.9 && drawn(&world).abs_diff_eq(lay, 1e-3), "{} was {lay}", drawn(&world));
     }
 
     #[test]

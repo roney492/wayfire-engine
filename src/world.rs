@@ -25,7 +25,9 @@ mod hold;
 mod ladder;
 mod mover;
 mod road;
+pub(crate) mod stand;
 mod swim;
+pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
 mod tumble;
@@ -111,6 +113,9 @@ pub struct Mesh {
     pub(crate) parts: Vec<crate::body::Part>,
     /// How its hair swings, from `Skin::grow_hair`.
     pub(crate) hair: Option<crate::hair::Hair>,
+    /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
+    /// than so many pixels, from `World::thin_far_off`.
+    pub(crate) lighter: Vec<(usize, f32)>,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -134,7 +139,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None, lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -404,12 +409,26 @@ impl Terrain {
         .normalize()
     }
 
-    /// How much of a crag the ground is at a grid point: none where it can be walked at ease.
+    /// How much of a crag the ground is at a grid point: none if one can stand on any of the six
+    /// triangles that meet there, so that what is stood on is drawn where it is.
     fn steep(&self, i: isize, j: isize) -> f32 {
         if self.is_painted() {
             return 0.0;
         }
-        let t = ((0.80 - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
+        let at = |x: isize, z: isize| self.grid(i + x, j + z);
+        let (mid, east, west, south, north) = (at(0, 0), at(1, 0), at(-1, 0), at(0, 1), at(0, -1));
+        let (beside, across) = (at(-1, 1), at(1, -1));
+        let rises = [
+            (east - mid, south - mid),
+            (mid - west, beside - west),
+            (south - beside, south - mid),
+            (across - north, mid - north),
+            (east - mid, east - across),
+            (mid - west, mid - north),
+        ];
+        let least = rises.iter().map(|(x, z)| x * x + z * z).fold(f32::MAX, f32::min);
+        let up = self.cell / (self.cell * self.cell + least).sqrt();
+        let t = ((HANDS.to_radians().cos() - up) / 0.12).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
@@ -463,6 +482,44 @@ impl Terrain {
             let far = off(i + 1.0, j + 1.0);
             far + (off(i, j + 1.0) - far) * (1.0 - a) + (off(i + 1.0, j) - far) * (1.0 - b)
         }
+    }
+
+    /// The height of the ground over a point as it is drawn, where `height_at` has it as it is walked
+    /// on. In pieces when `fine`, as `relief`.
+    fn drawn_at(&self, x: f32, z: f32, fine: bool) -> f32 {
+        let cut = if fine { self.cell.round().max(1.0) } else { 1.0 };
+        let top = self.cells as f32 * cut - 0.001;
+        // where the point of the solid ground at `x`, `z` is drawn
+        let drawn = |x: f32, z: f32| {
+            let u = ((x + self.half()) / self.cell * cut).clamp(0.0, top);
+            let v = ((z + self.half()) / self.cell * cut).clamp(0.0, top);
+            let (i, j) = (u.floor(), v.floor());
+            let (a, b) = (u - i, v - j);
+            let (ci, cj) = ((i / cut) as isize, (j / cut) as isize);
+            if [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(x, z)| self.steep(ci + x, cj + z) == 0.0) {
+                return Vec3::new(x, self.height_at(x, z), z);
+            }
+            let at = |i: f32, j: f32| self.crag(i / cut, j / cut).0;
+            if a + b <= 1.0 {
+                let near = at(i, j);
+                near + (at(i + 1.0, j) - near) * a + (at(i, j + 1.0) - near) * b
+            } else {
+                let far = at(i + 1.0, j + 1.0);
+                far + (at(i, j + 1.0) - far) * (1.0 - a) + (at(i + 1.0, j) - far) * (1.0 - b)
+            }
+        };
+        // steep ground is moved along the way it faces, so what is drawn over a point is from beside it
+        let mut from = Vec2::new(x, z);
+        let mut at = drawn(x, z);
+        for _ in 0..8 {
+            let off = Vec2::new(at.x - x, at.z - z);
+            if off.length_squared() < 1e-6 {
+                break;
+            }
+            from -= off;
+            at = drawn(from.x, from.y);
+        }
+        at.y
     }
 
     fn mesh(&self) -> Mesh {
@@ -972,6 +1029,8 @@ pub struct World {
     pub(crate) frame: u64,
     /// Names of everything solid, so a clip can say what went into what.
     names: Vec<String>,
+    /// Whose feet `put_feet_down` put on the ground, and how.
+    stood: HashMap<String, stand::Stood>,
     pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.
@@ -1033,6 +1092,8 @@ pub struct World {
     pub(crate) wish: Vec3,
     /// More bones have been posed than can be drawn.
     pub(crate) crowded: bool,
+    /// What each side sees; see `set_sight`.
+    pub(crate) fog: crate::fog::Fog,
 }
 
 /// Frames a skip to another hour takes: a third going dark, a third dark, a third coming back.
@@ -1178,6 +1239,8 @@ impl World {
         }
         self.meshes[id].vertices = vertices;
         self.meshes[id].revision += 1;
+        // copies of the shape it had
+        self.meshes[id].lighter.clear();
     }
 
     pub(crate) fn name_id(&mut self, name: &str) -> usize {
@@ -1226,7 +1289,7 @@ impl World {
     /// `kind` is `through`: walking through it is meant; `hand`: hands and forearms are on or in it,
     /// as a tool or a rein held; `head`: it is worn on a head; `upright`: a walker of this name is
     /// meant to stand on steep ground; `pop`: it comes, goes or leaps in view; `float`: it stays in
-    /// the air; `waded`: the bushes of this name are walked into. What may be walked through may be
+    /// the air; `waded`: the bushes of this name are walked into; `sunk`: its soles go into the ground. What may be walked through may be
     /// in a hand.
     pub fn allow(&mut self, kind: &str, name: &str) {
         self.allowed.entry(kind.into()).or_default().insert(name.into());
@@ -1560,6 +1623,8 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+        // what a side saw was of other ground
+        self.fog.count = 0;
         self.build_bridges();
     }
 
@@ -1575,6 +1640,11 @@ impl World {
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
+    }
+
+    /// The height of the ground here as it is drawn, which on steep ground is not that of the solid one.
+    pub fn drawn_height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.terrain.as_ref().map(|t| t.drawn_at(x, z, self.graphics == Graphics::High))
     }
 
     /// How far the drawn ground stands off the solid ground here, along the way it faces: steep
@@ -2049,6 +2119,7 @@ impl World {
         self.walkers.retain(|w| w.body != thing.body);
         self.hinges.retain(|h| h.body != thing.body);
         self.physics.remove_body(thing.body);
+        self.forget_sight(&thing.name);
         self.gone.insert(thing.name);
         true
     }
@@ -2282,6 +2353,7 @@ impl World {
             self.blows();
             self.move_dents();
             self.wade();
+            self.look_about();
         }
         self.grow_grass();
         let mut animators = std::mem::take(&mut self.animators);
@@ -2873,7 +2945,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// (volume now), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
@@ -2931,6 +3003,7 @@ impl World {
             }
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "seen" => return found.and_then(|i| self.seen_value(i)),
             "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
@@ -3012,6 +3085,7 @@ impl World {
             print.text(name);
             print.floats(&[value]);
         }
+        self.fog.print().for_each(|v| print.add(v));
         self.hud.print(&mut print);
         self.sounds.print(&mut print);
         for flag in [self.paused, self.fullscreen, self.free_mouse, self.quitting] {
@@ -3151,6 +3225,26 @@ mod tests {
                 assert!((told - drawn).abs() < 0.01, "at {x} {z}: told {told}, drawn {drawn}");
             }
         }
+        // and what one can stand on is drawn where it is, to half a metre from a face, which bulges
+        let ground = Terrain::from_fn(64, 2.0, |x, z| (x * 0.21).sin() * 3.0 + (z * 0.17 + x * 0.1).cos() * 5.0 + (x * 0.8).max(0.0));
+        let (mut stood, mut broken) = (0, 0);
+        for k in 0..4000 {
+            let (x, z) = ((k as f32 * 0.377) % 120.0 - 60.0, (k as f32 * 0.719) % 120.0 - 60.0);
+            let slope = |x: f32, z: f32| {
+                let h = |x: f32, z: f32| ground.height_at(x, z);
+                let rise = Vec2::new(h(x + 0.01, z) - h(x - 0.01, z), h(x, z + 0.01) - h(x, z - 0.01));
+                (rise.length() / 0.02).atan().to_degrees()
+            };
+            let off = (ground.drawn_at(x, z, true) - ground.height_at(x, z)).abs();
+            let round = (0..9).map(|k| ((k % 3) as f32 * 0.5 - 0.5, (k / 3) as f32 * 0.5 - 0.5));
+            if round.into_iter().all(|(a, b)| slope(x + a, z + b) < HANDS - 1.0) {
+                stood += 1;
+                assert!(off < 0.01, "at {x} {z} what is stood on is drawn {off} off");
+            } else if off > 0.1 {
+                broken += 1;
+            }
+        }
+        assert!(stood > 1000 && broken > 100, "{stood} {broken}");
         // every cell is there both ways, and drawn plain it costs no more than before
         assert_eq!(mesh.chunks.iter().map(|c| c.coarse.len()).sum::<usize>(), 64 * 64 * 6);
         assert!(mesh.chunks.iter().any(|c| c.indices.len() > c.coarse.len()));

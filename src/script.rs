@@ -899,7 +899,7 @@ fn play_noting(
             }
         }
     }
-    // a slide or a snap is measured at its worst, not as it was first told
+    // a slide, a snap or a foot in the ground is measured at its worst, not as it was first told
     for ((kind, a), worst) in &watch.worst {
         let worst = if *kind == "snap" { worst.round() } else { (worst * 100.0).round() / 100.0 };
         noted.insert(named(kind, &format!("a={a}")), Some(worst));
@@ -926,7 +926,7 @@ fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, n
         (
             "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
             | "warnings.run_through" | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
-            | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap",
+            | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap" | "warnings.sunk",
             _,
         ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
         _ => world.value(name),
@@ -1033,7 +1033,9 @@ fn look(world: &World, frame: &Frame) {
                 .map(|v| view * model * Vec3::from_array(v.pos).extend(1.0))
                 .collect();
             let all = |out: fn(&Vec4) -> bool| corners.iter().all(out);
-            let why = if all(|c| c.w <= 0.0) {
+            let why = if world.hides(index) {
+                "in_fog"
+            } else if all(|c| c.w <= 0.0) {
                 "behind_camera"
             } else if all(|c| c.x > c.w) || all(|c| c.x < -c.w) || all(|c| c.y > c.w) || all(|c| c.y < -c.w) {
                 "off_screen"

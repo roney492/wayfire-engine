@@ -2692,6 +2692,10 @@ impl World {
         let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO } + self.staggers(i);
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
+        // at a face with nothing to hold, the round of a capsule pressed to it rides up it and the
+        // controller calls that standing: with nothing under their middle there, it is not
+        let sheer = climbed.is_none() && self.sheer_beside(feet);
+        let aloft = sheer && !self.footed(body, feet, 0.25);
         let w = &mut self.walkers[i];
         if w.loose.0 > 0.0 {
             w.loose.0 -= DT;
@@ -2762,8 +2766,14 @@ impl World {
             queries.bodies[body].set_angvel(spin, false);
         }
 
+        // and they go no higher there than they were, or than the ground under them
+        if let Some(ground) = self.terrain.as_ref().filter(|_| sheer && w.fall <= 0.0) {
+            let from = self.physics.bodies[body].translation();
+            let under = ground.height_at(from.x + moved.translation.x, from.z + moved.translation.z) + 0.9 + HOVER;
+            moved.translation.y = moved.translation.y.min(under.max(from.y) - from.y);
+        }
         // (one wedged, who cannot slide down at all, stands where they are)
-        w.grounded = climbed.is_some() || (moved.grounded && (!hanging || moved.translation.y > -1e-4));
+        w.grounded = climbed.is_some() || (!aloft && moved.grounded && (!hanging || moved.translation.y > -1e-4));
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
@@ -2798,6 +2808,16 @@ impl World {
             w.facing += turn * (12.0 * DT).min(1.0);
         }
         self.physics.bodies[body].set_next_kinematic_translation(next);
+    }
+
+    /// Whether ground too steep to hold on to stands within reach of the body of one with these feet.
+    fn sheer_beside(&self, feet: Vec3) -> bool {
+        let Some(ground) = &self.terrain else { return false };
+        (0..8).any(|k| {
+            let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let [near, far] = [0.45, 0.65].map(|r| ground.height_at(feet.x + s * r, feet.z + c * r));
+            (far - near) / 0.2 > SHEER.to_radians().tan()
+        })
     }
 
     /// Metres that the walker or thing of this name was, at the last step, into whatever else is solid,
@@ -3161,6 +3181,21 @@ mod tests {
         assert_eq!(run_script(hillside(30.0), "wait 30\nforward 200\nexpect climbing 0\nexpect y > 1.4"), 0);
         let script = "wait 30\nforward 200\nexpect climbing 1\njump 2\nexpect climbing 0\nexpect clips 0";
         assert_eq!(run_script(hillside(55.0), script), 0);
+    }
+
+    #[test]
+    fn nobody_creeps_up_a_face_with_nothing_to_hold() {
+        // pressed to it for a long while, straight on and slantwise, then jumping at it again and again:
+        // hands may take hold at the foot and lose it where the face turns sheer, and that is as far as it goes
+        for (degrees, yaw) in [(82.0f32, 0.0f32), (85.0, 0.0), (85.0, 55.0)] {
+            let mut world = World::new();
+            let rise = degrees.to_radians().tan();
+            world.set_terrain(Terrain::from_fn(128, 0.5, move |_, z| ((z - 2.0) * rise).clamp(0.0, 30.0)));
+            world.add_player(Vec3::ZERO, yaw.to_radians());
+            let jumps = "forward+jump 2\nforward 40\n".repeat(30);
+            let script = format!("wait 30\nforward 3000\nexpect y < 2.5\n{jumps}wait 120\nexpect y < 2.5\nexpect grounded true\nexpect clips 0");
+            assert_eq!(run_script(world, &script), 0, "{degrees} degrees, yaw {yaw}");
+        }
     }
 
     #[test]

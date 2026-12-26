@@ -120,8 +120,8 @@ impl World {
         }
         if !self.fires.drawn {
             self.fires.drawn = true;
-            let glows = [[1.7, 0.45, 0.03], [2.4, 1.5, 0.3]];
-            for ((batch, color), glow) in BATCHES.into_iter().zip([[0.9, 0.22, 0.02], [1.0, 0.75, 0.12]]).zip(glows) {
+            let glows = [[1.2, 0.17, 0.0], [1.9, 0.75, 0.05]];
+            for ((batch, color), glow) in BATCHES.into_iter().zip([[0.85, 0.1, 0.01], [1.0, 0.5, 0.04]]).zip(glows) {
                 let mut mesh = tongue(color);
                 mesh.material = Some(self.add_surface(Surface { glow, ..Surface::default() }));
                 let mesh = self.add_mesh(mesh);

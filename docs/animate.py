@@ -35,5 +35,10 @@ def record(name, steps, frame_ms, first=()):
 record("walk", ["wait 3"] * 8 + ["forward+run 3"] * 44 + ["turn 10"] * 18 + ["wait 3"] * 10, 50)
 # once round the valley
 record("valley", ["turn 5"] * 72, 80)
-# down to the water, then look along the shore
-record("lake", ["turn -2.5"] * 40 + ["wait 3"] * 8, 80, first=["turn -90", "forward+run 360", "wait 30"])
+# over the sand and into the water, then look along the shore
+record(
+    "lake",
+    ["forward 5"] * 22 + ["stick right -0.3 0\nforward 5"] * 18 + ["stick right -0.3 0\nwait 5"] * 20,
+    80,
+    first=["put player -179.8 0.9 116.7 60", "wait 30"],
+)

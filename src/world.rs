@@ -1813,6 +1813,7 @@ impl World {
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
         self.take_from_hands(name);
+        self.eject(name);
         let Some(thing) = self.things.iter_mut().find(|t| t.name == name && t.look != Look::Ground) else {
             return false;
         };

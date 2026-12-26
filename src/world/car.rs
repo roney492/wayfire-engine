@@ -394,12 +394,13 @@ impl World {
         true
     }
 
-    /// The driver steps out, beside their door or wherever else there is room.
-    fn leave(&mut self, i: usize) {
-        let car = &mut self.cars.list[i];
-        let Some(driver) = car.driver.take() else { return };
-        let pose = *self.physics.bodies[car.body].position();
-        let yaw = yaw_of(pose.rotation);
+    /// Where this walker would stand on getting out: for a game that saves while they are in.
+    pub fn exit_spot(&self, walker: &str) -> Option<Vec3> {
+        self.driven_by(walker).map(|i| self.spot_out(i))
+    }
+
+    fn spot_out(&self, i: usize) -> Vec3 {
+        let pose = *self.physics.bodies[self.cars.list[i].body].position();
         let room = [[1.55, -0.1], [-1.55, -0.1], [0.0, -3.0], [0.0, 3.0]].into_iter().find_map(|[x, z]| {
             let beside = pose * Vec3::new(x, 0.0, z);
             let floor = self.floor_below(beside + Vec3::Y * 1.0).or_else(|| self.height_at(beside.x, beside.z))?;
@@ -407,9 +408,28 @@ impl World {
             ((feet.y - beside.y).abs() < 2.0 && self.room_at(feet, 0.32)).then_some(feet)
         });
         // hemmed in all round: out onto the roof
-        let feet = room.unwrap_or_else(|| pose * Vec3::new(0.0, 2.1 - RIDE, -0.6));
+        room.unwrap_or_else(|| pose * Vec3::new(0.0, 2.1 - RIDE, -0.6))
+    }
+
+    /// The driver steps out, beside their door or wherever else there is room.
+    fn leave(&mut self, i: usize) {
+        if self.cars.list[i].driver.is_none() {
+            return;
+        }
+        let feet = self.spot_out(i);
+        let car = &mut self.cars.list[i];
+        let yaw = yaw_of(*self.physics.bodies[car.body].rotation());
+        let Some(driver) = car.driver.take() else { return };
         self.unseat(&driver);
         self.move_thing(&driver.walker, Pose::from_parts(feet, Quat::from_rotation_y(yaw)));
+    }
+
+    /// A walker whom the game puts somewhere else is no longer in their car.
+    pub(super) fn eject(&mut self, walker: &str) {
+        let Some(i) = self.driven_by(walker) else { return };
+        if let Some(driver) = self.cars.list[i].driver.take() {
+            self.unseat(&driver);
+        }
     }
 
     /// Give a walker back their legs and their looks.
@@ -717,17 +737,6 @@ impl World {
             }
             let Some(driver) = &car.driver else { continue };
             let (walker, leaving) = (driver.walker.clone(), driver.leaving);
-            // one whom the game has put elsewhere is no longer in it
-            let gone = self.walker(&walker).is_none_or(|w| self.physics.bodies[w.body].translation().distance(pose.translation) > 4.0);
-            let car = &mut self.cars.list[i];
-            if gone {
-                if let Some(driver) = car.driver.take() {
-                    if let Some(thing) = self.walker_thing(&driver.walker) {
-                        thing.local = driver.local;
-                    }
-                }
-                continue;
-            }
             if walker == "player" {
                 // the camera comes round behind it as it goes, unless it has just been turned
                 car.looked = if input.turn != 0.0 || input.look != 0.0 { 0.0 } else { car.looked + DT };
@@ -876,6 +885,17 @@ mod tests {
         // both are out of its way, and it drove on
         assert!(get(&world, "anna.x") > 1.2 && get(&world, "car.z") > 40.0, "anna {} car {}", get(&world, "anna.x"), get(&world, "car.z"));
         assert!(world.clips.is_empty(), "{:?}", world.clips);
+    }
+
+    #[test]
+    fn a_driver_put_somewhere_else_is_out_of_the_car() {
+        let mut world = road(0.0);
+        world.get_in("car", "player");
+        assert!(world.exit_spot("player").unwrap().distance(Vec3::ZERO) < 3.5);
+        world.move_thing("player", Pose::from_translation(Vec3::new(5.0, 0.0, 5.0)));
+        play(&mut world, Input::default(), 30);
+        assert_eq!(get(&world, "player.driving"), 0.0);
+        assert!((get(&world, "player.x") - 5.0).abs() < 0.1 && world.walker_motion("player").unwrap().grounded);
     }
 
     #[test]

@@ -33,9 +33,10 @@ several at a time (6 on six cores or more, about 450 MB each), longest first, wi
 graphics card is used; `--run FILE --no-pictures` does the same to one script, with the same `state=`. It prints a
 line for each script and why a failed one failed; all that was said is in `target/wayfire-test/`. `--pictures` takes
 the pictures too, one such script at a time: run it before merging, since skipped pictures are pictures nobody saw.
-`--changed` runs only the scripts that cover what differs from the last commit. A script says so among its first
+A run of all the scripts that passes notes what the game and engine held then, and `--changed` runs only the
+scripts that cover what differs from that, committed since or not; it ends with 2, never 0, if it ran none. A script says so among its first
 lines, `# covers: farm chop`, naming source files under `src` without `.rs`; a changed file that no script covers,
-or an uncommitted change to the engine, runs them all. Leave core files out of every `covers` line.
+a change to the engine, or no full pass to compare with, runs them all. Leave core files out of every `covers` line.
 
 ## A live world
 

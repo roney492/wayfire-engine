@@ -107,9 +107,10 @@ fn soak(args: Vec<String>) -> i32 {
 const TEST: &str = "wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]";
 
 /// `wayfire test`: every script of the game in this folder, several at once and with no pictures,
-/// the longest first by what each took last time. `--changed` runs only those that cover what differs
-/// from the last commit, and `--pictures` takes the pictures too, one such script at a time. All
-/// that each said is left in `target/wayfire-test`.
+/// the longest first by what each took last time. A run of all of them that passes notes what the
+/// game and the engine then held, in `target/wayfire-test/green`; `--changed` runs only those that
+/// cover what differs from that, and ends with 2 if that is none. `--pictures` takes the pictures
+/// too, one such script at a time. All that each said is left in `target/wayfire-test`.
 fn test(args: &[String]) -> i32 {
     // each game holds some 450 MB
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -138,6 +139,8 @@ fn test(args: &[String]) -> i32 {
         return 2;
     }
     let began = Instant::now();
+    let here = Path::new(".");
+    let game = version(here);
     // once, so that what does not build is told once
     let mut games = Games::new(build);
     let (program, engine) = match games.built() {
@@ -149,22 +152,33 @@ fn test(args: &[String]) -> i32 {
     };
     let built = began.elapsed().as_secs_f32();
     let text = |script: &Path| std::fs::read_to_string(script).unwrap_or_default();
+    let logs = Path::new("target/wayfire-test");
+    let green = logs.join("green");
+    // an engine outside git is another one when its folder is another
+    let engine_now =
+        engine.as_ref().map(|at| version(at).unwrap_or_else(|| at.display().to_string())).unwrap_or_default();
+    let mut whole = true;
     if changed {
         let all = scripts.len();
-        let engines = engine.and_then(|at| git(&at, &["status", "--porcelain", "--", "src", "Cargo.toml"]));
-        let files = git(Path::new("."), &["diff", "--name-only", "--relative", "HEAD"])
-            .zip(git(Path::new("."), &["ls-files", "--others", "--exclude-standard"]))
-            .map(|(known, new)| known.lines().chain(new.lines()).map(String::from).collect::<Vec<_>>());
-        let covered = files.filter(|_| engines.is_none_or(|said| said.is_empty())).and_then(|f| covering(&scripts, &f, text));
+        let passed = text(&green);
+        let covered = passed.split_once('\n').and_then(|(game, was)| {
+            let was = was.trim_end();
+            let engine_files = engine.as_ref().and_then(|at| differs(at, was));
+            let same = engine_files.map_or(was == engine_now, |files| !files.iter().any(|f| in_the_engine(f)));
+            covering(&scripts, &differs(here, game).filter(|_| same)?, text)
+        });
         match covered {
-            Some(some) => {
-                println!("{} of {all} scripts cover what changed", some.len());
-                scripts = some;
+            Some(some) if some.is_empty() => {
+                eprintln!("0 of {all} scripts run: nothing a script covers differs from the last full pass");
+                return 2;
             }
-            None => println!("the engine changed, or a file no script covers: all scripts run"),
+            Some(some) => {
+                println!("{} of {all} scripts cover what changed since the last full pass", some.len());
+                (scripts, whole) = (some, false);
+            }
+            None => println!("no full pass to compare with, or the engine or a file no script covers has changed: all run"),
         }
     }
-    let logs = Path::new("target/wayfire-test");
     if let Err(e) = std::fs::create_dir_all(logs) {
         eprintln!("cannot make {}: {e}", logs.display());
         return 2;
@@ -205,6 +219,9 @@ fn test(args: &[String]) -> i32 {
     }
     let (failed, took) = went.into_inner().expect("no panic while held");
     let _ = std::fs::write(&times, took.iter().map(|(name, s)| format!("{name} {s:.1}\n")).collect::<String>());
+    if whole && failed == 0 && let Some(game) = game {
+        let _ = std::fs::write(&green, format!("{game}\n{engine_now}\n"));
+    }
     let seconds = began.elapsed().as_secs_f32();
     println!("{} of {all} scripts passed in {seconds:.0}s, {built:.0}s of it building", all - failed);
     i32::from(failed > 0)
@@ -214,6 +231,29 @@ fn test(args: &[String]) -> i32 {
 fn git(folder: &Path, args: &[&str]) -> Option<String> {
     let said = std::process::Command::new("git").arg("-C").arg(folder).args(args).output().ok()?;
     said.status.success().then(|| String::from_utf8_lossy(&said.stdout).into_owned())
+}
+
+/// What `folder` holds now, as a commit git can compare with later: HEAD, or one made of the work not
+/// yet committed, which leaves that work as it is. None where git cannot say.
+fn version(folder: &Path) -> Option<String> {
+    let mut made = git(folder, &["stash", "create"])?;
+    if made.trim().is_empty() {
+        made = git(folder, &["rev-parse", "HEAD"])?;
+    }
+    Some(made.trim().to_string())
+}
+
+/// The files in `folder` that differ from that commit, committed since or not, and those git does not
+/// follow yet; none where git cannot say.
+fn differs(folder: &Path, commit: &str) -> Option<Vec<String>> {
+    let known = git(folder, &["diff", "--name-only", "--relative", commit, "--"])?;
+    let new = git(folder, &["ls-files", "--others", "--exclude-standard"])?;
+    Some(known.lines().chain(new.lines()).map(String::from).collect())
+}
+
+/// Whether a file of the engine's folder goes into a game.
+fn in_the_engine(file: &str) -> bool {
+    file.starts_with("src/") || file == "Cargo.toml"
 }
 
 /// The scripts for these changed files; none for all of them. A script names the source files it
@@ -441,6 +481,36 @@ mod tests {
         assert_eq!(run(&["Cargo.toml"]), None);
         assert!(takes_pictures("wait 1\n  look # round\n") && takes_pictures("shot a.png"));
         assert!(!takes_pictures("# look\nwait 1\nstats"));
+    }
+
+    #[test]
+    fn what_changed_since_a_pass_is_seen_after_it_is_committed() {
+        let folder = std::env::temp_dir().join(format!("wayfire-green-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let run = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "core.autocrlf=false"];
+            assert!(git(&folder, &[&who[..], args].concat()).is_some(), "{args:?}");
+        };
+        let write = |text: &str| std::fs::write(folder.join("farm.rs"), text).unwrap();
+        run(&["init", "-q"]);
+        write("one");
+        run(&["add", "."]);
+        run(&["commit", "-qm", "one"]);
+        let since = |was: &str| differs(&folder, was).expect("a repository");
+        let passed = version(&folder).unwrap();
+        assert_eq!(since(&passed), Vec::<String>::new());
+        write("two");
+        assert_eq!(since(&passed), ["farm.rs"]);
+        run(&["commit", "-qam", "two"]);
+        assert_eq!(since(&passed), ["farm.rs"], "committed, it still differs from what passed");
+        // a pass with work not yet committed is of that work
+        write("three");
+        let passed = version(&folder).unwrap();
+        assert_eq!(since(&passed), Vec::<String>::new());
+        write("two");
+        assert_eq!(since(&passed), ["farm.rs"]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

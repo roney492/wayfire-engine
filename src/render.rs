@@ -20,6 +20,8 @@ const BENDS: u32 = 16;
 const WORN: u32 = 32;
 /// And to that of one whose hair swings: a matrix just before its bones, after that, says how far.
 const HAIR: u32 = 64;
+/// Drawn lit, as something picked is.
+const PICKED: u32 = 128;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -1294,6 +1296,9 @@ impl Renderer {
             let bends = world.gives_way(&thing.name, thing.look)
                 && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
             let mut one = vec![instance(model, i + 1, thing.look, bends)];
+            if world.highlit.contains(&thing.name) {
+                one[0].look |= PICKED;
+            }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;

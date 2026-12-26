@@ -82,6 +82,17 @@ impl Skin {
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
     pub fn load(world: &mut World, path: &Path) -> Result<Skin, Box<dyn Error>> {
+        Skin::read(Some(world), path)
+    }
+
+    /// The bones and clips alone of a further file of a model already loaded, as when each move is in
+    /// a file of its own: no second copy of its mesh and pictures comes into the world. For `moves`;
+    /// it has nothing to bend.
+    pub fn load_clips(path: &Path) -> Result<Skin, Box<dyn Error>> {
+        Skin::read(None, path)
+    }
+
+    fn read(world: Option<&mut World>, path: &Path) -> Result<Skin, Box<dyn Error>> {
         let (file, buffers) = open(path)?;
         let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
         let skin = file.skins().next().ok_or("no skin")?;
@@ -152,6 +163,10 @@ impl Skin {
             Clip { name: clip.name().unwrap_or("").to_string(), seconds, tracks }
         });
         let clips = clips.collect();
+        let Some(world) = world else {
+            let nothing = (usize::MAX, Vec::new(), Vec::new());
+            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() });
+        };
 
         // ponytail: one part with one picture; loop over the parts when a model has more
         let part = body.and_then(|m| m.primitives().next()).ok_or("no skinned mesh")?;

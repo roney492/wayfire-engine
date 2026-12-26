@@ -890,6 +890,8 @@ pub struct World {
     pub(crate) batches: Vec<Batch>,
     /// Those that have been moved.
     batches_moved: BTreeSet<String>,
+    /// The things drawn lit, from `set_highlight`.
+    pub(crate) highlit: BTreeSet<String>,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -906,6 +908,9 @@ pub struct World {
     /// True stops walkers, physics, clip checks and hits, as behind a menu. Keys and the pointer
     /// are still read, `on_step` still runs and may draw, and the picture still moves.
     pub paused: bool,
+    /// The most steps of 1/60 s the world moves for one picture: 15 as at the start. Time over that
+    /// is let go, so a machine too slow to keep up runs slow and does not fall ever further behind.
+    pub most_steps: u32,
     /// True fills the screen with the window.
     pub fullscreen: bool,
     pub(crate) closing: bool,
@@ -1025,6 +1030,7 @@ impl World {
         let mut world = World::default();
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
+        world.most_steps = 15;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
         world
@@ -1854,6 +1860,19 @@ impl World {
             self.physics.colliders[c].set_active_collision_types(checked);
         }
         true
+    }
+
+    /// Draw the thing of this name lit round its edges and washed faintly, breathing, as something
+    /// picked is; `on` false draws it plain again.
+    pub fn set_highlight(&mut self, name: &str, on: bool) {
+        if !self.things.iter().any(|t| t.name == name) {
+            return self.unknown("set_highlight", name);
+        }
+        if on {
+            self.highlit.insert(name.into());
+        } else {
+            self.highlit.remove(name);
+        }
     }
 
     /// Whether the thing of this name stands in the way. False lets everything through it until told

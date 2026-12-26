@@ -65,6 +65,7 @@ const PI = 3.14159265;
 const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
 const HAIR = 64u;    // and this: how far its hair has swung is just before them, after that
+const PICKED = 128u; // and this: lit round its edges, as something picked is
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -882,6 +883,11 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone
             color = glossed(color, in.pos, normal, film * 0.5);
         }
+    }
+    if (in.thing.y & PICKED) != 0u {
+        let facing = abs(dot(normalize(in.normal), normalize(frame.eye.xyz - in.pos)));
+        let breath = 1.0 - 0.35 * (0.5 + 0.5 * sin(frame.sun.w * 4.5));
+        color += vec3f(0.48, 1.0, 0.66) * (pow(1.0 - min(facing, 1.0), 2.4) * 1.5 + 0.16) * breath;
     }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);

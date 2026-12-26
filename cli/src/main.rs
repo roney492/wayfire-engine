@@ -38,6 +38,7 @@ fn main() {
         Some("mcp") => {}
         Some("soak") => std::process::exit(soak(args.collect())),
         Some("new") => std::process::exit(start(args.collect())),
+        Some("test") => std::process::exit(test(&args.collect::<Vec<_>>())),
         _ => usage(),
     }
     let mut games = Games::new(args.filter(|a| a != "--").collect());
@@ -97,8 +98,49 @@ fn soak(args: Vec<String>) -> i32 {
     i32::from(!clean)
 }
 
+/// `wayfire test`: every script of the game in this folder, one after another.
+fn test(build: &[String]) -> i32 {
+    let mut scripts: Vec<_> = std::fs::read_dir("scripts")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|e| e == "txt"))
+        .collect();
+    scripts.sort();
+    scripts.extend(Some("test.txt".into()).filter(|p: &std::path::PathBuf| p.is_file()));
+    if scripts.is_empty() {
+        eprintln!("no test.txt and no scripts/*.txt here");
+        return 2;
+    }
+    let cargo = |first: &str| {
+        let mut cargo = std::process::Command::new("cargo");
+        cargo.args([first, "--release", "-q"]).args(build);
+        cargo
+    };
+    // once, so that what does not build is told once
+    if !cargo("build").status().is_ok_and(|s| s.success()) {
+        return 2;
+    }
+    let mut failed = 0;
+    for script in &scripts {
+        let ran = cargo("run").arg("--").arg("--run").arg(script).output();
+        let passed = ran.as_ref().is_ok_and(|o| o.status.success());
+        println!("{} {}", if passed { "ok  " } else { "FAIL" }, script.display());
+        if !passed {
+            failed += 1;
+            let said = ran.map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+            for line in said.lines().filter(|l| l.starts_with("fail") || l.starts_with("new warning")).take(8) {
+                println!("       {line}");
+            }
+        }
+    }
+    println!("{} of {} scripts passed", scripts.len() - failed, scripts.len());
+    i32::from(failed > 0)
+}
+
 fn usage() -> ! {
-    eprintln!("usage: wayfire new [--plugin] <folder>\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
+    eprintln!("usage: wayfire new [--plugin] <folder>\n       wayfire test [cargo build arguments]\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}");
     std::process::exit(2);
 }
 

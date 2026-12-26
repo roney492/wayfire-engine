@@ -1,7 +1,8 @@
 //! Play a game from a text file and answer in text.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write;
+use std::path::Path;
 use std::time::Instant;
 
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
@@ -283,6 +284,29 @@ mod tests {
     use crate::{Terrain, World};
 
     #[test]
+    fn a_new_warning_fails_a_script_file_and_an_accepted_one_does_not() {
+        let folder = std::env::temp_dir().join(format!("wayfire-warnings-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let script = folder.join("crowd.txt");
+        std::fs::write(&script, "wait 3\n").unwrap();
+        let world = || {
+            let mut world = World::new();
+            world.add_box("crowd", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
+            world.set_bones("crowd", vec![Mat4::IDENTITY; crate::render::POSABLE + 1]);
+            world
+        };
+        assert_eq!(super::run_file(world(), &script, false), 1, "a warning nobody accepted");
+        assert_eq!(super::run_file(world(), &script, true), 0);
+        assert_eq!(std::fs::read_to_string(folder.join("crowd.warnings")).unwrap(), "posed\n");
+        assert_eq!(super::run_file(world(), &script, false), 0, "accepted");
+        // a script that judges its warnings is left to do so
+        std::fs::remove_file(folder.join("crowd.warnings")).unwrap();
+        std::fs::write(&script, "wait 3\nexpect warnings 1\n").unwrap();
+        assert_eq!(super::run_file(world(), &script, false), 0);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn a_script_presses_keys_and_buttons() {
         let mut world = World::new();
         world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
@@ -486,8 +510,66 @@ pub fn run_script(world: World, text: &str) -> i32 {
     }
 }
 
+/// `run_script` for a script in a file, where a warning fails the run too: one that is not listed
+/// in the file of the same name ending `.warnings`, unless the script has an `expect warnings` of
+/// its own and so judges them itself. With `accept` what this run warns of is written there.
+pub(crate) fn run_file(world: World, path: &Path, accept: bool) -> i32 {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) => {
+            complain!("cannot read {}: {e}", path.display());
+            return 2;
+        }
+    };
+    let steps = match parse(&text) {
+        Ok(steps) => steps,
+        Err(e) => {
+            complain!("{e}");
+            return 2;
+        }
+    };
+    let judged = steps.iter().any(|s| matches!(s, Step::Expect { name, .. } if name.starts_with("warnings")));
+    let mut found = BTreeSet::new();
+    let code = play_noting(world, steps, &mut found);
+    let list = path.with_extension("warnings");
+    if accept {
+        let lines: String = found.iter().map(|w| format!("{w}\n")).collect();
+        let written =
+            if found.is_empty() { std::fs::remove_file(&list).or(Ok(())) } else { std::fs::write(&list, lines) };
+        return match written {
+            Ok(()) => code.max(0),
+            Err(e) => {
+                complain!("cannot write {}: {e}", list.display());
+                2
+            }
+        };
+    }
+    if judged || code == 2 {
+        return code;
+    }
+    let known = std::fs::read_to_string(&list).unwrap_or_default();
+    let known: BTreeSet<String> = known.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect();
+    for warning in found.difference(&known) {
+        say!("new warning: {warning}");
+    }
+    for warning in known.difference(&found) {
+        say!("gone: {warning} (take it out of {})", list.display());
+    }
+    code.max(i32::from(!found.is_subset(&known)))
+}
+
+/// What a warning is of, whenever and wherever it is told: its kind, and what it names.
+fn named(kind: &str, rest: &str) -> String {
+    let names = rest.split(' ').filter(|word| word.starts_with("a=") || word.starts_with("b="));
+    std::iter::once(kind).chain(names).collect::<Vec<_>>().join(" ")
+}
+
 /// `run_script` for steps that may still be on their way, as those of `--live` are.
-pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i32 {
+pub(crate) fn play(world: World, steps: impl IntoIterator<Item = Step>) -> i32 {
+    play_noting(world, steps, &mut BTreeSet::new())
+}
+
+fn play_noting(mut world: World, steps: impl IntoIterator<Item = Step>, noted: &mut BTreeSet<String>) -> i32 {
     // Only pictures need the graphics card, so a physics-only script stays small.
     let mut renderer: Option<Renderer> = None;
     let mut as_window: Option<Renderer> = None;
@@ -537,6 +619,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                         if reported.insert((a, b)) {
                             *warned.entry("clip").or_default() += 1;
                             let (a, b) = (world.name(a), world.name(b));
+                            noted.insert(named("clip", &format!("a={a} b={b}")));
                             let told = format!("warn frame={} clip a={a} b={b} depth={depth:.3}", world.frame);
                             say!("{told}");
                             if let Some(soak) = &mut soak {
@@ -546,6 +629,7 @@ pub(crate) fn play(mut world: World, steps: impl IntoIterator<Item = Step>) -> i
                     }
                     for (kind, rest) in watch.step(&world) {
                         *warned.entry(kind).or_default() += 1;
+                        noted.insert(named(kind, &rest));
                         let told = format!("warn frame={} kind={kind} {rest}", world.frame);
                         say!("{told}");
                         if let Some(soak) = &mut soak {
@@ -729,7 +813,7 @@ fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, n
         (
             "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
             | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
-            | "warnings.trapped" | "warnings.fell",
+            | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap",
             _,
         ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
         _ => world.value(name),

@@ -26,7 +26,7 @@ Exit code: 0 every `expect` held, 1 one did not or the game made a mistake, 2 th
 be used, as with `look`, `shot` or `stats` and no graphics adapter at all.
 A mistake is something the engine names and goes round: an `error:` line on stderr and `errors=N` on the
 `done` line, for a material or mesh id that does not exist or `set_vertices` with another number of vertices.
-**A `warn` line alone still exits 0**, so put `expect clips 0` or `expect warnings 0` in every script.
+**A warning fails a run of a script file** unless the script has an `expect warnings` of its own, or the warning is listed in the file beside it ending `.warnings` (`--run walk.txt --accept` writes that list; read what it accepts). `wayfire test` runs `test.txt` and every `scripts/*.txt`.
 
 ## A live world
 
@@ -94,7 +94,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 their hair has swung from where it lies, and how much of that is behind them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.trapped`, `warnings.fell`), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

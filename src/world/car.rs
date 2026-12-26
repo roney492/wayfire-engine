@@ -1391,6 +1391,8 @@ impl World {
             }
             wheel.steering = if w < 2 { car.steer } else { 0.0 };
             (wheel.engine_force, wheel.brake) = (force / 4.0, brake);
+            // one that is flat grips badly
+            let grip = if wheel.radius < WHEEL { grip * 0.45 } else { grip };
             (wheel.friction_slip, wheel.side_friction_stiffness) = (grip, 1.0);
             if drive.handbrake && w >= 2 {
                 // the back wheels lock, and slide

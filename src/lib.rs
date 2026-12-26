@@ -9,6 +9,7 @@ mod day;
 mod front;
 mod garment;
 mod hair;
+mod hands;
 mod hud;
 mod live;
 mod render;

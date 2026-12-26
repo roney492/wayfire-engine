@@ -69,6 +69,12 @@ pub struct Skin {
 }
 
 impl Skin {
+    /// A skin put together by hand, for tests.
+    #[cfg(test)]
+    pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY }
+    }
+
     /// The first skinned mesh of a model, added to the world as it stands at rest.
     pub fn load(world: &mut World, path: &Path) -> Result<Skin, Box<dyn Error>> {
         let (file, buffers) = open(path)?;

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use gilrs::{Axis, EventType, Gilrs};
 use rapier3d::glamx::Vec2;
 use winit::application::ApplicationHandler;
-use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, RawKeyEvent, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
@@ -256,16 +256,94 @@ impl Screen {
 /// What happened to the keyboard while a game was played, for faults that only show then: focus,
 /// the keys that change other keys, controllers and long freezes, never what is typed. It is written
 /// only if a file named as the program with `.input.log` is there already, beside it.
-struct Diary(Option<std::fs::File>);
+struct Diary {
+    file: Option<std::fs::File>,
+    /// The keys down as each device has sent them: only changes are written.
+    held: Vec<(DeviceId, KeyCode)>,
+    /// What Windows and the game last disagreed about, and when they were last asked.
+    differ: Vec<KeyCode>,
+    asked: Option<Instant>,
+}
+
+/// The keys a game is played with, and their numbers to Windows. Nothing else is written down.
+const WATCHED: [(KeyCode, i32); 12] = [
+    (KeyCode::KeyW, 0x57),
+    (KeyCode::KeyA, 0x41),
+    (KeyCode::KeyS, 0x53),
+    (KeyCode::KeyD, 0x44),
+    (KeyCode::Space, 0x20),
+    (KeyCode::ShiftLeft, 0xA0),
+    (KeyCode::ShiftRight, 0xA1),
+    (KeyCode::ControlLeft, 0xA2),
+    (KeyCode::AltLeft, 0xA4),
+    (KeyCode::AltRight, 0xA5),
+    (KeyCode::SuperLeft, 0x5B),
+    (KeyCode::SuperRight, 0x5C),
+];
+
+#[cfg(windows)]
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn GetAsyncKeyState(key: i32) -> i16;
+}
 
 impl Diary {
     fn open() -> Diary {
         let path = std::env::current_exe().map(|exe| exe.with_extension("input.log"));
-        Diary(path.ok().and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()))
+        Diary::of(path.ok().and_then(|path| std::fs::OpenOptions::new().append(true).open(path).ok()))
+    }
+
+    fn of(file: Option<std::fs::File>) -> Diary {
+        Diary { file, held: Vec::new(), differ: Vec::new(), asked: None }
+    }
+
+    /// A key as the device itself sent it: what has no device was sent by a program.
+    fn raw(&mut self, device: DeviceId, code: KeyCode, down: bool) {
+        let was = self.held.contains(&(device, code));
+        if self.file.is_none() || was == down || !WATCHED.iter().any(|&(k, _)| k == code) {
+            return;
+        }
+        if down {
+            self.held.push((device, code));
+        } else {
+            self.held.retain(|&k| k != (device, code));
+        }
+        #[cfg(windows)]
+        let from = winit::platform::windows::DeviceIdExtWindows::persistent_identifier(&device);
+        #[cfg(not(windows))]
+        let from: Option<String> = None;
+        // the path says who made it and which of theirs it is
+        let from = from.as_deref().map_or("a program", |path| path.split('#').nth(1).unwrap_or(path));
+        self.note(format_args!("{code:?} {} from {from}", if down { "down" } else { "up" }));
+    }
+
+    /// Once a second: where Windows has a key down and the game has it up, or the other way about.
+    fn compare(&mut self, world: &World) {
+        if self.file.is_none() || self.asked.is_some_and(|at| at.elapsed() < Duration::from_secs(1)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        #[cfg(windows)]
+        for (code, number) in WATCHED {
+            // SAFETY: any key number may be asked about
+            let system = unsafe { GetAsyncKeyState(number) } < 0;
+            let ours = world.keys_down.iter().any(|name| *name == format!("{code:?}"));
+            let differ = system != ours;
+            if differ != self.differ.contains(&code) {
+                if differ {
+                    self.differ.push(code);
+                } else {
+                    self.differ.retain(|&k| k != code);
+                }
+                self.note(format_args!("{code:?}: Windows has it {}, the game {}", if system { "down" } else { "up" }, if ours { "down" } else { "up" }));
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = world;
     }
 
     fn note(&mut self, what: std::fmt::Arguments) {
-        if let Some(file) = &mut self.0 {
+        if let Some(file) = &mut self.file {
             let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| t.as_secs()) % 86400;
             let _ = std::io::Write::write_fmt(file, format_args!("{:02}:{:02}:{:02}Z {what}\n", at / 3600, at / 60 % 60, at % 60));
         }
@@ -324,7 +402,7 @@ impl App {
             fade: None,
             waited: 0,
             shortcuts: Shortcuts::default(),
-            diary: if stop_after.is_none() { Diary::open() } else { Diary(None) },
+            diary: if stop_after.is_none() { Diary::open() } else { Diary::of(None) },
             splashed: 0.0,
             splash_frames: 0,
             splash_gap: 0.0,
@@ -613,7 +691,10 @@ impl ApplicationHandler for App {
         self.splash_up(Some(window), Target::Surface(surface), renderer, config);
     }
 
-    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+    fn device_event(&mut self, _: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::Key(RawKeyEvent { physical_key: PhysicalKey::Code(code), state }) = event {
+            self.diary.raw(device, code, state == ElementState::Pressed);
+        }
         if let DeviceEvent::MouseMotion { delta } = event {
             self.world.drag_new += Vec2::new(delta.0 as f32, delta.1 as f32);
         }
@@ -689,6 +770,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => {
+                self.diary.compare(&self.world);
                 // keys pressed meanwhile are heard late, or ring the system's bell
                 let froze = self.last.elapsed().as_secs_f32();
                 if froze > 0.5 && self.drawn > 1 {

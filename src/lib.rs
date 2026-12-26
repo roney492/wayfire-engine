@@ -10,10 +10,12 @@ mod footing;
 mod front;
 mod garment;
 mod hair;
+mod handover;
 mod hand_pose;
 mod hands;
 mod hud;
 mod live;
+mod refine;
 mod render;
 mod report;
 mod scenery;
@@ -22,6 +24,8 @@ mod shortcuts;
 mod skin;
 mod soak;
 mod sound;
+mod struggle;
+mod touch;
 mod under;
 mod watch;
 mod water;
@@ -31,7 +35,7 @@ mod window;
 mod world;
 mod wrists;
 
-pub use assets::{load_model, simplified};
+pub use assets::{Part, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 pub use hand_pose::HandPose;
@@ -45,10 +49,16 @@ pub use script::run_script;
 pub use skin::{Bone, Clip, Skin};
 pub use wrists::Wrist;
 pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
+pub use handover::Handover;
+pub use struggle::{Struggle, Throes};
+pub use touch::{Limb, reach_round, rest_on};
 pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::{Batch, Camera, Controls, DT, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Steer, Stride, Surface, Swim, Terrain, Vertex, World};
+pub use world::{
+    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vertex, World,
+};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

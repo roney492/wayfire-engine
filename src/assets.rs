@@ -5,6 +5,7 @@ use std::path::Path;
 
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::prelude::Pose;
 
 use crate::world::Picture;
 use crate::{Mesh, Surface, Vertex, World};
@@ -173,6 +174,62 @@ pub(crate) fn material_of(
     Some(id)
 }
 
+/// One part of a model: what its node is called, its mesh as the node has it, and where the node
+/// stands in the model.
+pub struct Part {
+    pub name: String,
+    pub mesh: usize,
+    pub at: Pose,
+}
+
+/// The parts of a model by name, so that a drawer or a door can be worked apart from the rest
+/// (`World::add_furniture`). A part of several materials is drawn with its first one.
+pub fn load_parts(world: &mut World, path: &Path) -> Result<Vec<Part>, Box<dyn Error>> {
+    let (file, buffers) = open(path)?;
+    let scene = file.default_scene().or_else(|| file.scenes().next()).ok_or("no scene")?;
+    let mut parts = Vec::new();
+    let mut waiting: Vec<(gltf::Node, Mat4)> = scene.nodes().map(|n| (n, Mat4::IDENTITY)).collect();
+    while let Some((node, parent)) = waiting.pop() {
+        let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+        waiting.extend(node.children().map(|child| (child, place)));
+        let Some(of) = node.mesh() else { continue };
+        let (scale, turn, at) = place.to_scale_rotation_translation();
+        let (mut vertices, mut indices, mut picture) = (Vec::new(), Vec::<u32>::new(), None);
+        for primitive in of.primitives() {
+            let Some((more, order)) = read(&buffers, &primitive, Mat4::from_scale(scale)) else { continue };
+            indices.extend(order.iter().map(|i| i + vertices.len() as u32));
+            if vertices.is_empty() {
+                picture = material_of(world, path, &buffers, &primitive.material());
+            }
+            vertices.extend(more);
+        }
+        let mesh = world.add_mesh(Mesh::new(vertices, indices, picture));
+        parts.push(Part { name: node.name().unwrap_or_default().into(), mesh, at: Pose::from_parts(at, turn) });
+    }
+    Ok(parts)
+}
+
+/// The corners and triangles of one piece of a mesh, placed by `place`.
+fn read(buffers: &[Vec<u8>], primitive: &gltf::Primitive, place: Mat4) -> Option<(Vec<Vertex>, Vec<u32>)> {
+    let reader = primitive.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
+    let (positions, indices) = (reader.read_positions()?, reader.read_indices()?);
+    let mut normals = reader.read_normals().into_iter().flatten();
+    let mut uvs = reader.read_tex_coords(0).map(|t| t.into_f32()).into_iter().flatten();
+    let vertices = positions
+        .zip(tinted(&primitive.material(), reader.read_colors(0)))
+        .map(|(p, color)| Vertex {
+            pos: place.transform_point3(Vec3::from_array(p)).to_array(),
+            normal: place
+                .transform_vector3(Vec3::from_array(normals.next().unwrap_or([0.0, 1.0, 0.0])))
+                .normalize_or_zero()
+                .to_array(),
+            color,
+            uv: uvs.next().unwrap_or([0.0; 2]),
+        })
+        .collect();
+    Some((vertices, indices.into_u32().collect()))
+}
+
 /// Every part of a model as a mesh of its own, placed as the file places it.
 /// Returns the new meshes' ids.
 pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn Error>> {
@@ -185,33 +242,19 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
         let place = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
         waiting.extend(node.children().map(|child| (child, place)));
         for primitive in node.mesh().into_iter().flat_map(|m| m.primitives()) {
-            let reader = primitive.reader(|b| buffers.get(b.index()).map(Vec::as_slice));
-            let (Some(positions), Some(indices)) = (reader.read_positions(), reader.read_indices()) else { continue };
-            let mut normals = reader.read_normals().into_iter().flatten();
-            let mut uvs = reader.read_tex_coords(0).map(|t| t.into_f32()).into_iter().flatten();
+            let Some((vertices, indices)) = read(&buffers, &primitive, place) else { continue };
             let material = primitive.material();
-            let vertices = positions
-                .zip(tinted(&material, reader.read_colors(0)))
-                .map(|(p, color)| Vertex {
-                    pos: place.transform_point3(Vec3::from_array(p)).to_array(),
-                    normal: place
-                        .transform_vector3(Vec3::from_array(normals.next().unwrap_or([0.0, 1.0, 0.0])))
-                        .normalize_or_zero()
-                        .to_array(),
-                    color,
-                    uv: uvs.next().unwrap_or([0.0; 2]),
-                })
-                .collect();
             let picture = *materials
                 .entry(material.index())
                 .or_insert_with(|| material_of(world, path, &buffers, &material));
-            meshes.push(world.add_mesh(Mesh::new(vertices, indices.into_u32().collect(), picture)));
+            meshes.push(world.add_mesh(Mesh::new(vertices, indices, picture)));
         }
     }
     Ok(meshes)
 }
 
-/// A copy with about `ratio` of the triangles, for drawing far away.
+/// A copy with about `ratio` of the triangles, for drawing far away. A skinned mesh stays skinned:
+/// draw the copy in place of the whole one and the same bones bend it.
 pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
     let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
     let shape = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0).expect("positions come first");
@@ -224,13 +267,20 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
     }
     let mut kept = std::collections::BTreeMap::new();
     let mut vertices = Vec::new();
+    let mut pulled = Vec::new();
     for i in &mut indices {
         *i = *kept.entry(*i).or_insert_with(|| {
             vertices.push(mesh.vertices[*i as usize]);
+            pulled.extend(mesh.pulled.get(*i as usize).copied());
             vertices.len() as u32 - 1
         });
     }
-    Mesh::new(vertices, indices, mesh.material)
+    let mut light = Mesh::new(vertices, indices, mesh.material);
+    light.pulled = pulled;
+    // the body the watcher knows, by the vertices that are left
+    let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().filter_map(|i| kept.get(i).copied()).collect(), ..p.clone() };
+    light.parts = mesh.parts.iter().map(left).collect();
+    light
 }
 
 #[cfg(test)]
@@ -312,6 +362,21 @@ mod tests {
         let mapped = &world.materials[said[1].expect("a picture of its shine")];
         assert_eq!(mapped.surface, Some(Surface { rough: 1.0, metal: 1.0, glow: [1.0, 0.0, 0.0] }));
         assert!(mapped.shine_map.is_some() && said[2].is_none());
+    }
+
+    #[test]
+    fn a_lighter_copy_of_a_character_still_bends() {
+        let file = std::env::temp_dir().join(format!("wayfire-light-{}.gltf", std::process::id()));
+        std::fs::write(&file, MODEL).expect("written");
+        let mut world = World::new();
+        let skin = Skin::load(&mut world, &file).expect("a skin");
+        std::fs::remove_file(&file).expect("removed");
+        let (whole, light) = (world.mesh(skin.mesh), simplified(world.mesh(skin.mesh), 0.5));
+        assert_eq!(light.pulled.len(), light.vertices.len(), "each vertex with its bones");
+        for (v, pull) in light.vertices.iter().zip(&light.pulled) {
+            let was = whole.vertices.iter().position(|w| w.pos == v.pos).expect("one of the whole");
+            assert_eq!((pull.bones, pull.weights), (whole.pulled[was].bones, whole.pulled[was].weights));
+        }
     }
 
     #[test]

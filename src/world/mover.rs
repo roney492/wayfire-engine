@@ -30,6 +30,9 @@ pub struct Mover {
     /// The heights over its feet between which it is solid: what is lower is stepped over.
     pub low: f32,
     pub high: f32,
+    /// How far before and behind its middle the ground tips it, for one on four legs, which lies along
+    /// it (`World::lying`); nothing for one that stands upright on any slope.
+    pub along: f32,
     /// The metres a second it wants to go, and the radians a second it can turn.
     pub pace: f32,
     pub turn: f32,
@@ -77,6 +80,20 @@ fn around(angle: f32) -> f32 {
 }
 
 impl World {
+    /// Where a body stands at `at` (x, z), facing `yaw` (+Z ahead), the ground felt for `along` before
+    /// and behind its middle: tipped as the one is higher than the other, and never under the ground at
+    /// its middle. Place a body so and a `Mover` with the same `along` keeps the whole of it clear.
+    pub fn lying(&self, at: Vec2, yaw: f32, along: f32) -> Pose {
+        let ground = |p: Vec2| self.height_at(p.x, p.y).unwrap_or(0.0);
+        let (mut y, mut turned) = (ground(at), Quat::from_rotation_y(yaw));
+        if along > 0.0 {
+            let (front, back) = (ground(at + ahead(yaw) * along), ground(at - ahead(yaw) * along));
+            y = y.max((front + back) * 0.5);
+            turned *= Quat::from_rotation_x(-(front - back).atan2(2.0 * along));
+        }
+        Pose::from_parts(Vec3::new(at.x, y, at.y), turned)
+    }
+
     /// Take the walker or thing `me`, standing at `at` (x, z) and facing `yaw`, one frame towards
     /// `goal`. Put it where the answer says (`move_thing`, or `Steer` for a walker). Everything
     /// solid but the ground, doors and `me` is kept out of; `open` says what other ground it may
@@ -130,7 +147,7 @@ impl World {
 
         // as far into things as it is now, and no further (not a hair further each frame: two that
         // walk at each other would creep right through)
-        let (body, turn) = (Mover { half: m.half, wide: m.wide, low: m.low, high: m.high, ..Default::default() }, m.turn);
+        let (body, turn) = (Mover { half: m.half, wide: m.wide, low: m.low, high: m.high, along: m.along, ..Default::default() }, m.turn);
         let now = self.into_solid(id, &body, at, yaw, open);
         let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now.max(0.001);
         m.hold -= DT;
@@ -153,7 +170,12 @@ impl World {
                     let (mut p, mut y, mut reach) = (at, yaw, 0);
                     for _ in 0..STEPS {
                         let (q, z) = next((f, w), p, y, STEP, f * m.pace);
+                        // there with its nose, as whoever is chased is reached and not run through
+                        let there = (q + ahead(z) * m.half).distance(to) < NEAR + STEP * f * m.pace;
                         if !free(q, z) {
+                            if there && f > 0.0 {
+                                reach = STEPS;
+                            }
                             break;
                         }
                         (p, y, reach) = (q, z, reach + 1);
@@ -219,8 +241,7 @@ impl World {
     fn into_solid(&self, id: Option<usize>, m: &Mover, at: Vec2, yaw: f32, open: &dyn Fn(Vec2) -> bool) -> f32 {
         let half = ((m.high - m.low) * 0.5).max(0.1);
         let shape = SharedShape::round_cuboid((m.wide - 0.05).max(0.01), half - 0.05, (m.half - 0.05).max(0.01), 0.05);
-        let y = self.height_at(at.x, at.y).unwrap_or(0.0) + m.low + half;
-        let place = Pose::from_parts(Vec3::new(at.x, y, at.y), Quat::from_rotation_y(yaw));
+        let place = self.lying(at, yaw, m.along) * Pose::from_translation(Vec3::Y * (m.low + half));
         let mut into = self.depth(id, &place, &shape);
         for end in [-1.0, 0.0, 1.0] {
             if !open(at + ahead(yaw) * m.half * end) {
@@ -314,6 +335,40 @@ mod tests {
     }
 
     #[test]
+    fn what_is_run_at_is_run_at_and_not_crept_up_to() {
+        // somebody solid, 6 m from the nose, is the goal itself
+        let world = yard(&[(SharedShape::capsule_y(0.6, 0.3), Vec3::new(0.0, 0.9, 7.15))]);
+        let mut bull = Mover { half: 1.15, wide: 0.4, low: 0.25, high: 1.2, pace: 3.2, turn: 2.0, ..Default::default() };
+        let (mut at, mut yaw, mut frames) = (Vec2::ZERO, 0.0, 0);
+        while at.y + 1.15 < 6.7 && frames < 600 {
+            let step = world.go("bull", &mut bull, at, yaw, Vec2::new(0.0, 7.15), &|_| true);
+            (at, yaw, frames) = (step.at, step.yaw, frames + 1);
+        }
+        assert!(frames < 150, "{frames} frames for 5.5 m at 3.2 m/s, at {at}");
+    }
+
+    #[test]
+    fn a_long_body_lies_along_a_slope_and_keeps_out_of_what_it_is_tipped_into() {
+        // a rock level with the back of one walking up a slope of 27 degrees, and a wall at the top
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(32, 1.0, |_, z| z * 0.5));
+        world.add_solid("wall", SharedShape::cuboid(4.0, 6.0, 0.2), Pose::from_translation(Vec3::new(0.0, 3.0, 6.0)));
+        world.step(&Input::default());
+        let mut cow = Mover { half: 1.15, wide: 0.4, low: 0.25, high: 1.4, along: 0.8, pace: 1.2, turn: 1.1, ..Default::default() };
+        let (mut at, mut yaw) = (Vec2::new(0.0, 1.0), 0.0);
+        for _ in 0..600 {
+            let step = world.go("cow", &mut cow, at, yaw, Vec2::new(0.0, 9.0), &|_| true);
+            (at, yaw) = (step.at, step.yaw);
+            // the corners of it as it is placed
+            let place = world.lying(at, yaw, 0.8);
+            let nose = [0.25, 1.4].map(|y| place.transform_point(Vec3::new(0.0, y, 1.15)).z).into_iter().fold(f32::MIN, f32::max);
+            assert!(nose < 5.82 || yaw.abs() > 0.02, "its nose is at {nose}, the wall at 5.8");
+        }
+        let place = world.lying(Vec2::new(0.0, 3.0), 0.0, 0.8);
+        assert!(((place.rotation * Vec3::Z).y - 0.447).abs() < 0.01 && (place.translation.y - 1.5).abs() < 0.01, "{place:?}");
+    }
+
+    #[test]
     fn one_held_up_does_not_face_from_side_to_side() {
         // a passage, and a post stood in it: no way by for one as wide as a person
         let world = yard(&[wall(-0.55, 2.0, 0.1, 3.0), wall(0.55, 2.0, 0.1, 3.0), trunk(0.0, 2.0)]);
@@ -354,6 +409,7 @@ mod tests {
             world.move_thing(name, place(at, yaw));
         }
         world.step(&Input::default());
+        assert_eq!(world.how_far_in("one"), 0.0);
         for _ in 0..60 * 15 {
             for one in &mut both {
                 let step = world.go(one.0, &mut one.1, one.2, one.3, one.4, &|_| true);
@@ -365,5 +421,10 @@ mod tests {
             let into = world.into_solid(world.names.iter().position(|n| n == a.0), &a.1, a.2, a.3, &|_| true);
             assert!(into < 0.02, "into each other by {into}: {} {}", a.2, b.2);
         }
+        // put 10 cm into the flank of the other, it says so
+        world.move_thing("one", place(Vec2::new(8.3, 0.0), 0.0));
+        world.move_thing("two", place(Vec2::new(8.0, 0.0), 0.0));
+        (0..2).for_each(|_| world.step(&Input::default()));
+        assert!((world.how_far_in("one") - 0.1).abs() < 0.02, "{}", world.how_far_in("one"));
     }
 }

@@ -285,6 +285,21 @@ const WATCHED: [(KeyCode, i32); 12] = [
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
+    fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
+}
+
+/// A keyboard that drops off the machine never says its keys came up, and Windows goes on having
+/// them down in every program: say it for it.
+fn let_go_in_windows() {
+    #[cfg(windows)]
+    for (_, number) in WATCHED {
+        // SAFETY: any key number may be asked about, and 2 says only that it came up
+        unsafe {
+            if GetAsyncKeyState(number) < 0 {
+                keybd_event(number as u8, 0, 2, 0);
+            }
+        }
+    }
 }
 
 impl Diary {
@@ -694,6 +709,18 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::Key(RawKeyEvent { physical_key: PhysicalKey::Code(code), state }) = event {
             self.diary.raw(device, code, state == ElementState::Pressed);
+        }
+        if let DeviceEvent::Added = event {
+            self.diary.note(format_args!("a device was plugged in"));
+        }
+        // a keyboard gone takes its releases with it: let go of everything, here and in Windows
+        if let DeviceEvent::Removed = event {
+            self.diary.note(format_args!("a device dropped out; every key let go"));
+            self.diary.held.clear();
+            self.world.keys_down.clear();
+            if self.stop_after.is_none() {
+                let_go_in_windows();
+            }
         }
         if let DeviceEvent::MouseMotion { delta } = event {
             self.world.drag_new += Vec2::new(delta.0 as f32, delta.1 as f32);

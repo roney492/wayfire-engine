@@ -10,6 +10,7 @@ mod footing;
 mod front;
 mod garment;
 mod hair;
+mod hand_pose;
 mod hands;
 mod hud;
 mod live;
@@ -28,8 +29,9 @@ mod ways;
 mod weather;
 mod window;
 mod world;
+mod wrists;
 
-pub use assets::{load_model, simplified};
+pub use assets::{Part, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
@@ -44,7 +46,10 @@ pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, V
 pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::{Batch, Camera, Controls, DT, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Sent, Steer, Stride, Surface, Swim, Terrain, Tumble, Vertex, World};
+pub use world::{
+    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vertex, World,
+};
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or
@@ -110,7 +115,9 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
                 _ if has("--accept") => script::Accept::Less,
                 _ => script::Accept::No,
             };
-            let code = script::run_file(build(), Path::new(path), accept, !has("--no-pictures"));
+            let pictures = !has("--no-pictures");
+            world::UNDRAWN.set(!pictures);
+            let code = script::run_file(build(), Path::new(path), accept, pictures);
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }

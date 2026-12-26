@@ -17,7 +17,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates to a cabin door, then turns round to look at the woods">
+  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates in front of a cabin, then the camera goes round him to the woods">
 </p>
 
 <p align="center"><sub>Every frame here was made by a text script, with no window open.</sub></p>
@@ -37,7 +37,7 @@
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
-| 🌊 **Water** | Moving waves over a bed that shows through and fades with depth, mirrored sky, foam at the shores, rings and spray round whoever wades or whatever falls in, and wading slows them |
+| 🌊 **Water** | Ripples over a bed that shows through and darkens with depth, the banks and sky mirrored, shores that curve, with foam and damp sand where the waves run up, rings and spray round whoever wades or whatever falls in, and wading slows them |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
@@ -166,11 +166,11 @@ placed. It is for comparing runs made by one version of the engine.
 ## The valley
 
 <p align="center">
-  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a log cabin, pine woods and rocky hills">
+  <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a wooden cabin, pine woods, rocky hills and a lake">
 </p>
 
 <p align="center">
-  <img src="docs/lake.webp" width="800" alt="A hiker at a lake shore, with woods on the far bank">
+  <img src="docs/lake.webp" width="800" alt="A hiker walks over the sand and into a lake that mirrors the woods on the far bank, ringing the water as he wades">
 </p>
 
 The first game on the engine is the valley from *Farpost*, the game it is being built for. The ground is
@@ -282,7 +282,13 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
-| `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room, throw it (the heavier the less far: `throw_energy`), or drop it |
+| `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
+| `add_drawer("desk", mesh, at)`, `add_cupboard("larder", mesh, hinge, depth)`, `add_furniture("cabinet", &parts, at)` | a drawer that slides out, a door with room behind it, or a model whose parts are named `drawer` and `door` made into them (`load_parts`) |
+| `set_open(name, true)`, `opened(name)`, `container_ahead("player")`, `put_in("player", name)`, `take_out("player", name)`, `stow(name, "hammer")`, `contents(name)` | open and shut it, put what is held inside and take it out again; what is inside rides with the drawer |
+| `containers_state()`, `set_containers_state(&state)` | how far each stands open and what is in it, as one string for a save |
+| `one_handed("hammer", hold, head, face)`, `strike("player")`, `hand_grip("player")` | a tool held in one hand and swung: it knocks walkers, sends loose things and dents the rest |
+| `add_ladder("ladder", at, long)`, `on_ladder("player")`, `rungs("player")` | a ladder: carried on edge, put down leaning on a wall or lying, climbed up and down and stepped off onto a roof |
+| `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room (on the table or shelf the player looks down at), throw it (the heavier the less far: `throw_energy`), or drop it |
 | `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
 | `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
 | `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |
@@ -294,9 +300,20 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
 | `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
 | `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
+| `skip_to(7.0)`, `skipping()` | sleep or wait: the screen goes dark, the clock is turned while it is, and it lifts |
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 3840 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
+| `add_car("car", Car::default(), feet, yaw)` | a car to drive: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
+| `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck |
+| `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
+| `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
+| `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
+| `load_boot("car", "crate")`, `stowed("car")`, `take_from_boot("car", "player")`, `unload_boot("car")` | a loose thing into the boot and out again, never a walker; `boot_spot("crate")` is where to save it |
+| `headlights("car", Some(true))`, `honk("car")` | lamps (head, tail, brake, reverse) by themselves or as asked, and the horn |
+| `damage_car("car", at, speed)`, `repair_car("car")` | dent it where it is struck, and mend it |
+| `terrain.lay_road(&Road::dirt(points), water)`, `Road::gravel(points)` | before `set_terrain`: a road levelled into the ground so a car runs smoothly, painted as ruts or gravel, bridged over water, free of grass; a car grips it better |
+| `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `room_at` | hold a loose thing, let things through one, move only what is drawn, ask if someone fits |
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
@@ -306,7 +323,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
-| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive` |
+| `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
 | `closing()` | true for one last step when the player closes the window: save then |
@@ -422,7 +439,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 
@@ -463,7 +480,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## License
 
-[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0.
+[Apache 2.0](LICENSE), copyright 2026 Roney Dsilva. The textures, models and sound recordings in the example are CC0,
+and so is the hand built into the engine, from MPFB2's base mesh ([where from](src/hand/CC0.txt)).
 
 The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
 Apache. If you give a game to others, give them that file with it.

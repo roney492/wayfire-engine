@@ -749,6 +749,7 @@ fn play_noting(
                 look(&world, &r.capture(&world, WIDTH, HEIGHT));
             }
             Step::Stats(size) => {
+                world.draw_ground();
                 let Some((counts, line)) = stats(&mut as_window, &world, *size) else { return 2 };
                 say!("{line}");
                 cost = Some(counts);

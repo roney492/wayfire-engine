@@ -18,10 +18,12 @@ const AWAY: f32 = 0.37;
 /// Seconds to lift a thing, to set it down, and to swing back and let fly.
 const LIFT: f32 = 0.45;
 const LOWER: f32 = 0.45;
+/// To put a thing away in a drawer or cupboard, or take it out.
+const PUT: f32 = 0.6;
 const WIND: f32 = 0.25;
 /// The most that is picked up, in kilograms, and the longest half of its box, in metres.
-const HEAVIEST: f32 = 60.0;
-const BIGGEST: f32 = 0.8;
+pub(super) const HEAVIEST: f32 = 60.0;
+pub(super) const BIGGEST: f32 = 0.8;
 /// From this weight one walks with it, and neither runs nor jumps.
 const LUMBER: f32 = 15.0;
 /// The slowest and fastest a throw leaves the hands, metres a second.
@@ -39,6 +41,20 @@ pub(crate) struct Hands {
     flying: Vec<Flying>,
     /// How many times each has been struck by something thrown.
     pub(super) struck: BTreeMap<String, u32>,
+    /// The one-handed tools, by name, and the dents they have left.
+    pub(super) tools: BTreeMap<String, wield::Grip>,
+    pub(super) dents: Vec<(Option<RigidBodyHandle>, Pose)>,
+}
+
+/// How a thing is carried.
+#[derive(Clone, Copy)]
+enum Kind {
+    /// In both hands before one.
+    Both,
+    /// A tool, in one.
+    Hand(wield::Grip),
+    /// So long a ladder, at one's side.
+    Ladder(f32),
 }
 
 #[derive(Clone, Copy)]
@@ -49,6 +65,14 @@ enum Doing {
     Lower(f32, Pose),
     /// Seconds into a throw, and the velocity it will leave with.
     Wind(f32, Vec3),
+    /// Seconds into putting it away in this drawer or cupboard: by one place to another, both as
+    /// seen from it.
+    Into(f32, usize, Pose, Pose),
+    /// Seconds into taking it out of one, by this place as seen from it.
+    OutOf(f32, usize, Pose),
+    /// Seconds into a swing of a tool, how far up or down it is aimed, where its head was, and when
+    /// it met something.
+    Swing(f32, f32, Option<Vec3>, Option<f32>),
 }
 
 struct Held {
@@ -56,6 +80,7 @@ struct Held {
     name: String,
     body: RigidBodyHandle,
     doing: Doing,
+    kind: Kind,
     /// Where it was as the lifting or the setting down began.
     from: Pose,
     /// The box its mesh takes up, in its own frame: the middle and half the size.
@@ -106,6 +131,15 @@ impl Held {
         1.05f32.min(1.5 - self.half.y).max(0.5 + self.half.y)
     }
 
+    /// Where it is carried by one at `feet` facing `face`.
+    fn carried(&self, feet: Vec3, face: f32) -> Pose {
+        match self.kind {
+            Kind::Both => self.at(feet, face, NEAR, self.high()),
+            Kind::Hand(grip) => grip.at_rest(feet, face),
+            Kind::Ladder(long) => ladder::carried(long, feet, face),
+        }
+    }
+
     /// Where it is, its near side `near` ahead of the middle of one at `feet` facing `face`, and its
     /// middle `high` over their feet.
     fn at(&self, feet: Vec3, face: f32, near: f32, high: f32) -> Pose {
@@ -115,11 +149,20 @@ impl Held {
     }
 }
 
-/// From one pose to another, `up` of the way in height and `along` over the ground.
-fn part(from: Pose, to: Pose, along: f32, up: f32) -> Pose {
+/// `s` of the way from one pose to another: what goes up rises and then goes over, what goes down
+/// goes over first, and either way it is lifted clear of what it stood on: off a counter or onto it.
+fn part(from: Pose, to: Pose, s: f32) -> Pose {
+    let (lead, lag) = (smooth(s * 1.6), smooth((s - 0.375) * 1.6));
+    let (along, up) = if to.translation.y > from.translation.y { (lag, lead) } else { (lead, lag) };
     let mut at = from.translation.lerp(to.translation, along);
     at.y = from.translation.y + (to.translation.y - from.translation.y) * up;
+    at.y += (s.clamp(0.0, 1.0) * std::f32::consts::PI).sin().max(0.0) * 0.07;
     Pose::from_parts(at, from.rotation.slerp(to.rotation, along))
+}
+
+fn between(from: Pose, to: Pose, s: f32) -> Pose {
+    let s = smooth(s);
+    Pose::from_parts(from.translation.lerp(to.translation, s), from.rotation.slerp(to.rotation, s))
 }
 
 /// Where two hands go on a mesh held `turn` from the way they face: on its two sides, or on the near
@@ -179,7 +222,7 @@ impl World {
     }
 
     /// The box the mesh of a thing takes up, in the frame of its body: the middle and half the size.
-    fn box_of(&self, thing: &Thing) -> (Vec3, Vec3) {
+    pub(super) fn box_of(&self, thing: &Thing) -> (Vec3, Vec3) {
         let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
         for v in &self.meshes[thing.mesh].vertices {
             let p = thing.local.transform_point3(Vec3::from_array(v.pos));
@@ -194,12 +237,15 @@ impl World {
             return None;
         }
         let w = self.walker(who)?;
-        if w.held || w.climbing.is_some() || self.swimming(who).is_some() {
+        if w.held || w.climbing.is_some() || self.on_ladder(who).is_some() || self.swimming(who).is_some() {
             return None;
+        }
+        let feet = self.feet_of(w);
+        if let Some(&long) = self.ladders.long.get(name) {
+            return self.reach_ladder(feet, w.facing, name, long);
         }
         let thing = self.things.iter().find(|t| t.name == name)?;
         let body = &self.physics.bodies[thing.body];
-        let feet = self.feet_of(w);
         // what is pinned, or in other hands, is not loose; and what is well off is not looked at
         // closer, for its box takes every corner of its mesh
         if !body.is_dynamic() || body.mass() > HEAVIEST || body.translation().distance(feet) > 4.0 {
@@ -223,14 +269,43 @@ impl World {
         let chest = feet + Vec3::Y * 1.2;
         let line = centre - chest;
         let blocked = self.first_hit(chest, line, line.length()).is_some_and(|(hit, d)| hit != name && d < line.length() - size.max_element());
-        (!blocked).then_some(far.max(0.0))
+        // of two as near, such as plates in a pile, the upper one
+        (!blocked).then_some(far.max(0.0) - to.y * 0.25)
     }
 
     /// `who` takes `name` in their hands. False if they cannot from where they are.
     pub fn pick_up(&mut self, who: &str, name: &str) -> bool {
-        if self.reach_to(who, name).is_none() {
-            return false;
+        self.reach_to(who, name).is_some() && self.take_up(who, name)
+    }
+
+    /// The lift itself: `pick_up` asks first whether it is within reach.
+    pub(super) fn take_up(&mut self, who: &str, name: &str) -> bool {
+        self.take(who, name, Doing::Lift(0.0))
+    }
+
+    /// The box of what `who` carries, as its mesh has it: the middle and half the size.
+    pub(super) fn held_box(&self, who: &str) -> Option<(Vec3, Vec3)> {
+        self.hands.held.iter().find(|h| h.who == who && matches!(h.doing, Doing::Carry)).map(|h| (h.middle, h.half))
+    }
+
+    /// What `who` carries goes by `via` to `at`, both as seen from store `store`, and stays there.
+    pub(super) fn hand_into(&mut self, who: &str, store: usize, via: Pose, at: Pose) {
+        let Some(h) = self.hands.held.iter_mut().find(|h| h.who == who) else { return };
+        (h.from, h.doing) = (*self.physics.bodies[h.body].position(), Doing::Into(0.0, store, via, at));
+        // it goes in through the sides of what it goes into
+        for &c in self.physics.bodies[h.body].colliders() {
+            self.physics.colliders[c].set_enabled(false);
         }
+    }
+
+    /// `who` takes what is kept in store `store` out by `via`, as seen from it. False if their hands
+    /// are not free.
+    pub(super) fn hand_out(&mut self, who: &str, name: &str, store: usize, via: Pose) -> bool {
+        let busy = self.walker(who).is_none_or(|w| w.held || w.climbing.is_some()) || self.swimming(who).is_some();
+        !busy && self.holding(who).is_none() && self.take(who, name, Doing::OutOf(0.0, store, via))
+    }
+
+    fn take(&mut self, who: &str, name: &str, doing: Doing) -> bool {
         let Some(thing) = self.things.iter().find(|t| t.name == name) else { return false };
         let (body, mesh, local) = (thing.body, thing.mesh, thing.local);
         let (middle, half) = self.box_of(thing);
@@ -248,13 +323,36 @@ impl World {
         let turn = ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter;
         let grips = grips_on(&self.meshes[mesh], local, middle, half, turn);
         let mass = self.physics.bodies[body].mass();
+        let kind = match (self.ladders.long.get(name), self.hands.tools.get(name)) {
+            (Some(&long), _) => Kind::Ladder(long),
+            (_, Some(&grip)) => Kind::Hand(grip),
+            _ => Kind::Both,
+        };
         self.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, true);
         for &c in self.physics.bodies[body].colliders() {
             // so that the clip check sees it meet a wall, which it should not
             self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::all());
         }
         self.hands.flying.retain(|f| f.body != body);
-        let held = Held { who: who.into(), name: name.into(), body, doing: Doing::Lift(0.0), from, middle, half, turn, grips, mass, face };
+        // a tool is small enough to pass what its holder passes, and a ladder is not met while it is
+        // being raised or laid down
+        if !matches!(kind, Kind::Both) {
+            for &c in self.physics.bodies[body].colliders() {
+                self.physics.colliders[c].set_enabled(false);
+            }
+        }
+        // a ladder wants room: they turn until it has some
+        if let Kind::Ladder(long) = kind
+            && let Some(i) = self.walkers.iter().position(|w| w.name == who)
+        {
+            let (holder, facing, feet) = (self.walkers[i].body, self.walkers[i].facing, self.feet_of(&self.walkers[i]));
+            let quarter = std::f32::consts::FRAC_PI_2;
+            let room = |turn: &f32| !self.load_blocked(body, holder, ladder::carried(long, feet, facing + turn), false);
+            let turn = [0.0, quarter, -quarter, 2.0 * quarter].into_iter().find(room).unwrap_or(0.0);
+            self.walkers[i].facing = facing + turn;
+        }
+        let face = self.walker(who).map_or(face, |w| w.facing);
+        let held = Held { who: who.into(), name: name.into(), body, doing, kind, from, middle, half, turn, grips, mass, face };
         self.hands.held.push(held);
         true
     }
@@ -262,17 +360,83 @@ impl World {
     /// Where the hands go on what `who` holds, left then right: a point in the world and the way out of
     /// the thing there.
     pub fn grips(&self, who: &str) -> Option<[(Vec3, Vec3); 2]> {
+        if !self.hands.held.iter().any(|h| h.who == who && matches!(h.kind, Kind::Both)) {
+            return None;
+        }
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let at = *self.physics.bodies[h.body].position();
         Some(h.grips.map(|(point, out)| (at * point, at.rotation * out)))
     }
 
+    /// Where the right hand of one who carries a tool or a ladder is closed on it, and the way the
+    /// haft or the rail there goes.
+    pub fn hand_grip(&self, who: &str) -> Option<(Vec3, Vec3)> {
+        let h = self.hands.held.iter().find(|h| h.who == who)?;
+        let at = *self.physics.bodies[h.body].position();
+        match h.kind {
+            Kind::Both => None,
+            Kind::Hand(grip) => {
+                let (hand, head) = grip.ends(at);
+                Some((hand, (head - hand).normalize_or_zero()))
+            }
+            // its upper rail, by the hip
+            Kind::Ladder(long) => Some((at * Vec3::new(0.22, long * 0.5 - 0.1, 0.0), at.rotation * Vec3::Y)),
+        }
+    }
+
+    /// Swing the tool `who` holds: the player where the camera looks, others the way they face.
+    /// False if they hold none, or are busy with it.
+    pub fn strike(&mut self, who: &str) -> bool {
+        let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
+        let ready = |h: &&mut Held| h.who == who && matches!((h.doing, h.kind), (Doing::Carry, Kind::Hand(_)));
+        let Some(h) = self.hands.held.iter_mut().find(ready) else { return false };
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
+        let mine = who == "player";
+        if mine {
+            w.facing = yaw;
+        }
+        h.doing = Doing::Swing(0.0, if mine { (pitch + 0.2).clamp(-0.9, 0.6) } else { 0.0 }, None, None);
+        true
+    }
+
+    /// Where the player is looking down at a table or a shelf, if what they hold can go just there.
+    fn place_seen(&self, h: &Held, holder: RigidBodyHandle, feet: Vec3, facing: f32) -> Option<Pose> {
+        let pitch = self.camera.pitch;
+        if h.who != "player" || pitch > -0.35 {
+            return None;
+        }
+        let way = ahead(facing) * pitch.cos() + Vec3::Y * pitch.sin();
+        let others = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && !self.in_hands(co);
+        let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&others));
+        let eye = feet + Vec3::Y * 1.55;
+        let (_, hit) = queries.cast_ray_and_get_normal(&Ray::new(eye, way), 2.2, true)?;
+        let point = eye + way * hit.time_of_impact;
+        // a surface to stand on, within an arm's length: not the floor, which is what the rest is for
+        if hit.normal.y < 0.8 || point.y - feet.y < 0.2 || Vec2::new(point.x - feet.x, point.z - feet.z).length() > 1.3 {
+            return None;
+        }
+        let mut at = h.at(feet, facing, NEAR, 0.0);
+        let off = point - at * h.middle;
+        at.translation += Vec3::new(off.x, 0.0, off.z);
+        [0.004, 0.012, 0.05].into_iter().find_map(|over| {
+            at.translation.y = point.y + h.half.y + over - (at.rotation * h.middle).y;
+            (!self.load_blocked(h.body, holder, at, true)).then_some(at)
+        })
+    }
+
     /// Where what `who` holds would be if they set it down now: upright, in front of them, clear of
-    /// everything. None if there is no room, or they hold nothing. Save a held thing as being here.
+    /// everything; on what a player looks down at, if it can go there. None if there is no room, or
+    /// they hold nothing. Save a held thing as being here.
     pub fn put_place(&self, who: &str) -> Option<Pose> {
         let h = self.hands.held.iter().find(|h| h.who == who)?;
         let w = self.walker(who)?;
         let feet = self.feet_of(w);
+        if let Kind::Ladder(long) = h.kind {
+            return self.lean_place(long, h.body, w.body, feet, w.facing).or_else(|| self.lay_place(h.body, w.body, feet, w.facing));
+        }
+        if let Some(at) = self.place_seen(h, w.body, feet, w.facing) {
+            return Some(at);
+        }
         let chest = feet + Vec3::Y * 1.2;
         for further in [0.1, 0.35, 0.6] {
             for aside in [0.0, 0.6, -0.6, 1.2, -1.2] {
@@ -302,6 +466,11 @@ impl World {
             return false;
         };
         (h.from, h.doing) = (*self.physics.bodies[h.body].position(), Doing::Lower(0.0, to));
+        if matches!(h.kind, Kind::Ladder(_)) {
+            for &c in self.physics.bodies[h.body].colliders() {
+                self.physics.colliders[c].set_enabled(false);
+            }
+        }
         true
     }
 
@@ -318,7 +487,8 @@ impl World {
     /// hands are not ready.
     pub fn throw_held(&mut self, who: &str) -> bool {
         let (yaw, pitch, energy) = (self.camera.yaw, self.camera.pitch, self.throw_energy);
-        let Some(h) = self.hands.held.iter_mut().find(|h| h.who == who && matches!(h.doing, Doing::Carry)) else {
+        let ready = |h: &&mut Held| h.who == who && matches!(h.doing, Doing::Carry) && !matches!(h.kind, Kind::Ladder(_));
+        let Some(h) = self.hands.held.iter_mut().find(ready) else {
             return false;
         };
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == who) else { return false };
@@ -357,6 +527,7 @@ impl World {
     /// The thing of this name is being moved or taken away: whoever holds it lets go, and it is no
     /// longer on its way from a throw.
     pub(super) fn take_from_hands(&mut self, name: &str) {
+        self.unstow(name);
         if let Some(who) = self.hands.held.iter().find(|h| h.name == name).map(|h| h.who.clone()) {
             self.let_go(&who);
         }
@@ -399,7 +570,7 @@ impl World {
 
     /// Whether what is held would be, at `at`, in something that does not give way: what never moves,
     /// or somebody; and with `loose` anything loose too.
-    fn load_blocked(&self, body: RigidBodyHandle, holder: RigidBodyHandle, at: Pose, loose: bool) -> bool {
+    pub(super) fn load_blocked(&self, body: RigidBodyHandle, holder: RigidBodyHandle, at: Pose, loose: bool) -> bool {
         let stops = |_: ColliderHandle, c: &Collider| {
             let parent = c.parent();
             c.collision_groups().test(loose_groups())
@@ -422,6 +593,7 @@ impl World {
         b.set_linvel(way, true);
         b.set_angvel(Vec3::new(way.z, 0.0, -way.x) * 0.3, true);
         for &c in b.colliders() {
+            self.physics.colliders[c].set_enabled(true);
             self.physics.colliders[c].set_active_collision_types(ActiveCollisionTypes::default());
             // A thing that tumbles closes on the ground faster at its rim than its speed says, and
             // would be well in before the two were seen to touch: until it settles, meet it early.
@@ -452,15 +624,19 @@ impl World {
         let now = self.physics.bodies[holder].translation();
         let mut next = self.physics.bodies[holder].next_position().translation;
         let high = h.high();
-        if matches!(h.doing, Doing::Lift(_) | Doing::Carry) {
+        if matches!(h.doing, Doing::Lift(_) | Doing::Carry) && !matches!(h.kind, Kind::Hand(_)) {
             let mut face = self.walkers[i].facing;
-            let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.at(to - down, face, NEAR, high), false);
+            // a pot shoves what is loose out of its way; a ladder is long, and stops at a drum or a crate
+            let loose = matches!(h.kind, Kind::Ladder(_));
+            let blocked = |me: &World, to: Vec3, face: f32| me.load_blocked(h.body, holder, h.carried(to - down, face), loose);
             if blocked(self, next, face) {
                 if !blocked(self, now, h.face) {
                     // the load stops them short of walls and people: they slide along if they can, or
                     // turn it aside, as little as will do, to get it by a post or a door frame
                     let slides = [(Vec3::new(next.x, next.y, now.z), face), (Vec3::new(now.x, next.y, next.z), face), (next, h.face)];
-                    let aside = [0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7].map(|turn| (next, h.face + turn));
+                    // (a ladder is not: walked into a wall end on, it stays end on, to be leaned there)
+                    let turns: &[f32] = if matches!(h.kind, Kind::Ladder(_)) { &[] } else { &[0.25, -0.25, 0.6, -0.6, 1.1, -1.1, 1.7, -1.7] };
+                    let aside = turns.iter().map(|turn| (next, h.face + turn));
                     let mut ways = slides.into_iter().chain(aside).chain([(now, face)]);
                     (next, face) = ways.find(|&(to, f)| !blocked(self, to, f)).unwrap_or((now, h.face));
                 } else {
@@ -479,35 +655,74 @@ impl World {
             h.face = face;
         }
         let (feet, face) = (next - down, self.walkers[i].facing);
+        // a ladder is slower to raise and to lay down than a pot
+        let slow = if matches!(h.kind, Kind::Ladder(_)) { 3.2 } else { 1.0 };
         let pose = match h.doing {
             Doing::Lift(t) => {
-                let t = t + DT;
+                let t = t + DT / slow;
                 h.doing = if t < LIFT { Doing::Lift(t) } else { Doing::Carry };
-                let s = t / LIFT;
-                // up first, then in
-                part(h.from, h.at(feet, face, NEAR, high), smooth(s), smooth((s * 1.6).min(1.0)))
+                if let Kind::Ladder(long) = h.kind {
+                    if t >= LIFT {
+                        for &c in self.physics.bodies[h.body].colliders() {
+                            self.physics.colliders[c].set_enabled(true);
+                        }
+                    }
+                    ladder::raised(h.carried(feet, face), long, h.from, 1.0 - t / LIFT)
+                } else {
+                    part(h.from, h.carried(feet, face), t / LIFT)
+                }
             }
-            Doing::Carry => h.at(feet, face, NEAR, high),
+            Doing::Carry => h.carried(feet, face),
             Doing::Lower(t, to) => {
-                let t = t + DT;
+                let t = t + DT / slow;
                 if t >= LOWER {
                     self.physics.bodies[h.body].set_position(to, true);
                     self.free(h.body, Vec3::ZERO);
+                    self.stand_ladder(&h.name);
                     return false;
                 }
                 h.doing = Doing::Lower(t, to);
-                let s = t / LOWER;
-                // out first, then down
-                part(h.from, to, smooth((s * 1.6).min(1.0)), smooth(s))
+                match h.kind {
+                    Kind::Ladder(long) => ladder::raised(h.from, long, to, t / LOWER),
+                    _ => part(h.from, to, t / LOWER),
+                }
+            }
+            Doing::Swing(t, aim, last, mut met) => {
+                let Kind::Hand(grip) = h.kind else { unreachable!("only a tool is swung") };
+                let t = t + DT;
+                if t >= wield::SWING_TIME {
+                    h.doing = Doing::Carry;
+                    grip.at_rest(feet, face)
+                } else {
+                    let back = |hit: f32| grip.recoil(feet, face, hit, aim, (t - hit) / (wield::SWING_TIME - hit));
+                    let mut pose = met.map_or_else(|| grip.swinging(feet, face, t, aim), back);
+                    let (hand, head) = grip.ends(pose);
+                    if met.is_none() && wield::Grip::striking(t) {
+                        // what the head has come through, or what the haft lies across
+                        let from = last.unwrap_or(head);
+                        let blow = self.met(holder, h.body, from, head).or_else(|| self.met(holder, h.body, hand, head));
+                        if let Some(blow) = blow {
+                            self.land(&h.who, &h.name, h.mass, (head - from) / DT, blow);
+                            met = Some(t);
+                            pose = grip.swinging(feet, face, t, aim);
+                        }
+                    }
+                    h.doing = Doing::Swing(t, aim, Some(head), met);
+                    pose
+                }
             }
             Doing::Wind(t, way) => {
                 let t = t + DT;
                 let k = t / WIND;
                 let near = NEAR + (AWAY - NEAR) * smooth((k - 0.6) / 0.4);
-                let pose = h.at(feet, face, near, high + 0.2 * smooth(k / 0.6));
+                let pose = match h.kind {
+                    Kind::Hand(grip) => grip.throwing(feet, face, k.min(1.0)),
+                    _ => h.at(feet, face, near, high + 0.2 * smooth(k / 0.6)),
+                };
                 if t >= WIND {
                     let release = h.at(feet, face, AWAY, high + 0.2);
-                    if !self.load_blocked(h.body, holder, release, false) {
+                    // a tool leaves from the hand
+                    if !matches!(h.kind, Kind::Hand(_)) && !self.load_blocked(h.body, holder, release, false) {
                         self.physics.bodies[h.body].set_position(release, true);
                     }
                     self.free(h.body, way);
@@ -516,6 +731,31 @@ impl World {
                 }
                 h.doing = Doing::Wind(t, way);
                 pose
+            }
+            Doing::Into(t, store, via, at) => {
+                let (t, base) = (t + DT, self.base(store));
+                if t >= PUT {
+                    self.keep(store, &h.name, base * at);
+                    return false;
+                }
+                h.doing = Doing::Into(t, store, via, at);
+                let over = PUT * 0.65;
+                if t < over { part(h.from, base * via, t / over) } else { between(base * via, base * at, (t - over) / (PUT - over)) }
+            }
+            Doing::OutOf(t, store, via) => {
+                let (t, via_now) = (t + DT, self.base(store) * via);
+                let clear = PUT * 0.35;
+                let to = h.carried(feet, face);
+                if t >= PUT {
+                    h.doing = Doing::Carry;
+                    for &c in self.physics.bodies[h.body].colliders() {
+                        self.physics.colliders[c].set_enabled(!matches!(h.kind, Kind::Hand(_)));
+                    }
+                    to
+                } else {
+                    h.doing = Doing::OutOf(t, store, via);
+                    if t < clear { between(h.from, via_now, t / clear) } else { between(via_now, to, (t - clear) / (PUT - clear)) }
+                }
             }
         };
         self.physics.bodies[h.body].set_next_kinematic_position(pose);

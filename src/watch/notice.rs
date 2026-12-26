@@ -143,13 +143,14 @@ impl Watch {
         let by_someone = |at: Vec3| {
             people.iter().any(|&feet| at.distance(Vec3::new(feet.x, at.y.clamp(feet.y, feet.y + 1.8), feet.z)) < REACH)
         };
-        let mut gone: HashSet<RigidBodyHandle> = self.notice.last.keys().copied().collect();
+        let mut there = 0;
         let mut found = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water) {
+            // (a car is many parts on one body: it is watched by the one that bears its name)
+            if matches!(thing.look, Look::Ground | Look::Water) || world.is_car_part(i) {
                 continue;
             }
-            gone.remove(&thing.body);
+            there += 1;
             let now = self.middle(world, i).filter(|(_, size)| size.max_element() >= SMALL).map(|(at, _)| at);
             let mesh = (thing.mesh, world.meshes[thing.mesh].revision);
             let (was, same) = match self.notice.last.get_mut(&thing.body) {
@@ -171,6 +172,14 @@ impl Watch {
                 _ => None,
             };
             found.extend(what.map(|(how, at)| (thing.name.clone(), how, at)));
+        }
+        // each thing has a body of its own, so more than there are means that some have gone
+        let mut gone: HashSet<RigidBodyHandle> = HashSet::new();
+        if self.notice.last.len() > there {
+            gone.extend(self.notice.last.keys());
+            world.things.iter().filter(|t| !matches!(t.look, Look::Ground | Look::Water)).for_each(|t| {
+                gone.remove(&t.body);
+            });
         }
         for body in gone {
             if let Some((name, Some(at), _)) = self.notice.last.remove(&body)
@@ -251,6 +260,8 @@ impl Watch {
             // a loose thing lies on something, and what never moved was built where it is
             let body = &world.physics.bodies[thing.body];
             if !(thing.moved || body.is_kinematic())
+                // it stands on its wheels, which are parts of it
+                || world.is_car(thing.body)
                 || matches!(thing.look, Look::Ground | Look::Water | Look::Glass | Look::Foliage)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()

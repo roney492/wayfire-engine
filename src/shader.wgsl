@@ -49,6 +49,7 @@ struct Limb {
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
 @group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
+@group(0) @binding(9) var ground_map: texture_2d<f32>;  // a metre a texel: road, how far from its middle, gravel
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 @group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
@@ -428,10 +429,17 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
     for (var i = 0u; i < frame.lamp_count.x; i++) {
         let lamp = frame.lamps[i];
         if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
-            sky_share = lamp.color.w;
             let away = lamp.at.xyz - pos;
             let far = length(away);
-            let fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            var fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            // a headlight, which throws its light one way and a little down, and has no room
+            let beam = vec2f(lamp.low.w, lamp.high.w);
+            if any(beam != vec2f(0.0)) {
+                let ahead = normalize(vec3f(beam.x, -0.1, beam.y));
+                fade *= smoothstep(0.82, 0.97, dot(-away / max(far, 0.001), ahead));
+            } else {
+                sky_share = lamp.color.w;
+            }
             // a little round the side, as light off the walls would
             let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
             lamps += lamp.color.rgb * face * fade * fade / max(far, 1.0);
@@ -643,6 +651,9 @@ fn fs_ground(in: Out) -> Targets {
     let dx = dpdx(pos);
     let dy = dpdy(pos);
     let top = Spot(p, dpdx(p), dpdy(p));
+    // the roads, their edges broken up
+    let map = textureSample(ground_map, smp, pos.xz / vec2f(textureDimensions(ground_map)) + 0.5);
+    let road = smoothstep(0.3, 0.7, map.r + (noise(p * 1.4) - 0.5) * 0.45);
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
@@ -696,6 +707,21 @@ fn fs_ground(in: Out) -> Targets {
         // darker and lighter drifts of it
         color = mix(color, layer(top, 4.0, 2) * mix(0.55, 0.9, noise(p * 0.33)), sandy);
     }
+    // earth worn into two ruts with grass left between them, or gravel
+    var middle = 0.0;
+    if road > 0.0 {
+        let out = map.g * 8.0;
+        let gravel = step(0.5, map.b);
+        let rut = 1.0 - smoothstep(0.12, 0.42, abs(out - 0.8 + (noise(p * 0.8) - 0.5) * 0.25));
+        var bed = layer(top, 3.0, 2) * vec3f(0.56, 0.47, 0.37) * (0.8 + noise(p * 0.6) * 0.35) * (1.0 - 0.28 * rut);
+        if gravel > 0.0 {
+            let stones = mix(0.17, dot(layer(top, 1.1, 1), vec3f(0.33)), 0.45);
+            let pebble = noise(p * 11.0);
+            bed = stones * vec3f(1.1, 1.0, 0.86) * (0.8 + smoothstep(0.55, 0.85, pebble) * 0.6) * (1.0 - 0.2 * rut);
+        }
+        middle = (1.0 - gravel) * (1.0 - smoothstep(0.12, 0.45, out)) * smoothstep(0.4, 0.62, noise(p * 2.6));
+        color = mix(color, mix(bed, moss * 0.9, middle), road);
+    }
     if snowy > 0.0 {
         color = mix(color, layer(top, 8.0, 3), snowy);
     }
@@ -711,6 +737,9 @@ fn fs_ground(in: Out) -> Targets {
     if sandy > 0.0 {
         tilt = mix(tilt, bump(top, 4.0, 2), sandy);
     }
+    if road > 0.0 {
+        tilt = mix(tilt, bump(top, 3.0, 2), road * (1.0 - middle));
+    }
     if snowy > 0.0 {
         tilt = mix(tilt, bump(top, 8.0, 3), snowy);
     }
@@ -718,7 +747,7 @@ fn fs_ground(in: Out) -> Targets {
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;
-    let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
+    let craggy = rocky * (1.0 - sandy) * (1.0 - snowy) * (1.0 - road);
     var normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
     // the dips of the ground, askew to its squares
     let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);
@@ -888,17 +917,36 @@ fn fs_glass(in: Out) -> Targets {
 
 const DROPS = 40u;  // of spray to a splash, at most
 
-// Value noise with its slope: x is the value, yz how fast it rises each way.
-fn sloped(p: vec2f) -> vec3f {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    let a = hash(i);
-    let b = hash(i + vec2f(1.0, 0.0));
-    let c = hash(i + vec2f(0.0, 1.0));
-    let k = a - b - c + hash(i + vec2f(1.0, 1.0));
-    let rise = 6.0 * f * (1.0 - f) * (vec2f(b - a, c - a) + k * u.yx);
-    return vec3f(a + (b - a) * u.x + (c - a) * u.y + k * u.x * u.y, rise);
+// The ripples a breeze makes: x is how high the water stands, about 0, and yz how fast it rises each
+// way. Each wave is shorter than the last, runs a little aside of it and is drawn towards its crest,
+// which makes them sharp. They bend, and come in patches, each its own, or their crests would be
+// ruled lines. One too short to be seen in a pixel, which is `right` by `down` metres, is left out.
+fn ripples(start: vec2f, right: vec2f, down: vec2f) -> vec3f {
+    let here = vec2f(noise(start * 0.37 + frame.sun.w * 0.06), noise(start.yx * 0.31 - frame.sun.w * 0.05 + 23.0));
+    var p = start + (here - 0.5) * 1.3;
+    var sum = vec3f(0.0);
+    var k = 1.9;
+    for (var i = 0; i < 7; i++) {
+        let turn = 0.93 + sin(f32(i) * 2.4 + 0.6) * 1.5;
+        let way = vec2f(cos(turn), sin(turn));
+        let seen = 1.0 - smoothstep(0.7, 2.2, k * (abs(dot(way, right)) + abs(dot(way, down))));
+        let a = k * dot(way, p) - sqrt(9.8 * k) * 0.65 * frame.sun.w + f32(i) * 1.9;
+        let high = exp(sin(a) - 1.0);
+        let rise = high * cos(a);
+        let patchy = 0.5 + 0.5 * sin((here.x + here.y * 0.7) * 9.0 + f32(i) * 2.1);
+        sum += vec3f((high - 0.47) / k, way * rise) * seen * patchy;
+        p += way * rise * 0.4 / k;
+        k *= 1.6;
+    }
+    return sum;
+}
+
+// Noise with no squares to be seen in it, -1 to 1: for edges that are not ruled.
+fn ragged(p: vec2f) -> f32 {
+    let a = noise(vec2f(p.x * 0.8 + p.y * 0.6, p.y * 0.8 - p.x * 0.6));
+    let b = noise(vec2f(p.x * 0.5 - p.y * 0.87, p.y * 0.5 + p.x * 0.87) * 2.3 + 19.0);
+    let c = noise(vec2f(p.x * 0.96 + p.y * 0.28, p.y * 0.96 - p.x * 0.28) * 5.1 + 47.0);
+    return a * 1.0 + b * 0.62 + c * 0.38 - 1.0;
 }
 
 // One long wave going along `way`: its height and its slope.
@@ -917,35 +965,45 @@ fn swell(p: vec2f) -> vec3f {
 // `lamp_count.z` says it was drawn.
 @group(1) @binding(5) var mirrored_scene: texture_2d<f32>;
 
-// The surface rises and falls with the long waves; `color.r` is how deep the water is here.
+// The surface rises and falls with the long waves; `color.r` is how deep the water is here,
+// below zero on the sand that the waves wet, and `color.g` how much of that there is.
 @vertex
 fn vs_water(in: In) -> Out {
     var out = stood(in);
     // still at the very edge, so that it does not flicker in and out of the shore
     out.pos.y += swell(out.pos.xz).x * smoothstep(0.0, 0.35, in.color.r);
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    // what lies on the sand is drawn a little nearer than the sand is
+    let nearer = select(0.0, 0.003, in.color.r < 0.1);
+    out.clip = frame.view_proj * vec4f(mix(out.pos, frame.eye.xyz, nearer) + vec3f(0.0, nearer, 0.0), 1.0);
     return out;
 }
 
 // Only what the surface adds to what lies under it: the mirrored sky and banks, the light and dark
-// of ripples, glints and foam. The colour comes already weighted by how much it covers.
+// of ripples, glints and foam, and at the shore the damp of the sand. The colour comes already
+// weighted by how much it covers.
 @fragment
 fn fs_water(in: Out) -> Targets {
     let t = frame.sun.w;
     let p = in.pos.xz;
+    let right = dpdx(p);
+    let down = dpdy(p);
     let depth = in.color.r;
     let to_eye = frame.eye.xyz - in.pos;
     let away = length(to_eye);
     let view = to_eye / away;
-    // the long waves, and two sheets of chop drifting across each other, calmer far off, where
-    // they would only glitter
     let calm = 1.0 / (1.0 + away * 0.035);
-    let broad = sloped(p * 1.15 + t * vec2f(0.42, 0.25));
-    let fine = sloped(p.yx * 3.2 - t * vec2f(0.7, -0.45));
-    var slope = swell(p + vec2f(broad.x, fine.x) * 0.7).yz * smoothstep(0.0, 0.35, depth) * mix(0.3, 1.0, calm)
-        + (broad.yz * 0.075 + fine.zy * 0.05) * calm;
-    let ragged = broad.x - fine.x;  // -1 to 1, for edges that are not ruled
-    var crest = (broad.x + fine.x - 1.0) * 0.12 * calm;  // light and dark of what moves
+    // each wave runs up the sand and back, not all along the shore at once
+    let edge = ragged(p * 1.1);
+    let lap = depth + edge * 0.035 + 0.03 * sin(t * 1.1 + noise(p * 0.19) * 9.0);
+    let film = smoothstep(-0.05, 0.0, lap);      // 1 where there is any water
+    let body = smoothstep(0.0, 0.22, lap);       // and where there is enough to stand in ripples
+    let damp = smoothstep(-0.24, -0.08, depth + edge * 0.06) * max(in.color.g, smoothstep(-0.03, 0.05, depth));
+    // the long waves, and the ripples of a breeze that comes in patches
+    let breeze = mix(0.45, 1.15, noise(p * 0.07 + t * vec2f(0.05, 0.03)));
+    let chop = ripples(p, right, down) * breeze * mix(0.2, 1.0, body);
+    var slope = swell(p).yz * smoothstep(0.0, 0.35, depth) * mix(0.3, 1.0, calm) + chop.yz * 0.13;
+    // light and dark of what moves: a side turned to the light, and one turned away; less by night
+    var crest = -dot(chop.yz, normalize(frame.sun.xz + vec2f(0.001, 0.0))) * mix(0.1, 0.03, frame.horizon.w);
     var foam = 0.0;
     for (var i = 0u; i < u32(frame.water.z); i++) {
         let ring = frame.rings[i];
@@ -962,7 +1020,7 @@ fn fs_water(in: Out) -> Targets {
         slope += off / max(far, 0.05) * cos(out_by * 16.0) * fade * 0.3;
         crest += sin(out_by * 16.0) * fade * 1.1;
         if ring.w > 0.0 && age < 0.9 {
-            let white = smoothstep(0.12 + strong * 0.2 + age * 0.25, 0.0, far + ragged * 0.15);
+            let white = smoothstep(0.12 + strong * 0.2 + age * 0.25, 0.0, far + edge * 0.15);
             foam += white * (1.0 - age / 0.9) * min(strong * 1.5, 1.0);
         }
     }
@@ -976,14 +1034,18 @@ fn fs_water(in: Out) -> Targets {
         }
         // small waves working away from a leg or a body, and a thin broken line of foam round it
         let fade = exp(-max(out_by, 0.0) * 3.5) * smoothstep(-0.03, 0.05, out_by);
-        let phase = out_by * 24.0 - t * 5.0 + ragged * 2.5;
+        let phase = out_by * 24.0 - t * 5.0 + edge * 2.5;
         slope += off / max(far, 0.05) * cos(phase) * fade * 0.18;
         crest += sin(phase) * fade * 0.7;
-        foam += (1.0 - smoothstep(0.0, 0.07, abs(out_by - 0.02))) * clamp(0.45 + ragged, 0.0, 1.0);
+        foam += (1.0 - smoothstep(0.0, 0.07, abs(out_by - 0.02))) * clamp(0.45 + edge, 0.0, 1.0);
     }
-    // foam lapping along the shore
-    let lap = depth + ragged * 0.09 - 0.035 * sin(t * 1.4 + p.x * 0.7 + p.y * 0.9);
-    foam += (1.0 - smoothstep(0.01, 0.11, lap)) * smoothstep(-0.05, 0.6, ragged + 0.3 * sin(depth * 60.0 - t * 2.6)) * 0.8;
+    // froth where a wave ends on the sand, thick in places and none in others, and lace behind it
+    let torn = ragged(p * 3.7 + vec2f(t * 0.11, -t * 0.08));
+    let broken = noise(p * 0.6 + 71.0);
+    let froth = clamp(0.1 + broken + torn + (noise(p * 17.0) - 0.5) * 1.6 * calm, 0.0, 1.0);
+    foam += smoothstep(0.0, 0.006, lap) * exp(-max(lap, 0.0) / (0.005 + 0.03 * broken)) * froth;
+    let lace = pow(1.0 - abs(noise(p * 2.7 + edge + t * vec2f(0.21, 0.13)) - noise(p * 3.1 - edge - t * vec2f(0.12, 0.2))), 12.0);
+    foam += lace * smoothstep(0.0, 0.03, lap) * (1.0 - smoothstep(0.04, 0.2, lap)) * 0.55;
     foam = clamp(foam, 0.0, 1.0);
 
     if frame.weather.x > 0.0 && away < 25.0 {
@@ -1015,15 +1077,19 @@ fn fs_water(in: Out) -> Targets {
             let lean = mix(0.62, 0.95, smoothstep(0.02, 0.3, bounce.y));
             mirrored = textureSampleLevel(mirrored_scene, smp, clamp(uv, vec2f(0.002), vec2f(0.998)), 0.0).rgb * lean;
         }
-        let mirror = 0.09 + 0.91 * pow(1.0 - max(dot(view, normal), 0.0), 4.0);
-        let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 250.0) * sun;
+        // a film of water on the sand mirrors less, and damp sand hardly at all
+        let wet = damp * 0.1 + film * 0.4 + body * 0.5;
+        let mirror = (0.05 + 0.95 * pow(1.0 - max(dot(view, normal), 0.0), 4.0)) * wet;
+        let glint = pow(max(dot(bounce, frame.sun.xyz), 0.0), 400.0) * sun * wet;
         // the lit and shaded sides of each ripple, which show looking down, where it mirrors little
         let skylight = toned(frame.sky_light.rgb + frame.sun_color.rgb * 0.15 * sun);
         // (over a true picture of the banks the ripples need more of their own to show)
         let stronger = select(1.0, 4.0, frame.lamp_count.z != 0u);
         let shade = clamp(-crest * stronger, 0.0, 1.0) * 0.28;
-        cover = mirror + (1.0 - mirror) * shade;
-        color = mirrored * mirror + skylight * clamp(crest * stronger, 0.0, 1.0) * 0.27 + frame.sun_color.rgb * glint * 0.5;
+        // wet sand is darker, and deep water darkest of all
+        let dark = damp * 0.32 + 0.14 * smoothstep(0.1, 1.2, depth);
+        cover = 1.0 - (1.0 - mirror) * (1.0 - shade * body) * (1.0 - dark);
+        color = mirrored * mirror + skylight * clamp(crest * stronger, 0.0, 1.0) * 0.27 * body + frame.sun_color.rgb * glint * 0.5;
     }
     let white = toned(vec3f(0.55, 0.58, 0.6) * (frame.sky_light.rgb + frame.sun_color.rgb * 0.4 * sun));
     color = mix(color, white, foam * 0.8);

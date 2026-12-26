@@ -10,6 +10,7 @@ mod footing;
 mod front;
 mod garment;
 mod hair;
+mod hand_pose;
 mod hands;
 mod hud;
 mod live;
@@ -17,6 +18,7 @@ mod render;
 mod report;
 mod scenery;
 mod script;
+mod shortcuts;
 mod skin;
 mod soak;
 mod sound;
@@ -27,6 +29,7 @@ mod ways;
 mod weather;
 mod window;
 mod world;
+mod wrists;
 
 pub use assets::{load_model, simplified};
 pub use footing::Footing;
@@ -82,7 +85,8 @@ fn sandbox(data: Option<&Path>) -> PathBuf {
     home
 }
 
-/// `--run FILE` plays a script with no window, `--live` plays script lines as they are sent (see
+/// `--run FILE` plays a script with no window (with `--no-pictures` its `look` and `shot` lines are
+/// skipped, so no graphics card is used), `--live` plays script lines as they are sent (see
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
 /// window; with no arguments the game opens a window. `--data FOLDER` before the first two has the game
 /// find in its own folder what is there, as in the `data` of a bug report. What follows a `--` is the game's to read.
@@ -101,9 +105,19 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     };
     match args {
         [] if data.is_none() => window::open(front, Box::new(build)),
-        [flag, path, rest @ ..] if flag == "--run" && (rest.is_empty() || *rest == ["--accept"]) => {
+        [flag, path, rest @ ..]
+            if flag == "--run" && rest.iter().all(|a| ["--accept", "--accept-new", "--no-pictures"].contains(&a.as_str())) =>
+        {
             let home = sandbox(data);
-            let code = script::run_file(build(), Path::new(path), !rest.is_empty());
+            let has = |flag: &str| rest.iter().any(|a| a == flag);
+            let accept = match () {
+                _ if has("--accept-new") => script::Accept::New,
+                _ if has("--accept") => script::Accept::Less,
+                _ => script::Accept::No,
+            };
+            let pictures = !has("--no-pictures");
+            world::UNDRAWN.set(!pictures);
+            let code = script::run_file(build(), Path::new(path), accept, pictures);
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
@@ -120,7 +134,7 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             std::process::exit(code);
         }
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | --smoke FRAMES] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

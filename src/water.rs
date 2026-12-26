@@ -34,6 +34,11 @@ const ALL_UNDER: f32 = 0.85;
 /// Side of a square of the surface in metres, and how many make a tile.
 const CELL: f32 = 2.0;
 const TILE: usize = 32;
+/// Into how many each side of a square by the shore is cut, which are the squares with less than
+/// `SHALLOW` metres of water, up to where the sand is `WETS` over it.
+const CUT: usize = 4;
+const SHALLOW: f32 = 0.5;
+const WETS: f32 = 0.3;
 
 /// Water broken this step: where, and how hard, from 0.2 (a wading step) to 2 (something heavy
 /// dropped in).
@@ -300,9 +305,18 @@ fn through(limbs: impl Iterator<Item = (Vec3, Vec3, f32)>, level: f32, eye: Vec3
     found
 }
 
+/// A smooth curve through the middle two of four evenly spaced heights, `t` of the way between them.
+fn curve(p: [f32; 4], t: f32) -> f32 {
+    let [a, b, c, d] = p;
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
 /// The surface of water at `level`, `half` metres each way from the middle: squares wherever
-/// `ground` is under it or nearly, each point holding in `color[0]` how deep it is there, in
-/// tiles that are left out of a picture on their own.
+/// `ground` is under it or nearly, in tiles that are left out of a picture on their own. Each point
+/// holds in `color[0]` how deep it is there, over a ground smoothed between the squares' corners, so
+/// that a shore is a curve and not the straight edges where flat triangles come out of the water.
+/// Near a gentle shore the squares are cut small and go on up the sand, for what the waves wet, and
+/// `color[1]` is how much of that there is.
 pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option<f32>) -> Mesh {
     let mut cells = (2.0 * half / CELL).ceil().max(1.0) as usize;
     if ground(0.0, 0.0).is_none() {
@@ -310,30 +324,100 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
         cells = cells.min(TILE * 2);
     }
     let side = 2.0 * half / cells as f32;
-    let at = |i: usize| i as f32 * side - half;
-    let depth = |i: usize, j: usize| ground(at(i), at(j)).map_or(10.0, |h| level - h);
+    let at = |u: f32| u * side - half;
+    // the depths at the corners, and one more all round for the curves
+    let wide = cells + 3;
+    let depths: Vec<f32> = (0..wide * wide)
+        .map(|k| ground(at((k % wide) as f32 - 1.0), at((k / wide) as f32 - 1.0)).map_or(10.0, |h| level - h))
+        .collect();
+    let depth = |i: usize, j: usize| depths[(j + 1) * wide + i + 1];
+    let smooth = |u: f32, v: f32| {
+        let (i, j) = ((u as usize).min(cells - 1), (v as usize).min(cells - 1));
+        let row = |j: usize| curve(std::array::from_fn(|k| depths[j * wide + i + k]), u - i as f32);
+        curve(std::array::from_fn(|k| row(j + k)), v - j as f32)
+    };
+    let range = |i: usize, j: usize| {
+        let corners = [depth(i, j), depth(i, j + 1), depth(i + 1, j), depth(i + 1, j + 1)];
+        corners.iter().fold((f32::MAX, f32::MIN), |(low, high), &d| (low.min(d), high.max(d)))
+    };
+    // steep ground is drawn broken, and the waves wet none of it
+    let gentle = |i: usize, j: usize| {
+        i >= cells || j >= cells || {
+            let (low, high) = range(i, j);
+            high - low < 0.9 * side
+        }
+    };
+    // low ground far from any water is dry
+    let by_water = |i: usize, j: usize| (0..9).any(|k| depths[(j + k / 3) * wide + i + k % 3] > 0.0);
+    // into how many each side of a square is cut: 0 where there is no water
+    let cut = |i: usize, j: usize| {
+        if i >= cells || j >= cells {
+            return 0;
+        }
+        let (low, high) = range(i, j);
+        let near = || (0..4).any(|k| by_water(i + k % 2, j + k / 2));
+        let shore = high >= -WETS && low < SHALLOW && gentle(i, j) && near();
+        if shore { CUT } else { usize::from(high >= -0.1) }
+    };
+    // how much of what the waves wet shows: none by a steep square, nor farther up
+    let shows = |i: usize, j: usize| {
+        let round = [(i, j), (i.wrapping_sub(1), j), (i, j.wrapping_sub(1)), (i.wrapping_sub(1), j.wrapping_sub(1))];
+        f32::from(by_water(i, j) && round.iter().all(|&(i, j)| gentle(i, j)))
+    };
     let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
     for tile_z in (0..cells).step_by(TILE) {
         for tile_x in (0..cells).step_by(TILE) {
             let (from, first) = (mesh.indices.len(), mesh.vertices.len());
-            let mut made = vec![u32::MAX; (TILE + 1) * (TILE + 1)];
+            // by quarters of a square, so that squares share their corners
+            let mut made = BTreeMap::new();
+            let mut point = |mesh: &mut Mesh, i: usize, j: usize, (a, b): (usize, usize)| {
+                let (u, v) = (i as f32 + a as f32 / CUT as f32, j as f32 + b as f32 / CUT as f32);
+                *made.entry((i * CUT + a, j * CUT + b)).or_insert_with(|| {
+                    let (x, z) = (at(u), at(v));
+                    let y = if cut(i, j) == CUT { ground(x, z).map_or(level, |h| h.max(level)) } else { level };
+                    let (s, t) = (a as f32 / CUT as f32, b as f32 / CUT as f32);
+                    let across = |j: usize| shows(i, j) * (1.0 - s) + shows(i + 1, j) * s;
+                    let color = [smooth(u, v), across(j) * (1.0 - t) + across(j + 1) * t, 0.0];
+                    mesh.vertices.push(Vertex { pos: [x, y, z], normal: [0.0, 1.0, 0.0], color, uv: [0.0; 2] });
+                    mesh.vertices.len() as u32 - 1
+                })
+            };
             for j in tile_z..(tile_z + TILE).min(cells) {
                 for i in tile_x..(tile_x + TILE).min(cells) {
-                    let corners = [(i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1)];
-                    if corners.iter().all(|&(i, j)| depth(i, j) < -0.1) {
+                    let pieces = cut(i, j);
+                    if pieces == 0 {
                         continue;
                     }
-                    let [a, b, c, d] = corners.map(|(i, j)| {
-                        let made = &mut made[(j - tile_z) * (TILE + 1) + i - tile_x];
-                        if *made == u32::MAX {
-                            *made = mesh.vertices.len() as u32;
-                            let color = [depth(i, j), 0.0, 0.0];
-                            let pos = [at(i), level, at(j)];
-                            mesh.vertices.push(Vertex { pos, normal: [0.0, 1.0, 0.0], color, uv: [0.0; 2] });
+                    // next to a cut square an edge has its points too, or the waves would open gaps
+                    let beside = [
+                        i.checked_sub(1).map_or(0, |i| cut(i, j)),
+                        cut(i, j + 1),
+                        cut(i + 1, j),
+                        j.checked_sub(1).map_or(0, |j| cut(i, j)),
+                    ];
+                    if pieces == 1 && beside.contains(&CUT) {
+                        let middle = point(&mut mesh, i, j, (CUT / 2, CUT / 2));
+                        // round it from the corner by the way a triangle turns
+                        let edges: [fn(usize) -> (usize, usize); 4] =
+                            [|k| (0, k), |k| (k, CUT), |k| (CUT, CUT - k), |k| (CUT - k, 0)];
+                        let mut rim = Vec::new();
+                        for (edge, near) in edges.into_iter().zip(beside) {
+                            let step = if near == CUT { 1 } else { CUT };
+                            rim.extend((0..CUT).step_by(step).map(|k| point(&mut mesh, i, j, edge(k))));
                         }
-                        *made
-                    });
-                    mesh.indices.extend([a, b, c, c, b, d]);
+                        for (k, &corner) in rim.iter().enumerate() {
+                            mesh.indices.extend([middle, corner, rim[(k + 1) % rim.len()]]);
+                        }
+                        continue;
+                    }
+                    let step = CUT / pieces;
+                    for q in (0..CUT).step_by(step) {
+                        for p in (0..CUT).step_by(step) {
+                            let [a, b, c, d] = [(p, q), (p, q + step), (p + step, q), (p + step, q + step)]
+                                .map(|at| point(&mut mesh, i, j, at));
+                            mesh.indices.extend([a, b, c, c, b, d]);
+                        }
+                    }
                 }
             }
             if mesh.indices.len() == from {
@@ -497,10 +581,30 @@ mod tests {
         let mesh = surface(0.0, 32.0, |x, z| world.height_at(x, z));
         // the ground crosses the level at z = 4, and the pool is the 28 m from there to the edge
         assert!(mesh.vertices.iter().all(|v| v.pos[2] >= 2.0), "no water over dry ground");
-        assert_eq!(mesh.indices.len(), 32 * 15 * 6);
+        for v in &mesh.vertices {
+            let ground = world.height_at(v.pos[0], v.pos[2]).unwrap();
+            assert!((v.pos[1] - ground.max(0.0)).abs() < 1e-5, "level, or on the sand it wets: {:?}", v.pos);
+            assert!((v.color[0] + ground).abs() < 0.1, "{:?} is {} deep over {ground}", v.pos, v.color[0]);
+        }
+        // two rows of squares cut small by the shore, then one that meets them, then whole ones
+        assert_eq!(mesh.indices.len(), 32 * (2 * CUT * CUT * 6 + (CUT + 3) * 3 + 12 * 6));
+        // and no gaps for the waves to open: an edge of only one triangle is on the outside
+        let mut edges = BTreeMap::new();
+        for t in mesh.indices.chunks(3) {
+            for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
+                *edges.entry((a.min(b), a.max(b))).or_insert(0) += 1;
+            }
+        }
+        for ((a, b), times) in edges {
+            let [a, b] = [a, b].map(|i| mesh.vertices[i as usize].pos);
+            let outside = [-32.0, 32.0].iter().any(|&x| a[0] == x && b[0] == x) || [2.0, 32.0].iter().any(|&z| a[2] == z && b[2] == z);
+            assert_eq!(times, if outside { 1 } else { 2 }, "{a:?} to {b:?}");
+        }
         assert_eq!(mesh.chunks.iter().map(|c| c.indices.len()).sum::<usize>(), mesh.indices.len());
         let deep = mesh.vertices.iter().map(|v| v.color[0]).fold(0.0, f32::max);
         assert!((deep - 1.25).abs() < 0.001, "each point knows its depth: {deep}");
+        // level ground a little over the water is not wet by it
+        assert!(surface(-0.1, 32.0, |_, _| Some(0.0)).vertices.iter().all(|v| v.color[1] == 0.0 && v.pos[1] == -0.1));
         // with no ground, a few big squares
         assert_eq!(surface(0.0, 500.0, |_, _| None).indices.len(), 64 * 64 * 6);
     }

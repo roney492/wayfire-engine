@@ -1,0 +1,27 @@
+The hand in hand.glb is CC0 1.0 Universal (public domain): https://creativecommons.org/publicdomain/zero/1.0/
+
+make.py makes it from three files of MPFB2, https://github.com/makehumancommunity/mpfb2, as they are at
+commit 30c159e4632ce72a6c0c6ec9650987cf432608cc:
+
+  src/mpfb/data/3dobjs/base.obj                    the mesh
+    sha256 8e761e6624b8f54536409135d1636da63b32486a90d4897f84e121d144f6fb4c
+  src/mpfb/data/rigs/standard/weights.mixamo.json  the weights
+    sha256 4561be4d7c0093d70e3dba4fbacbbbb6d66781573779fb12a0509cefa181b8ae
+  src/mpfb/data/rigs/standard/rig.mixamo.json      the rig
+    sha256 a4fac2c92abc0876e811d259c8bf1c26a49040bbbcf2155cfadbcac443c6a044
+
+What releases them as CC0:
+- base.obj's own header: "This asset was explicitly released as CC0 in september 2020. The license
+  text for CC0 can be found in the root of this repository." The copyright holders at the release
+  were Data Collection AB, Joel Palmius and Jonas Hauquier.
+- weights.mixamo.json's own field: "license": "CC0".
+- The repository's LICENSE.md, section C, "The license for the bundled assets": the base mesh, rigs
+  and JSON data with mesh information "have been released under CC0 1.0 Universal". The legal text
+  is its LICENSE.ASSETS.md. rig.mixamo.json has no field of its own and comes under this.
+
+MPFB2's program code is under the GPL, version 3. None of it is used here: make.py was written for
+this engine and reads only the three data files.
+
+To make hand.glb again, with those files downloaded:
+
+  python -I make.py base.obj weights.mixamo.json rig.mixamo.json hand.glb

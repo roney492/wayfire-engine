@@ -15,43 +15,16 @@ const ROUND: f32 = 0.85;
 const PUFFS: usize = 90;
 const BATCH: &str = "car_smoke";
 
-/// Smoke: where it is, how old, and how high it was born.
+/// Smoke: where it is, how old, and a number of its own, 0 to 1.
 pub(crate) struct Puff {
     at: Vec3,
     age: f32,
+    own: f32,
 }
 
 /// 0 to 1, the same for the same place, so that a dent looks crumpled and not moulded.
 fn rough(p: Vec3) -> f32 {
     ((p.x * 127.1 + p.y * 311.7 + p.z * 74.7).sin() * 43758.547).fract().abs()
-}
-
-/// A small ball with holes all over it, so that what is behind shows through.
-fn puff() -> (Mesh, RgbaImage) {
-    let (around, up) = (10usize, 7usize);
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    for j in 0..=up {
-        let lat = PI * j as f32 / up as f32 - PI / 2.0;
-        for i in 0..=around {
-            let lon = TAU * i as f32 / around as f32;
-            let out = Vec3::new(lat.cos() * lon.cos(), lat.sin(), lat.cos() * lon.sin());
-            let lumpy = out * (0.8 + 0.4 * rough(out));
-            vertices.push(Vertex { pos: lumpy.to_array(), normal: out.to_array(), color: [0.12, 0.12, 0.13], uv: [i as f32 / around as f32 * 3.0, j as f32 / up as f32 * 2.0] });
-        }
-    }
-    for j in 0..up {
-        for i in 0..around {
-            let a = (j * (around + 1) + i) as u32;
-            let b = a + around as u32 + 1;
-            indices.extend([a, b, a + 1, a + 1, b, b + 1]);
-        }
-    }
-    let holes = RgbaImage::from_fn(32, 32, |x, y| {
-        let filled = rough(Vec3::new(x as f32, y as f32, 0.5)) < 0.62;
-        image::Rgba([255, 255, 255, if filled { 255 } else { 0 }])
-    });
-    (Mesh::new(vertices, indices, None), holes)
 }
 
 impl World {
@@ -196,10 +169,8 @@ impl World {
         if self.batches.iter().any(|b| b.name == BATCH) {
             return;
         }
-        let (mut mesh, holes) = puff();
-        mesh.material = Some(self.add_material(holes));
-        let mesh = self.add_mesh(mesh);
-        self.add_batch(Batch { name: BATCH.into(), levels: vec![(mesh, 200.0)], instances: Vec::new(), look: Look::Plain, shadows: false });
+        let mesh = self.add_mesh(Mesh::sheet([0.2, 0.2, 0.21]));
+        self.add_batch(Batch { name: BATCH.into(), levels: vec![(mesh, 200.0)], instances: Vec::new(), look: Look::Smoke, shadows: false });
     }
 
     /// Smoke from whatever is badly hurt, once a step for all cars.
@@ -212,7 +183,7 @@ impl World {
             if car.health < 0.55 && (car.rpm > 0.0 || car.health < 0.25) && frame % every == 0 {
                 let pose = self.physics.bodies[car.body].position();
                 let at = pose * Vec3::new((rough(Vec3::splat(frame as f32)) - 0.5) * 0.9, 0.45, 1.5);
-                born.push(Puff { at, age: 0.0 });
+                born.push(Puff { at, age: 0.0, own: rough(Vec3::splat(frame as f32 + 0.5)) });
             }
         }
         if born.is_empty() && self.cars.smoke.is_empty() {
@@ -228,9 +199,9 @@ impl World {
         let spare = self.cars.smoke.len().saturating_sub(PUFFS);
         self.cars.smoke.drain(..spare);
         let puffs = self.cars.smoke.iter().map(|p| {
-            // swelling, then thinning away
-            let size = (0.1 + p.age * 0.3) * ((2.2 - p.age) / 0.6).min(1.0);
-            Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_y(p.age * 2.0 + p.at.x * 7.0), p.at)
+            // thickening at once, then swelling and thinning away
+            let thick = 0.6 * (p.age / 0.15).min(1.0) * ((2.2 - p.age) / 1.8).min(1.0);
+            Batch::puff(p.at, 0.14 + p.age * 0.4, thick, p.own)
         });
         let puffs = puffs.collect();
         self.move_batch(BATCH, puffs);

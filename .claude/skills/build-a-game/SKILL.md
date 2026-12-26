@@ -206,6 +206,8 @@ world.on_step(|world| {
   (low, high) outside which the lamp lights nothing, and `sky` the share of the sky's light left in that box.
   Lamps cast no shadow; give each room its own.
 - `add_batch(.. look: Look::Glass ..)`: see-through, both sides drawn, casts no shadow. Not solid: add that.
+- Smoke, dust, steam: a `Look::Smoke` batch of `Mesh::sheet(color)`, each instance a `Batch::puff(at, radius, thick, own)`;
+  `move_batch` them each step.
 - The camera comes in front of walls and doors behind the player, and looks down from above when there is no
   room behind.
 

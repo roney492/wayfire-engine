@@ -1154,6 +1154,55 @@ fn fs_spray(in: SprayOut) -> Targets {
     return out;
 }
 
+// ---- smoke ----
+
+struct SmokeOut {
+    @builtin(position) clip: vec4f,
+    @location(0) across: vec2f,
+    @location(1) pos: vec3f,
+    @location(2) color: vec3f,
+    @location(3) grain: vec2f,  // where in the noise this is
+    @location(4) @interpolate(flat) thick: f32,
+}
+
+// One puff: a sheet turned to the eye, as `Batch::puff` tells it.
+@vertex
+fn vs_smoke(in: In) -> SmokeOut {
+    let at = in.m3.xyz;
+    let size = length(in.m0.xyz);
+    let own = length(in.m2.xyz) / size - 1.0;
+    let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)) + vec3f(1e-6, 0.0, 0.0));
+    let up = normalize(cross(right, at - frame.eye.xyz));
+    var out: SmokeOut;
+    out.pos = at + (right * in.pos.x + up * in.pos.y) * size;
+    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.across = in.pos.xy;
+    // each turned its own way, so that no two are alike
+    let turn = own * 2.0 * PI;
+    out.grain = mat2x2f(cos(turn), sin(turn), -sin(turn), cos(turn)) * in.pos.xy * 2.2 + vec2f(own * 97.0, own * 53.0);
+    out.color = in.color;
+    // one on the lens would hide everything
+    out.thick = length(in.m1.xyz) / size * smoothstep(0.3, 1.5, distance(at, frame.eye.xyz));
+    return out;
+}
+
+@fragment
+fn fs_smoke(in: SmokeOut) -> Targets {
+    let wisps = noise(in.grain) * 0.65 + noise(in.grain * 2.7) * 0.35;
+    // ragged and uneven, thickest in the middle, and gone before the sheet's edge
+    let middle = length(in.across);
+    let shape = smoothstep(1.0, 0.15, middle + (wisps - 0.5) * 0.9) * smoothstep(1.0, 0.8, middle);
+    let cover = min(in.thick * shape * (0.5 + wisps), 1.0);
+    if cover <= 0.004 {
+        discard;
+    }
+    let lit = toned(in.color * (frame.sky_light.rgb + frame.sun_color.rgb * 0.4) * (0.75 + 0.5 * wisps));
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(lit, in.pos), in.pos) * cover, cover);
+    out.id = 0u;
+    return out;
+}
+
 // ---- rain ----
 
 const RAIN_BOX = 24.0;   // sides of the box round the eye that drops fall in, and how tall it is

@@ -4,6 +4,7 @@ https://github.com/roney492/wayfire-engine
 PLAY
 Double-click valley.exe. Keep it beside the assets and textures folders.
 If Windows SmartScreen stops it: "More info", then "Run anyway".
+If nothing happens, run  valley.exe 2> error.txt  in a terminal here and read that file.
 It needs 64-bit Windows 10 or 11 and a graphics card with Vulkan or DirectX 12.
 
   W A S D   walk              Shift   run
@@ -20,5 +21,6 @@ LICENCES
 LICENSE   the engine, Apache 2.0
 NOTICE    its copyright
 OFL.txt   the built-in font, Fira Sans Medium
+THIRD-PARTY.txt and THIRD-PARTY-rust-std.html   what others wrote that the programs are built from
 The pictures, models and sounds are CC0: see assets/rogue/CC0.txt and
 assets/sounds/SOURCES.md.

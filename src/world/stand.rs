@@ -17,7 +17,7 @@ const LIES: f32 = 0.25;
 const STANDS: f32 = 0.6;
 /// A foot this high over its pose's own floor, or this fast, in metres and metres a second, is on its
 /// way somewhere; at half of either and less it stands.
-const LIFTED: f32 = 0.05;
+pub(crate) const LIFTED: f32 = 0.05;
 const MOVES: f32 = 0.8;
 /// The furthest a standing foot is let down, in metres.
 const DOWN: f32 = 0.25;

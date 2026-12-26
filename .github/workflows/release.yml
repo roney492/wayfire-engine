@@ -21,12 +21,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: cargo build --release --locked --workspace --bin wayfire --example valley
+      - run: cargo build --release --locked --workspace --bin wayfire
+      # the demo opens its window alone, with no terminal behind it; what it writes still goes down a pipe
+      - run: cargo rustc --release --locked --example valley -- -C link-arg=-SUBSYSTEM:WINDOWS -C link-arg=-ENTRY:mainCRTStartup
       - run: bash .github/package.sh dist/wayfire-engine target/release
       - name: The packed demo plays its script
         run: |
           dist/wayfire-engine/wayfire.exe --version
-          dist/wayfire-engine/valley.exe --run examples/valley/walk.txt
+          dist/wayfire-engine/valley.exe --run examples/valley/walk.txt | grep -F 'failed=0 warnings=0'
       - name: Zip and publish
         env:
           GH_TOKEN: ${{ github.token }}

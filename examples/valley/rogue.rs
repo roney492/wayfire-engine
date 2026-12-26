@@ -60,9 +60,10 @@ pub fn add(world: &mut World, assets: &Path) -> Result<(), Box<dyn Error>> {
         time += DT;
         let (turn, back) = m.legs();
         turned += (turn - turned) * (10.0 * DT);
-        // the feet cover the ground they are on
+        // the feet cover the ground they are on. The stride is that of the speed, not of how much of
+        // the run shows yet, or the walk is played at a run's pace for a moment and the knees snap
         if m.grounded {
-            let on = DT * m.speed / (WALK + (RUN - WALK) * running);
+            let on = DT * m.speed / (WALK + (RUN - WALK) * ((m.speed - 2.0) / 2.0).clamp(0.0, 1.0));
             phase = (phase + if back { -on } else { on }).rem_euclid(1.0);
         }
         let at = |clip: usize, phase: f32| skin.moves(clip, phase * skin.clips[clip].seconds);

@@ -8,3 +8,6 @@ cp "$built/examples/valley.exe" "$built/wayfire.exe" "$out/"
 cp -r examples/valley/assets examples/valley/textures "$out/"
 cp LICENSE NOTICE src/font/OFL.txt "$out/"
 cp .github/release-readme.txt "$out/README.txt"
+# the licences of what is built into the two exes: the crates, and Rust's own library
+python .github/notices.py "$out/THIRD-PARTY.txt"
+cp "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$out/THIRD-PARTY-rust-std.html"

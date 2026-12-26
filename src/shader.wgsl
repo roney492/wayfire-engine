@@ -49,6 +49,7 @@ struct Limb {
 @group(0) @binding(6) var shadow_smp: sampler_comparison;
 @group(0) @binding(7) var<storage, read> bones: array<mat4x4f>;  // of those in a pose
 @group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
+@group(0) @binding(9) var ground_map: texture_2d<f32>;  // a metre a texel: road, how far from its middle, gravel
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 @group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
@@ -643,6 +644,9 @@ fn fs_ground(in: Out) -> Targets {
     let dx = dpdx(pos);
     let dy = dpdy(pos);
     let top = Spot(p, dpdx(p), dpdy(p));
+    // the roads, their edges broken up
+    let map = textureSample(ground_map, smp, pos.xz / vec2f(textureDimensions(ground_map)) + 0.5);
+    let road = smoothstep(0.3, 0.7, map.r + (noise(p * 1.4) - 0.5) * 0.45);
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
@@ -696,6 +700,21 @@ fn fs_ground(in: Out) -> Targets {
         // darker and lighter drifts of it
         color = mix(color, layer(top, 4.0, 2) * mix(0.55, 0.9, noise(p * 0.33)), sandy);
     }
+    // earth worn into two ruts with grass left between them, or gravel
+    var middle = 0.0;
+    if road > 0.0 {
+        let out = map.g * 8.0;
+        let gravel = step(0.5, map.b);
+        let rut = 1.0 - smoothstep(0.12, 0.42, abs(out - 0.8 + (noise(p * 0.8) - 0.5) * 0.25));
+        var bed = layer(top, 3.0, 2) * vec3f(0.56, 0.47, 0.37) * (0.8 + noise(p * 0.6) * 0.35) * (1.0 - 0.28 * rut);
+        if gravel > 0.0 {
+            let stones = mix(0.17, dot(layer(top, 1.1, 1), vec3f(0.33)), 0.45);
+            let pebble = noise(p * 11.0);
+            bed = stones * vec3f(1.1, 1.0, 0.86) * (0.8 + smoothstep(0.55, 0.85, pebble) * 0.6) * (1.0 - 0.2 * rut);
+        }
+        middle = (1.0 - gravel) * (1.0 - smoothstep(0.12, 0.45, out)) * smoothstep(0.4, 0.62, noise(p * 2.6));
+        color = mix(color, mix(bed, moss * 0.9, middle), road);
+    }
     if snowy > 0.0 {
         color = mix(color, layer(top, 8.0, 3), snowy);
     }
@@ -711,6 +730,9 @@ fn fs_ground(in: Out) -> Targets {
     if sandy > 0.0 {
         tilt = mix(tilt, bump(top, 4.0, 2), sandy);
     }
+    if road > 0.0 {
+        tilt = mix(tilt, bump(top, 3.0, 2), road * (1.0 - middle));
+    }
     if snowy > 0.0 {
         tilt = mix(tilt, bump(top, 8.0, 3), snowy);
     }
@@ -718,7 +740,7 @@ fn fs_ground(in: Out) -> Targets {
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;
-    let craggy = rocky * (1.0 - sandy) * (1.0 - snowy);
+    let craggy = rocky * (1.0 - sandy) * (1.0 - snowy) * (1.0 - road);
     var normal = normalize(mix(flat_way, broken, craggy) + base * max(tilt.z, 0.2));
     // the dips of the ground, askew to its squares
     let askew = vec2f(p.x * 0.88 - p.y * 0.47, p.x * 0.47 + p.y * 0.88);

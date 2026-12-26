@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use wayfire_engine::math::{Vec2, Vec3};
-use wayfire_engine::{Car, Terrain, World, run};
+use wayfire_engine::{Car, Road, Terrain, World, run};
 
 const CELLS: usize = 256;
 const CELL: f32 = 2.0;
@@ -23,7 +23,12 @@ fn height(x: f32, z: f32) -> f32 {
 
 fn build() -> World {
     let mut world = World::new();
-    world.set_terrain(Terrain::from_fn(CELLS, CELL, height));
+    let mut terrain = Terrain::from_fn(CELLS, CELL, height);
+    // a gravel road north into the hills, and a dirt track west over the pond
+    let line = |points: &[[f32; 2]]| points.iter().map(|&[x, z]| Vec2::new(x, z)).collect::<Vec<_>>();
+    terrain.lay_road(&Road::gravel(line(&[[0.0, -12.0], [0.0, 50.0], [18.0, 85.0], [60.0, 110.0], [120.0, 115.0]])), 0.0);
+    terrain.lay_road(&Road::dirt(line(&[[0.0, 8.0], [-12.0, 22.0], [-24.0, 30.0], [-68.0, 30.0], [-90.0, 42.0]])), 0.0);
+    world.set_terrain(terrain);
     world.add_water(0.0, CELLS as f32 * CELL * 0.5);
     let here = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/valley");
     let ground = |kind: &str| ["moss", "rock", "sand", "snow"].map(|n| here.join(format!("textures/{n}_{kind}.jpg")));
@@ -37,7 +42,7 @@ fn build() -> World {
     world.add_car("car", Car::default(), floor(0.0, 0.0), 0.0);
     // things to knock about
     for i in 0..5 {
-        let at = floor(-3.0 + i as f32 * 0.9, 22.0) + Vec3::Y * 0.42;
+        let at = floor(8.0 + i as f32 * 0.9, 16.0) + Vec3::Y * 0.48;
         world.add_box(&format!("crate{i}"), at, Vec3::splat(0.4), [0.3, 0.16, 0.06], true);
     }
 

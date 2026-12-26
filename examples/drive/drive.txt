@@ -1,15 +1,18 @@
-# The car: get in, drive over the rough, turn, brake, back up and get out.
+# The car: get in, drive the gravel road, turn off it over the rough, brake, back up and get out.
 # cargo run --release --example drive -- --run examples/drive/drive.txt
 wait 120
 expect car.parked 1
 expect car.wheels 4
+expect car.road 1
 expect player.driving 0
 camera at car 40 -12 6.5
 shot drive-parked.png 1280x720
 camera at car -90 -5 5.5
 shot drive-side.png 1280x720
-camera at car -150 -10 6
-shot drive-back.png 1280x720
+camera 18 14 -14 -14 1 30
+shot drive-roads.png 1280x720
+camera -36 6 6 -46 0 30
+shot drive-bridge.png 1280x720
 camera follow
 
 tap KeyE
@@ -17,14 +20,15 @@ wait 5
 expect player.driving 1
 expect car.occupied 1
 forward 150
-expect car.speed > 7
+expect car.speed > 9
 expect car.gear >= 2
+expect car.road 1
 camera at car -60 -12 8
 shot drive-moving.png 1280x720
 camera follow
 shot drive-chase.png 1280x720
 
-# to the right, then stop and back up
+# off the road to the right, then stop and back up
 forward+right 70
 expect car.facing < -10
 back 180
@@ -32,10 +36,8 @@ expect car.speed < -0.5
 jump 200
 expect car.speed < 0.5
 expect car.speed > -0.5
-camera 2.1 3.1 -0.4 0 1.6 8
-camera follow
 
-forward 500
+forward 300
 print car.x
 print car.z
 print car.speed

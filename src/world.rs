@@ -22,9 +22,11 @@ use crate::ways::Ways;
 mod car;
 mod hold;
 mod mover;
+mod road;
 mod swim;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
 pub use mover::{Mover, Stride};
+pub use road::Road;
 pub use swim::Swim;
 
 /// Metres between two people within which they are kept apart by `beside`.
@@ -269,6 +271,8 @@ pub struct Terrain {
     pub cells: usize,
     pub cell: f32,
     heights: Vec<f32>,
+    /// What roads laid over it have left: where they are, and their bridges.
+    roads: road::Roads,
 }
 
 impl Terrain {
@@ -280,7 +284,7 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        Terrain { cells, cell, heights }
+        Terrain { cells, cell, heights, roads: Default::default() }
     }
 
     fn half(&self) -> f32 {
@@ -1418,6 +1422,7 @@ impl World {
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
+        self.build_bridges();
     }
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
@@ -2115,7 +2120,8 @@ impl World {
         for z in cz - r..=cz + r {
             for x in cx - r..=cx + r {
                 if !grass.patches.contains_key(&(x, z)) {
-                    let tufts = (grass.place)(self, x, z);
+                    let mut tufts = (grass.place)(self, x, z);
+                    tufts.retain(|at| !self.road_near(at.w_axis.x, at.w_axis.z, 0.15));
                     grass.patches.insert((x, z), tufts);
                 }
             }

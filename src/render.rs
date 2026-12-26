@@ -757,6 +757,7 @@ impl Renderer {
             entry(6, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
             bone_entry,
             entry(8, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2)),
+            entry(9, picture(float, wgpu::TextureViewDimension::D2)),
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
         let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
@@ -1110,6 +1111,10 @@ impl Renderer {
             wgpu::TextureFormat::Rgba8UnormSrgb,
             wgpu::TextureViewDimension::D2,
         );
+        // where the roads are, for the ground to be painted from. ponytail: taken once, when first
+        // drawn, as roads are laid before there is a ground
+        let map = world.terrain.as_ref().map_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255])), |t| t.road_picture());
+        let map = texture(&self.device, &self.queue, std::slice::from_ref(&map), wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureViewDimension::D2);
         let compare = self.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
@@ -1128,6 +1133,7 @@ impl Renderer {
                 view(4, &sky),
                 view(5, &self.shadow_map),
                 view(8, &self.open_map),
+                view(9, &map),
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
                 wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
             ],

@@ -5,7 +5,7 @@
 //! brake) and Space is the handbrake. A script reads `car.speed`, `car.rpm`, `car.gear`,
 //! `car.occupied`, `car.wheels`, `car.skid`, `car.facing` and `car.x`.
 
-mod model;
+pub(super) mod model;
 
 use std::f32::consts::{PI, TAU};
 
@@ -596,10 +596,13 @@ impl World {
     /// What there is under a wheel: its grip and how hard it is to roll over.
     fn footing(&self, at: Vec3) -> (f32, f32) {
         let wet = 1.0 - 0.2 * self.weather.wet;
-        let (grip, rolling) = match self.water_level() {
-            Some(level) if at.y < level - 0.03 => (0.7, 0.12 + (level - at.y).min(1.0) * 0.3),
-            Some(level) if at.y < level + 0.45 => (0.85, 0.09),
-            _ => (1.15, 0.035),
+        let road = self.terrain.as_ref().and_then(|t| t.road_under(at.x, at.z));
+        let (grip, rolling) = match (road, self.water_level()) {
+            // gravel rolls a little harder than beaten earth
+            (Some(gravel), _) => (1.7, if gravel { 0.02 } else { 0.016 }),
+            (None, Some(level)) if at.y < level - 0.03 => (0.7, 0.12 + (level - at.y).min(1.0) * 0.3),
+            (None, Some(level)) if at.y < level + 0.45 => (0.85, 0.09),
+            _ => (1.15, 0.04),
         };
         (grip * wet * (1.0 - 0.5 * self.weather.snowed), rolling)
     }
@@ -782,6 +785,10 @@ impl World {
             "skid" => car.skid,
             "steer" => car.steer.to_degrees(),
             "parked" => car.parked.is_some() as u8 as f32,
+            "road" => {
+                let at = self.physics.bodies[car.body].translation();
+                self.terrain.as_ref().is_some_and(|t| t.road_under(at.x, at.z).is_some()) as u8 as f32
+            }
             "facing" => yaw_of(*self.physics.bodies[car.body].rotation()).to_degrees(),
             _ => return None,
         })

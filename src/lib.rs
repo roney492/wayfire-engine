@@ -44,7 +44,7 @@ pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Seat, Steer, Stride, Surface, Swim, Terrain,
+    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Look, Mesh, Motion, Mover, Road, Seat, Steer, Stride, Surface, Swim, Terrain,
     Vertex, World,
 };
 

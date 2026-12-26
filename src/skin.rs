@@ -9,6 +9,7 @@ use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::assets::{material_of, open, tinted};
 use crate::world::Pulled;
+use crate::hand_pose::Grips;
 use crate::wrists::Arm;
 use crate::{Mesh, Vertex, World};
 
@@ -69,13 +70,14 @@ pub struct Skin {
     pub(crate) by: Mat4,
     /// The arms that have twist bones, left and right.
     pub(crate) wrists: [Option<Arm>; 2],
+    pub(crate) grips: Grips,
 }
 
 impl Skin {
     /// A skin put together by hand, for tests.
     #[cfg(test)]
     pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2] }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() }
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
@@ -176,7 +178,7 @@ impl Skin {
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2] })
+        Ok(Skin { mesh, bones, clips, nodes, rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() })
     }
 
     /// The moves that `pose` and `bend` take to show clip `clip` at `t` seconds, going round again
@@ -249,6 +251,7 @@ impl Skin {
         }
         self.rest = skinned(&self.rest, &self.pulls, &vec![by; self.bones.len()]);
         self.by = by * self.by;
+        self.grips = Grips::default();
     }
 
     /// Bend the mesh. `moves[i]` takes what hangs on bone `i` from where it is at rest to where it is now.

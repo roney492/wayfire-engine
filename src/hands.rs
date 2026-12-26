@@ -202,6 +202,7 @@ impl Skin {
         let picture = material.and_then(|m| (world.materials[m].color)());
         let bare: Vec<bool> = self.rest.iter().map(|v| bare(Vec3::from_array(v.pos))).collect();
         let tone = self.tone(&world.meshes[self.mesh].indices, &bare, picture.as_ref());
+        self.grips = Default::default();
         (0..2).filter(|&side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count()
     }
 
@@ -404,6 +405,32 @@ impl Skin {
         self.pulls.extend(pulls);
         Some(())
     }
+}
+
+/// The built-in hand on bones of its own, `side` 0 the left and 1 the right, for tests.
+#[cfg(test)]
+pub(crate) fn built_in(side: usize) -> (World, Skin) {
+    let source = Source::read(side).expect("the hand");
+    let name = ["Left", "Right"][side];
+    let bone = |j: usize| {
+        let (part, parent) = match j {
+            ELBOW => ("ForeArm".into(), None),
+            WRIST => ("Hand".into(), Some(ELBOW)),
+            _ => {
+                let (f, k) = ((j - 2) / 4, (j - 2) % 4);
+                (format!("Hand{}{}", FINGERS[f], k + 1), Some(if k == 0 { WRIST } else { j - 1 }))
+            }
+        };
+        crate::Bone { name: format!("{name}{part}"), parent, rest: source.joints[j] }
+    };
+    let bones = (0..JOINTS).map(bone).collect();
+    let vertices: Vec<Vertex> =
+        source.rest.iter().map(|p| Vertex { pos: p.to_array(), normal: [0.0, 1.0, 0.0], color: [1.0; 3], uv: [0.0; 2] }).collect();
+    let mut world = World::new();
+    let mut mesh = crate::Mesh::new(vertices.clone(), source.indices.clone(), None);
+    mesh.pulled = source.pulls.iter().map(|&(by, weights)| Pulled { bones: by.map(|b| b as u16), weights, hair: 0.0 }).collect();
+    let mesh = world.add_mesh(mesh);
+    (world, Skin::of(mesh, bones, vertices, source.pulls.clone()))
 }
 
 #[cfg(test)]

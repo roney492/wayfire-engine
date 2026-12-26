@@ -34,6 +34,7 @@ mod wrists;
 pub use assets::{load_model, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
+pub use hand_pose::HandPose;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
 pub use rapier3d::glamx as math;

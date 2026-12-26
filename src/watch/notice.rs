@@ -146,7 +146,8 @@ impl Watch {
         let mut there = 0;
         let mut found = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water) {
+            // (a car is many parts on one body: it is watched by the one that bears its name)
+            if matches!(thing.look, Look::Ground | Look::Water) || world.is_car_part(i) {
                 continue;
             }
             there += 1;
@@ -259,6 +260,8 @@ impl Watch {
             // a loose thing lies on something, and what never moved was built where it is
             let body = &world.physics.bodies[thing.body];
             if !(thing.moved || body.is_kinematic())
+                // it stands on its wheels, which are parts of it
+                || world.is_car(thing.body)
                 || matches!(thing.look, Look::Ground | Look::Water | Look::Glass | Look::Foliage)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()

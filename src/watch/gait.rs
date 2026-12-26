@@ -42,6 +42,11 @@ impl Watch {
         }
         let mut now = HashMap::new();
         for body in posed(world) {
+            // one at the wheel is carried: their legs are meant to be still
+            if world.riding(body.name).is_some() {
+                self.gaits.remove(body.name);
+                continue;
+            }
             let thing = &world.things[body.thing];
             let turns: Vec<Quat> =
                 body.parts.iter().map(|p| thing.bones.get(p.bone).map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1)).collect();

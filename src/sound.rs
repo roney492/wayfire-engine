@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use rapier3d::glamx::Vec3;
 use rodio::source::{ChannelVolume, from_iter};
-use rodio::{Decoder, DeviceSinkBuilder, MixerDeviceSink, Source};
+use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, SampleRate, Source};
 
 use crate::{DT, World};
 use crate::under::Dull;
@@ -30,6 +30,9 @@ pub use cues::Cues;
 pub use mix::{Audio, Group, Outside, Volumes};
 pub use steps::{Footsteps, Underfoot};
 use steps::Tread;
+
+/// Samples a second of a sound the engine makes itself (`add_synth`).
+pub(crate) const RATE: u32 = 44100;
 
 /// Nearer the camera than this a sound is at its full volume; farther, it falls as one over distance.
 const NEAR: f32 = 5.0;
@@ -48,6 +51,8 @@ pub(crate) struct Sounds {
     pub(crate) around: Around,
     /// How far indoors the listener is, eased.
     indoors: f32,
+    /// How much faster than made each loop goes round, when not as it is.
+    pitches: BTreeMap<String, f32>,
 }
 
 impl Sounds {
@@ -58,12 +63,17 @@ impl Sounds {
             print.text(name);
             print.floats(&at.map_or([0.0; 3], |a| a.to_array()));
             print.floats(&[at.is_some() as u8 as f32, volume]);
+            if let Some(&pitch) = self.pitches.get(name) {
+                print.floats(&[pitch]);
+            }
         }
     }
 }
 
 pub(crate) struct Sound {
     files: Vec<PathBuf>,
+    /// One the engine made, in place of files.
+    made: Option<Arc<[f32]>>,
     pub(crate) played: usize,
     /// The file played last.
     last: Option<usize>,
@@ -73,7 +83,7 @@ pub(crate) struct Sound {
 impl Sound {
     /// Take one of the files as chance has it, but not the one before; none if there are no files.
     fn another(&mut self) -> Option<usize> {
-        let count = self.files.len();
+        let count = self.files.len().max(self.made.is_some() as usize);
         let any = |of: usize| (chance(self.played as u64, count as u64) * of as f32) as usize % of.max(1);
         let file = match self.last {
             Some(last) if count > 1 => (last + 1 + any(count - 1)) % count,
@@ -118,7 +128,29 @@ impl World {
     /// Name a sound. Several files give variety: each play takes the next one.
     pub fn add_sound(&mut self, name: &str, files: impl IntoIterator<Item = impl Into<PathBuf>>) {
         let files = files.into_iter().map(Into::into).collect();
-        self.sounds.known.insert(name.into(), Sound { files, played: 0, last: None, group: Group::Effects });
+        self.sounds.known.insert(name.into(), Sound { files, made: None, played: 0, last: None, group: Group::Effects });
+    }
+
+    /// Name a sound made by the game or the engine rather than recorded: mono samples of -1 to 1 at
+    /// 44100 a second. It is played and looped as any other, and `set_pitch` bends its loop.
+    pub fn add_synth(&mut self, name: &str, samples: impl Into<Arc<[f32]>>) {
+        let made = Some(samples.into());
+        self.sounds.known.insert(name.into(), Sound { files: Vec::new(), made, played: 0, last: None, group: Group::Effects });
+    }
+
+    /// How fast the loop of a made sound goes round, and so how high it is: 1 as it was made.
+    /// A script reads it as `pitch.name`. Recorded loops are left as they are.
+    pub fn set_pitch(&mut self, name: &str, pitch: f32) {
+        if pitch == 1.0 {
+            self.sounds.pitches.remove(name);
+        } else {
+            self.sounds.pitches.insert(name.into(), pitch);
+        }
+    }
+
+    pub(crate) fn pitch(&self, name: &str) -> Option<f32> {
+        self.sounds.known.get(name)?;
+        Some(self.sounds.pitches.get(name).copied().unwrap_or(1.0))
     }
 
     /// Play a sound once at a place, or `None` for one that is not anywhere, as a menu's click;
@@ -222,13 +254,57 @@ fn round_and_round(files: &[PathBuf]) -> impl Source + Send + use<> {
     from_iter(clips).repeat_infinite()
 }
 
+/// A made sound as it is played: once, or round and round, at a pitch that may change as it goes.
+struct Made {
+    samples: Arc<[f32]>,
+    at: f64,
+    pitch: Arc<AtomicU32>,
+    round: bool,
+}
+
+impl Iterator for Made {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        let (i, n) = (self.at as usize, self.samples.len());
+        if i >= n {
+            return None;
+        }
+        let next = if i + 1 < n { self.samples[i + 1] } else if self.round { self.samples[0] } else { 0.0 };
+        let value = self.samples[i] + (next - self.samples[i]) * self.at.fract() as f32;
+        self.at += f32::from_bits(self.pitch.load(Relaxed)) as f64;
+        if self.round {
+            self.at %= n as f64;
+        }
+        Some(value)
+    }
+}
+
+impl Source for Made {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        ChannelCount::MIN
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        SampleRate::new(RATE).expect("not nothing")
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
 /// The speakers, for the window.
 pub(crate) struct Output {
     device: MixerDeviceSink,
     /// Over everything: a check run is silent.
     volume: f32,
-    /// The loops that have been started, and the volume of each of their ears.
-    loops: BTreeMap<String, Arc<[AtomicU32; 2]>>,
+    /// The loops that have been started, the volume of each of their ears and their pitch.
+    loops: BTreeMap<String, (Arc<[AtomicU32; 2]>, Arc<AtomicU32>)>,
     /// How much of each new sample gets through to an ear that may be under water, and of the ambience
     /// to one that may be indoors as well.
     clear: [Arc<AtomicU32>; 2],
@@ -255,35 +331,45 @@ impl Output {
             move || f32::from_bits(shared.load(Relaxed))
         };
         for h in heard {
-            if let Some(clip) = world.sounds.known[&h.name].files.get(h.file).and_then(|f| open(f)) {
-                let ears = ears(h.volume * self.volume, h.pan);
-                let sound = ChannelVolume::new(clip.speed(h.pitch), ears.to_vec());
-                if h.nowhere {
-                    self.device.mixer().add(sound);
-                } else {
-                    self.device.mixer().add(Dull::new(sound, through(&h.name)));
-                }
+            let known = &world.sounds.known[&h.name];
+            let clip: Box<dyn Source + Send> = match &known.made {
+                Some(made) => Box::new(Made { samples: made.clone(), at: 0.0, pitch: shared(h.pitch), round: false }),
+                None => match known.files.get(h.file).and_then(|f| open(f)) {
+                    Some(clip) => Box::new(clip.speed(h.pitch)),
+                    None => continue,
+                },
+            };
+            let sound = ChannelVolume::new(clip, ears(h.volume * self.volume, h.pan).to_vec());
+            if h.nowhere {
+                self.device.mixer().add(sound);
+            } else {
+                self.device.mixer().add(Dull::new(sound, through(&h.name)));
             }
         }
         // a bed that has been taken away is not among those heard
-        self.loops.values().flat_map(|gains| gains.iter()).for_each(|gain| gain.store(0, Relaxed));
+        self.loops.values().flat_map(|(gains, _)| gains.iter()).for_each(|gain| gain.store(0, Relaxed));
         for (name, _, volume, pan) in world.loops_heard() {
             // no file is opened before it is heard
             if volume <= 0.0 && !self.loops.contains_key(name) {
                 continue;
             }
-            let gains = self.loops.entry(name.into()).or_insert_with(|| {
+            let (gains, pitch) = self.loops.entry(name.into()).or_insert_with(|| {
                 let gains: Arc<[AtomicU32; 2]> = Arc::default();
-                let shared = gains.clone();
-                let going = ChannelVolume::new(round_and_round(&world.sounds.known[name].files), vec![0.0; 2]);
-                let going = going.periodic_access(Duration::from_millis(20), move |going| {
-                    for (ear, gain) in shared.iter().enumerate() {
+                let (heard, pitch) = (gains.clone(), shared(1.0));
+                let known = &world.sounds.known[name];
+                let going: Box<dyn Source + Send> = match &known.made {
+                    Some(made) => Box::new(Made { samples: made.clone(), at: 0.0, pitch: pitch.clone(), round: true }),
+                    None => Box::new(round_and_round(&known.files)),
+                };
+                let going = ChannelVolume::new(going, vec![0.0; 2]).periodic_access(Duration::from_millis(20), move |going| {
+                    for (ear, gain) in heard.iter().enumerate() {
                         going.set_volume(ear, f32::from_bits(gain.load(Relaxed)));
                     }
                 });
                 self.device.mixer().add(Dull::new(going, through(name)));
-                gains
+                (gains, pitch)
             });
+            pitch.store(world.pitch(name).unwrap_or(1.0).to_bits(), Relaxed);
             for (gain, ear) in gains.iter().zip(ears(volume * self.volume, pan)) {
                 gain.store(ear.to_bits(), Relaxed);
             }
@@ -328,6 +414,18 @@ fn shared(value: f32) -> Arc<AtomicU32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_made_sound_goes_round_and_its_pitch_bends_it() {
+        let wave: Arc<[f32]> = (0..441).map(|i| (i as f32 / 441.0 * std::f32::consts::TAU).sin()).collect();
+        // how many times it rises through nothing in a tenth of a second
+        let rises = |pitch: f32, round: bool| {
+            let samples: Vec<f32> = Made { samples: wave.clone(), at: 0.0, pitch: shared(pitch), round }.take(4410).collect();
+            (samples.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count(), samples.len())
+        };
+        assert_eq!((rises(1.0, true).0, rises(2.0, true).0), (9, 19));
+        assert_eq!(rises(1.0, false).1, 441);
+    }
 
     #[test]
     fn what_is_played_is_written_down() {

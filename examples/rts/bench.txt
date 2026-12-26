@@ -1,0 +1,6 @@
+# The two sides standing, on the march and met.
+# cargo run --release --example rts -- --bench examples/rts/bench.txt
+wait 60
+bench wait 120
+tell blue 0,14
+bench wait 480

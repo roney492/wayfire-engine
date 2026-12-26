@@ -336,6 +336,8 @@ pub struct Terrain {
     heights: Vec<f32>,
     /// What roads laid over it have left: where they are, and their bridges.
     roads: road::Roads,
+    /// A colour for each grid point, from `painted`; none draws the engine's own ground.
+    paint: Vec<[f32; 3]>,
 }
 
 impl Terrain {
@@ -347,7 +349,20 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        Terrain { cells, cell, heights, roads: Default::default() }
+        Terrain { cells, cell, heights, roads: Default::default(), paint: Vec::new() }
+    }
+
+    /// Ground of the game's own colours in place of moss, rock and sand: `colour` (linear) is asked
+    /// at each grid point and blended between them. Such ground is drawn smooth, steep or not.
+    pub fn painted(mut self, colour: impl Fn(f32, f32) -> [f32; 3]) -> Terrain {
+        let (side, half) = (self.cells + 1, self.half());
+        let at = |i: usize| i as f32 * self.cell - half;
+        self.paint = (0..side * side).map(|k| colour(at(k % side), at(k / side))).collect();
+        self
+    }
+
+    pub(crate) fn is_painted(&self) -> bool {
+        !self.paint.is_empty()
     }
 
     fn half(&self) -> f32 {
@@ -391,6 +406,9 @@ impl Terrain {
 
     /// How much of a crag the ground is at a grid point: none where it can be walked at ease.
     fn steep(&self, i: isize, j: isize) -> f32 {
+        if self.is_painted() {
+            return 0.0;
+        }
         let t = ((0.80 - self.normal(i, j).y) / 0.12).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
@@ -464,7 +482,7 @@ impl Terrain {
                 mesh.vertices.push(Vertex {
                     pos: at.to_array(),
                     normal: normal.to_array(),
-                    color: [shade; 3],
+                    color: self.paint.get(j as usize * side + i as usize).copied().unwrap_or([shade; 3]),
                     uv: [0.0; 2],
                 });
             }

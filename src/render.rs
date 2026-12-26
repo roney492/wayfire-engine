@@ -1315,7 +1315,8 @@ impl Renderer {
                 one[0].bones = (UNMOVED + bones.len()) as u32;
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
             }
-            let ground = thing.look == Look::Ground;
+            // painted ground is lit as a plain mesh is, in its own colours
+            let ground = thing.look == Look::Ground && !world.terrain.as_ref().is_some_and(|t| t.is_painted());
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
                 if skinned {

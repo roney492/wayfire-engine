@@ -371,8 +371,10 @@ impl Watch {
             let high = body.iter().map(|&(a, b, r)| a.max(b) + r).fold(Vec3::MIN, Vec3::max);
             let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
             let mut found = Vec::new();
+            // whoever is on a ladder goes between its rails to step off its top
+            let ladder = world.on_ladder(person.name);
             for &(thing, model, takes_up) in &things {
-                if !apart(takes_up) && self.meets(world, thing.mesh, model, &body) {
+                if ladder != Some(thing.name.as_str()) && !apart(takes_up) && self.meets(world, thing.mesh, model, &body) {
                     found.push(thing.name.as_str());
                 }
             }

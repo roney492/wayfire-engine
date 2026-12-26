@@ -5,7 +5,7 @@
 //! the throttle and the brake), Space is the handbrake, H the horn and L the lights.
 //!
 //! A game can do more: `ride` puts somebody in a free seat, `open_door` and `door_near` work the
-//! doors, `stow` and `take_out` the boot, `honk` and `headlights` the rest. A script reads
+//! doors, `load_boot` and `take_from_boot` the boot, `honk` and `headlights` the rest. A script reads
 //! `car.speed`, `car.rpm`, `car.gear`, `car.occupied`, `car.riders`, `car.boot`, `car.health`,
 //! `car.lights`, `car.brake`, `car.reversing`, `car.horn`, `car.door_fl` (`fr`, `rl`, `rr`,
 //! `back`), `car.wheels`, `car.skid`, `car.road`, `car.facing` and `car.x`.
@@ -748,7 +748,7 @@ impl World {
 
     /// Put a loose thing in a car's boot, out of somebody's hands if it is in them. Only a thing no
     /// bigger than can be carried, and never a walker nor anything with bones.
-    pub fn stow(&mut self, car: &str, thing: &str) -> bool {
+    pub fn load_boot(&mut self, car: &str, thing: &str) -> bool {
         let Some(i) = self.car_index(car) else { return false };
         let Some(t) = self.things.iter().find(|t| t.name == thing) else { return false };
         let body = t.body;
@@ -796,7 +796,7 @@ impl World {
     }
 
     /// Take the last thing put into a car's boot out onto the ground behind it.
-    pub fn unstow(&mut self, car: &str) -> Option<String> {
+    pub fn unload_boot(&mut self, car: &str) -> Option<String> {
         let i = self.car_index(car)?;
         let name = self.cars.list[i].boot.last()?.thing.clone();
         let to = self.boot_spot(&name)?;
@@ -808,12 +808,12 @@ impl World {
     }
 
     /// `who`, standing at the back of a car with empty hands, lifts the last thing out of its boot.
-    pub fn take_out(&mut self, car: &str, who: &str) -> Option<String> {
+    pub fn take_from_boot(&mut self, car: &str, who: &str) -> Option<String> {
         let at_back = self.door_near(who).is_some_and(|(near, door, _)| near == car && door == "back");
         if !at_back || self.holding(who).is_some() {
             return None;
         }
-        let name = self.unstow(car)?;
+        let name = self.unload_boot(car)?;
         self.take_up(who, &name);
         Some(name)
     }
@@ -906,7 +906,7 @@ impl World {
         self.cars.hits.clear();
         for i in 0..self.cars.list.len() {
             self.drive_one(i, input);
-            self.strike(i);
+            self.crash(i);
         }
     }
 
@@ -917,7 +917,7 @@ impl World {
 
     /// What is in the way of a car on the move is knocked out of it just before the car is there:
     /// people and animals are told of, and loose things fly.
-    fn strike(&mut self, i: usize) {
+    fn crash(&mut self, i: usize) {
         let car = &self.cars.list[i];
         let (name, body) = (car.name.clone(), car.body);
         let pose = *self.physics.bodies[body].position();
@@ -1419,9 +1419,9 @@ mod tests {
         world.add_walker("anna", Vec3::new(-2.0, 0.0, 0.0), 0.0);
         play(&mut world, Input::default(), 30);
         for living in ["anna", "player", "car", "car_wheel_fl", "nothing"] {
-            assert!(!world.stow("car", living), "{living}");
+            assert!(!world.load_boot("car", living), "{living}");
         }
-        assert!(world.stow("car", "crate"));
+        assert!(world.load_boot("car", "crate"));
         assert_eq!(world.stowed("car"), ["crate"]);
         world.drive("car", Drive { throttle: 1.0, ..Default::default() });
         play(&mut world, Input::default(), 180);
@@ -1430,20 +1430,20 @@ mod tests {
         play(&mut world, Input::default(), 240);
         world.drive("car", Drive::default());
         play(&mut world, Input::default(), 90);
-        assert_eq!(world.unstow("car").as_deref(), Some("crate"));
+        assert_eq!(world.unload_boot("car").as_deref(), Some("crate"));
         play(&mut world, Input::default(), 90);
         assert!(get(&world, "car.boot") == 0.0 && get(&world, "car.z") - get(&world, "crate.z") > 2.3, "out behind");
         assert!(get(&world, "crate.y") < 0.6, "on the ground: {}", get(&world, "crate.y"));
         // and lifted out into one's hands by one who stands at the back
-        world.stow("car", "crate");
-        assert!(world.take_out("car", "player").is_none(), "from across the field");
+        world.load_boot("car", "crate");
+        assert!(world.take_from_boot("car", "player").is_none(), "from across the field");
         let back = Vec3::new(get(&world, "car.x"), 0.0, get(&world, "car.z") - 2.9);
         world.move_thing("player", Pose::from_translation(back));
         play(&mut world, Input::default(), 20);
-        assert_eq!(world.take_out("car", "player").as_deref(), Some("crate"));
+        assert_eq!(world.take_from_boot("car", "player").as_deref(), Some("crate"));
         play(&mut world, Input::default(), 90);
         assert_eq!(world.holding("player"), Some("crate"));
-        assert!(world.stow("car", "crate") && world.holding("player").is_none());
+        assert!(world.load_boot("car", "crate") && world.holding("player").is_none());
         assert!(world.remove_thing("car") && world.thing_pose("crate").is_some());
         play(&mut world, Input::default(), 60);
     }

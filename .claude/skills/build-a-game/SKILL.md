@@ -83,7 +83,7 @@ world.can_pick_up("crate");                       // loose, at most 60 kg and 1.
 world.on_step(|w| {
     if w.pressed("KeyF") {
         if w.holding("player").is_some() {
-            w.put_down("player");                 // false if there is no room
+            w.put_down("player");                 // on the table or shelf looked down at; false if no room
         } else if let Some(name) = w.within_reach("player").map(String::from) {
             w.pick_up("player", &name);
         }
@@ -102,6 +102,35 @@ world.on_step(|w| {
 - Save a held thing at `put_place("player")`, not at `thing_pose`, which is in mid air.
 - `move_thing`, `pin` (refused), `hold_walker`, swimming and climbing all end a hold.
 - Scripts: `expect player.holding 1`, `expect crate.tilt < 5` (degrees from upright), `expect anna.struck 1`.
+
+## Drawers, hand tools, ladders
+
+```rust
+let parts = load_parts(&mut world, path)?;                 // nodes named ..._drawer, ..._door
+let made = world.add_furniture("cabinet", &parts, pose);   // ["cabinet_door1", "cabinet_drawer1", ..]
+world.one_handed("hammer", -Vec3::X * 0.11, Vec3::X * 0.16, Vec3::Z); // hand, head, striking face
+world.add_ladder("ladder", pose, 3.4);                     // foot at pose, length up its +Y
+world.on_step(|w| {
+    if w.pressed("KeyE") {
+        if let Some(store) = w.container_ahead("player").map(String::from) {
+            let open = w.opened(&store).unwrap_or(0.0) > 0.5;
+            if !open { w.set_open(&store, true); }
+            else if w.holding("player").is_some() { let _ = w.put_in("player", &store); }
+            else if w.take_out("player", &store).is_none() { w.set_open(&store, false); }
+        }
+    }
+    if w.pressed("MouseLeft") && !w.strike("player") {     // a tool is swung, anything else thrown
+        w.throw_held("player");
+    }
+});
+```
+
+- Picking up, carrying and `put_down` are the same for tools and ladders. A ladder put down before a wall
+  leans on it; walking into its foot climbs it, walking out over its top comes down it, jump lets go.
+- `hand_grip("player")` and `rungs("player")` say where a character model's hands and feet belong.
+- Save `containers_state()` and set it again after the loose things are where they were.
+- Sleep or a long wait: `world.skip_to(7.0)` darkens the screen, turns the clock while it is dark and lifts;
+  `skipping()` says when it is over.
 
 ## Clothes over a character
 

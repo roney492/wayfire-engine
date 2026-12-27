@@ -26,6 +26,17 @@ pub(crate) struct Day {
 }
 
 impl Day {
+    /// The same hour, its night darker by this share: 0 is as it was, and at 1 little is left but the
+    /// moon's own light, and under cloud next to nothing. The day is not changed.
+    pub(crate) fn darker(mut self, by: f32) -> Day {
+        let by = by.clamp(0.0, 1.0) * self.night;
+        self.sky_light *= 1.0 - 0.85 * by;
+        self.light *= 1.0 - 0.3 * by;
+        self.zenith *= 1.0 - 0.6 * by;
+        self.horizon *= 1.0 - 0.7 * by;
+        self
+    }
+
     /// The same hour under cloud: a grey sky, little left of the sun or the moon, and what light
     /// there is spread evenly.
     pub(crate) fn under(mut self, weather: &Weather) -> Day {
@@ -128,6 +139,18 @@ mod tests {
         assert!(of(12.0, &storm) < of(12.0, &Weather::default()) * 0.5);
         assert!(of(12.0, &storm) > of(0.0, &storm) * 1.5, "a storm by day is no night");
         assert!(of(0.0, &storm) > of(0.0, &Weather::default()) * 0.7, "and a stormy night can be walked in");
+    }
+
+    #[test]
+    fn a_dark_night_leaves_the_moon_its_shadows_and_the_day_alone() {
+        let light = |v: Vec3| v.dot(Vec3::new(0.21, 0.72, 0.07));
+        let [plain, dark] = [0.0, 1.0].map(|by| at_hour(0.0).darker(by));
+        assert!(light(dark.sky_light) < light(plain.sky_light) * 0.2 && light(dark.light) > light(plain.light) * 0.6);
+        // what the moon reaches is well over what it does not, and cloud takes most of it
+        assert!(light(dark.light) * dark.to_light.y > light(dark.sky_light) * 2.0);
+        let cloudy = at_hour(0.0).darker(1.0).under(&Weather { overcast: 1.0, ..Default::default() });
+        assert!(light(cloudy.light) < light(dark.light) * 0.3);
+        assert_eq!(at_hour(12.0).darker(1.0).sky_light, at_hour(12.0).sky_light);
     }
 
     #[test]

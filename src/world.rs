@@ -894,6 +894,9 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// How dark nights are: 0, as at the start, is a night one can see one's way in, and at 1 one wants a
+    /// lamp wherever the moon does not reach.
+    pub darkness: f32,
     /// The frames gone of a skip to another hour, and the hour.
     skip: Option<(u32, f32)>,
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
@@ -1733,6 +1736,26 @@ impl World {
         if let Some(thing) = self.walker_thing(name) {
             thing.mesh = mesh;
         }
+    }
+
+    /// Draw a thing as another mesh of about the size of its own, as one scorched or painted: a `Mesh::dyed` of
+    /// it. What is solid of it stays as it was. Gives the mesh it had.
+    pub fn set_thing_mesh(&mut self, name: &str, mesh: usize) -> Option<usize> {
+        let count = self.meshes.len();
+        if mesh >= count {
+            self.mistake(format!("set_thing_mesh: there is no mesh {mesh}, of {count}"));
+            return None;
+        }
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else {
+            self.unknown("set_thing_mesh", name);
+            return None;
+        };
+        Some(std::mem::replace(&mut thing.mesh, mesh))
+    }
+
+    /// The mesh the thing of this name is drawn as.
+    pub fn thing_mesh(&self, name: &str) -> Option<usize> {
+        self.things.iter().find(|t| t.name == name).map(|t| t.mesh)
     }
 
     /// `at` is where the model is drawn in the world.
@@ -3137,6 +3160,9 @@ impl World {
         print.floats(&target.to_array());
         print.floats(&[self.camera.yaw, self.camera.pitch]);
         print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
+        if self.darkness != 0.0 {
+            print.floats(&[self.darkness]);
+        }
         // only what there is of it, so that dry weather leaves the fingerprint as it was
         let wind = if self.weather.rain + self.weather.snow > 0.0 { self.weather.wind } else { Vec2::ZERO };
         let weather = crate::Weather { wind, ..self.weather };
@@ -4027,6 +4053,7 @@ mod tests {
             ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
             ("hour", |w| w.hour = Some(2.0)),
             ("the weather", |w| w.weather.rain = 0.5),
+            ("a darker night", |w| w.darkness = 0.5),
             ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, ..Default::default() })),
             ("facing", |w| w.walkers[0].facing = 1.0),
             ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
@@ -4053,6 +4080,19 @@ mod tests {
             assert!(!seen.contains(&now), "{what} is not told apart");
             seen.push(now);
         }
+    }
+
+    #[test]
+    fn a_thing_is_drawn_as_another_mesh_and_stays_where_it_is() {
+        let mut world = flat();
+        world.add_box("crate", Vec3::Y * 0.5, Vec3::splat(0.5), [1.0; 3], true);
+        let had = world.thing_mesh("crate").unwrap();
+        let black = world.mesh(had).dyed(|_, _| [0.0; 3]);
+        let black = world.add_mesh(black);
+        assert_eq!(world.set_thing_mesh("crate", black), Some(had));
+        assert_eq!((world.thing_mesh("crate"), world.set_thing_mesh("crate", 999)), (Some(black), None));
+        assert_eq!(world.thing_pose("crate").unwrap().translation, Vec3::Y * 0.5);
+        assert_eq!(world.thing_mesh("nobody"), None);
     }
 
     #[test]

@@ -5,7 +5,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use rapier3d::glamx::Vec3;
+use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::spray::{Spray, drops};
 use crate::{Batch, DT, Lamp, Look, Mesh, Surface, World};
@@ -18,6 +18,8 @@ const FLAMES: f32 = 0.25;
 const BLINK: u64 = 7;
 /// Blazes a line is made of, at the most.
 const BLAZES: usize = 12;
+/// A fire smaller than this is the one still flame of a candle or a lighter, with no smoke to see.
+const CANDLE: f32 = 0.1;
 /// Flames, their bright hearts, and smoke.
 pub(crate) const BATCHES: [&str; 3] = ["fire.flames", "fire.hearts", "fire.smoke"];
 
@@ -51,6 +53,8 @@ pub(crate) struct Fires {
     lit: BTreeMap<String, (Fire, Option<String>)>,
     /// The frame up to which each thing that was hit shows it.
     hit: BTreeMap<String, u64>,
+    /// The lamps given to fires in place of the ones made for their size.
+    lamps: BTreeMap<String, Lamp>,
     /// The batches are there.
     pub(crate) drawn: bool,
 }
@@ -104,6 +108,16 @@ impl World {
         self.kindle(&name, Fire { from: middle - reach, to: middle + reach, size, heat }, Some(thing.into()));
     }
 
+    /// Give the fire of this name this lamp in place of the one made for its size: where it is, how far it
+    /// reaches, the room it is in. It wavers and sinks with the fire, and goes when that is out. One with no
+    /// colour gives no light, for a fire that burns beside others; `None` gives the fire its own again.
+    pub fn set_firelight(&mut self, name: &str, lamp: Option<Lamp>) {
+        match lamp.filter(|_| self.fires.lit.contains_key(name)) {
+            Some(lamp) => self.fires.lamps.insert(name.into(), lamp),
+            None => self.fires.lamps.remove(name),
+        };
+    }
+
     /// Show that the thing of this name was hit: it blinks white.
     pub fn flash(&mut self, name: &str) {
         self.fires.hit.insert(name.into(), self.frame + BLINK);
@@ -116,6 +130,7 @@ impl World {
     fn kindle(&mut self, name: &str, fire: Fire, on: Option<String>) {
         if fire.heat <= 0.0 {
             self.fires.lit.remove(name);
+            self.fires.lamps.remove(name);
             return;
         }
         if !self.fires.drawn {
@@ -137,18 +152,21 @@ impl World {
 
     /// The lamps of the world and of its fires, which waver.
     pub(crate) fn lit(&self) -> Cow<'_, [Lamp]> {
-        let mut burning = self.fires.lit.values().filter(|(f, _)| f.heat >= FLAMES).peekable();
+        let mut burning = self.fires.lit.iter().filter(|(_, (f, _))| f.heat >= FLAMES).peekable();
         if burning.peek().is_none() {
             return Cow::Borrowed(&self.lamps);
         }
         let now = self.frame as f32 * DT;
         let mut lamps = self.lamps.clone();
-        lamps.extend(burning.enumerate().map(|(i, (fire, _))| {
+        lamps.extend(burning.enumerate().filter_map(|(i, (name, (fire, _)))| {
             let waver = 0.85 + 0.15 * (now * 17.0 + i as f32 * 2.3).sin() * (now * 7.3 + i as f32).sin();
+            if let Some(&lamp) = self.fires.lamps.get(name) {
+                return (lamp.color != [0.0; 3]).then(|| Lamp { color: lamp.color.map(|c| c * fire.heat.min(1.0) * waver), ..lamp });
+            }
             let strength = fire.heat * fire.size * waver;
             let (at, reach) = ((fire.from + fire.to) * 0.5 + Vec3::Y * fire.size, 2.0 + fire.size * 3.0);
             let room = [fire.from.min(fire.to) - Vec3::splat(reach), fire.from.max(fire.to) + Vec3::splat(reach)];
-            Lamp { at, color: [2.6 * strength, 1.1 * strength, 0.25 * strength], reach, room, sky: 1.0 }
+            Some(Lamp { at, color: [2.6 * strength, 1.1 * strength, 0.25 * strength], reach, room, sky: 1.0 })
         }));
         Cow::Owned(lamps)
     }
@@ -162,10 +180,23 @@ impl World {
         }
         let things = &self.things;
         self.fires.lit.retain(|_, (_, on)| on.as_ref().is_none_or(|on| things.iter().any(|t| &t.name == on)));
+        let lit = &self.fires.lit;
+        self.fires.lamps.retain(|name, _| lit.contains_key(name));
         let now = frame as f32 * DT;
-        let mut out: [Vec<_>; 3] = Default::default();
+        let mut out: [Vec<Mat4>; 3] = Default::default();
         for (seed, (fire, _)) in self.fires.lit.values().enumerate() {
             let (size, heat) = (fire.size, fire.heat.min(1.0));
+            if size < CANDLE {
+                if heat >= FLAMES {
+                    let at = (fire.from + fire.to) * 0.5;
+                    let (lean, wide) = (Quat::from_rotation_z(0.12 * (now * 5.3).sin()) * Quat::from_rotation_x(0.1 * (now * 4.1).sin()), 0.25 * size);
+                    let tall = wide * (0.7 + 0.5 * heat) * (1.0 + 0.12 * (now * 13.0).sin());
+                    for (flames, share) in out.iter_mut().zip([1.0, 0.55]) {
+                        flames.push(Mat4::from_scale_rotation_translation(Vec3::new(wide, tall, wide) * share, lean, at + Vec3::Y * tall));
+                    }
+                }
+                continue;
+            }
             for (k, at) in fire.blazes().enumerate() {
                 let seed = (seed * BLAZES + k + 1) as u64;
                 // blazes do not beat together
@@ -227,5 +258,30 @@ mod tests {
                       wait 30\nexpect burning 1\nwait 30\nexpect burning 0\nexpect flames 0\nexpect smoke 0\nexpect lamps 0\n\
                       wait 3\nexpect blink 1\nwait 12\nexpect blink 0";
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_fire_takes_the_lamp_it_is_given_and_a_candle_is_one_flame() {
+        let mut world = World::new();
+        world.add_player(Vec3::ZERO, 0.0);
+        let mine = Lamp { at: Vec3::Y, color: [4.0, 2.0, 1.0], reach: 9.0, room: [Vec3::splat(-9.0), Vec3::splat(9.0)], sky: 0.5 };
+        world.set_firelight("torch", Some(mine));
+        for (name, size) in [("torch", 0.3), ("candle", 0.03)] {
+            world.set_fire(name, Fire::at(Vec3::Y, size, 1.0));
+        }
+        world.step(&Default::default());
+        assert!(world.lit().iter().all(|l| l.reach < 9.0), "there was no such fire to give it to");
+        world.set_firelight("torch", Some(mine));
+        world.set_firelight("candle", Some(Lamp { color: [0.0; 3], ..mine }));
+        let [lamp] = world.lit()[..] else { panic!("one lamp, and none for the candle") };
+        assert!(lamp.reach == 9.0 && lamp.sky == 0.5 && lamp.color[0] > 2.5 && lamp.color[0] <= 4.0, "{:?}", lamp.color);
+        // dims with the fire, and goes with it
+        world.set_fire("torch", Fire::at(Vec3::Y, 0.3, 0.5));
+        assert!(world.lit()[0].color[0] <= 2.0);
+        world.set_fire("torch", Fire::at(Vec3::Y, 0.3, 0.0));
+        world.step(&Default::default());
+        assert!(world.lit().is_empty());
+        let drawn = |name: &str| world.batches.iter().find(|b| b.name == name).map_or(0, |b| b.instances.len());
+        assert_eq!([drawn("fire.flames"), drawn("fire.hearts"), drawn("fire.smoke")], [1, 1, 0]);
     }
 }

@@ -19,6 +19,8 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod birds;
+pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
 mod car;
 mod furnish;
 mod hold;
@@ -965,6 +967,8 @@ pub struct World {
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
+    /// Bangs: where, how far off they are heard, and when.
+    noises: Vec<(Vec3, f32, u64)>,
     /// Those that have been moved.
     batches_moved: BTreeSet<String>,
     /// The things drawn lit, from `set_highlight`.

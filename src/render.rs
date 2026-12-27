@@ -12,6 +12,8 @@ use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
+mod bounce;
+
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
 /// Added to the look of what gives way to people.
@@ -302,8 +304,9 @@ pub struct Frame {
     pub ids: Vec<u32>,
 }
 
-/// The passes of a frame: near shadows, far ones, the scene, and two that shade corners.
-const PASSES: usize = 5;
+/// The passes of a frame: near shadows, far ones, the scene, two that shade corners, and the light
+/// that is thrown back.
+const PASSES: usize = 6;
 
 /// When each pass began and ended, as the card tells it.
 struct Clock {
@@ -322,6 +325,16 @@ impl Clock {
     fn times(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
         let at = 2 * pass as u32;
         wgpu::RenderPassTimestampWrites {
+            query_set: &self.marks,
+            beginning_of_pass_write_index: Some(at),
+            end_of_pass_write_index: Some(at + 1),
+        }
+    }
+
+    /// The same for one that only counts and draws nothing.
+    fn counts(&self, pass: usize) -> wgpu::ComputePassTimestampWrites<'_> {
+        let at = 2 * pass as u32;
+        wgpu::ComputePassTimestampWrites {
             query_set: &self.marks,
             beginning_of_pass_write_index: Some(at),
             end_of_pass_write_index: Some(at + 1),
@@ -459,6 +472,7 @@ pub struct Renderer {
     pub(crate) views: bool,
     /// Targets for a scene drawn at another size than the picture.
     pub(crate) scaled: Option<crate::quality::Scaled>,
+    bounce: bounce::Bounce,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -762,13 +776,13 @@ impl Renderer {
     ) -> Renderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("render/bounce.wgsl")).into()),
         });
         let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty,
             count: None,
         };
@@ -838,6 +852,7 @@ impl Renderer {
                 attributes: &per_thing,
             }),
         ];
+        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout], &buffers);
         let pipeline = |frame: &wgpu::BindGroupLayout,
                         vs: &str,
                         fs: &str,
@@ -850,8 +865,12 @@ impl Renderer {
                         cover: bool| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                // the water has no material, and reads what it mirrors in the place of one
-                bind_group_layouts: &[Some(frame), Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout })],
+                // the water has no material, and reads what it mirrors in the place of one; a shadow is not lit
+                bind_group_layouts: &[
+                    Some(frame),
+                    Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout }),
+                    Some(&bounce.layout).filter(|_| !vs.starts_with("vs_shadow")),
+                ],
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1107,6 +1126,7 @@ impl Renderer {
             shadow_side,
             views,
             scaled: None,
+            bounce,
         }
     }
 
@@ -1241,6 +1261,24 @@ impl Renderer {
                 self.meshes[i].revision = mesh.revision;
             }
         }
+    }
+
+    /// A mesh's vertices and indices, the first time it is drawn.
+    fn put_on_card(&mut self, world: &World, id: usize) {
+        if self.meshes[id].buffers.is_some() {
+            return;
+        }
+        let mesh = &world.meshes[id];
+        let vertices = drawn(mesh);
+        let vertices = bytemuck::cast_slice(&vertices);
+        let indices = bytemuck::cast_slice(&mesh.indices);
+        let pulled = (!mesh.pulled.is_empty())
+            .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
+        self.meshes[id].buffers = Some((
+            filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
+            filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
+            pulled,
+        ));
     }
 
     /// The tiles of broken rock that are asked for, put on the card: made as they are come near, so
@@ -1595,19 +1633,7 @@ impl Renderer {
             self.mirror = Some(self.make_mirror(small));
         }
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
-            if self.meshes[run.mesh].buffers.is_none() {
-                let mesh = &world.meshes[run.mesh];
-                let vertices = drawn(mesh);
-                let vertices = bytemuck::cast_slice(&vertices);
-                let indices = bytemuck::cast_slice(&mesh.indices);
-                let pulled = (!mesh.pulled.is_empty())
-                    .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
-                self.meshes[run.mesh].buffers = Some((
-                    filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
-                    filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
-                    pulled,
-                ));
-            }
+            self.put_on_card(world, run.mesh);
         }
         self.make_crags(world, visible.iter().chain(casters.iter().flatten()).filter_map(|r| r.crag));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
@@ -1616,6 +1642,8 @@ impl Renderer {
             self.instances = buffer(&self.device, (bytes.len() as u64).next_power_of_two(), usage);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
+        self.plan_bounce(world, eye, target - eye, sky_light);
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
@@ -1628,7 +1656,6 @@ impl Renderer {
             let far = 1.0e9;
             lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
         }
-        let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);
         if open_again {
@@ -1758,6 +1785,7 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
+        self.encode_bounce(&mut encoder, world, clock.map(|c| c.counts(5)));
         let Some(glass) = &self.mirror else { return };
         if mirroring {
             let (onto, resolve) = match &glass.many {
@@ -1785,6 +1813,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, &bound.mirrored, &[]);
             pass.set_bind_group(1, &bound.plain, &[]);
+            pass.set_bind_group(2, self.bounce.group(), &[]);
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -1824,6 +1853,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, &bound.frame, &[]);
             pass.set_bind_group(1, &bound.plain, &[]);
+            pass.set_bind_group(2, self.bounce.group(), &[]);
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -2060,7 +2090,7 @@ impl Renderer {
         let ms = started.elapsed().as_secs_f32() * 1000.0 / frames as f32;
         let mut parts = vec![("cpu", cpu)];
         if let Some(far) = far {
-            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4])]);
+            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4]), ("bounce", passes[5])]);
         }
         (self.stats, ms, parts)
     }
@@ -2079,6 +2109,7 @@ impl Renderer {
     /// A picture at its own size, drawn as a window does, by a renderer of 4 samples.
     pub(crate) fn capture_as_window(&mut self, world: &World, width: u32, height: u32) -> RgbaImage {
         self.fit(world);
+        self.bounce.settle = true;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out = target(&self.device, (width, height), self.format, usage);
         let (color, depth) = (self.color_view(width, height), self.depth_view(width, height));
@@ -2107,6 +2138,7 @@ impl Renderer {
 
     /// Draw with no window and bring the pixels back.
     pub fn capture(&mut self, world: &World, width: u32, height: u32) -> Frame {
+        self.bounce.settle = true;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let color = target(&self.device, (width, height), self.format, usage);
         let ids = self.id_target(width, height);

@@ -473,22 +473,28 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
             }
         }
     }
-    // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
-    // and leaves and grass, which do not roof anything, are as open as what is over them.
-    if frame.lamp_count.y == 0u {  // not on low graphics
+    // what has come off other things, or in at a door (bounce.wgsl)
+    let thrown = bounced(pos, normal, view);
+    // where that is not known, under a roof little of the sky gets in. A wall is asked a step out from
+    // itself, past the eaves, and leaves and grass, which do not roof anything, are as open as what is
+    // over them.
+    if thrown.w < 1.0 && frame.lamp_count.y == 0u {  // not on low graphics
         let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
         sky_share *= mix(INDOORS, 1.0, overhead);
     }
+    let open = around;
+    around = mix(around * sky_share, thrown.rgb * eased(thrown.rgb), thrown.w);
+    sky_share = clamp(dot(around, vec3f(1.0)) / max(dot(open, vec3f(1.0)), 0.0001), 0.0, 1.0);
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
         // surface is smooth
         let soft = mix(0.03, 1.0, rough);
         let up = smoothstep(-soft, soft, reflect(-view, normal).y);
-        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), around, rough * rough);
+        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), open, rough * rough);
         let low = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
         back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
     }
-    return albedo * (sun + around * sky_share + lamps) + back;
+    return albedo * (sun + around + lamps) + back;
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how

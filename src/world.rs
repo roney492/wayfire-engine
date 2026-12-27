@@ -265,7 +265,8 @@ pub struct Lamp {
     pub reach: f32,
     /// The low and the high corner of the room.
     pub room: [Vec3; 2],
-    /// The share of the sky's light that gets into the room, 0 to 1.
+    /// The share of the sky's light that gets into the room, 0 to 1, where what comes in is not worked
+    /// out: on low graphics, and with `Quality::bounce` off.
     pub sky: f32,
 }
 

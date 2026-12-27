@@ -42,7 +42,8 @@ pub struct Quality {
 
 impl Default for Quality {
     fn default() -> Quality {
-        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0, bounce: true }
+        // a phone has no frames to spare for it
+        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android") }
     }
 }
 

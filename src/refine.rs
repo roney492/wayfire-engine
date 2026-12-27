@@ -8,11 +8,11 @@ use rapier3d::glamx::{Vec2, Vec3};
 use crate::world::Pulled;
 use crate::{Skin, Vertex, World};
 
-type Pull = ([usize; 4], [f32; 4]);
+pub(crate) type Pull = ([usize; 4], [f32; 4]);
 /// Where a vertex is, to the bit: a seam of the picture has two at one place.
-type Place = [u32; 3];
+pub(crate) type Place = [u32; 3];
 
-fn place(v: &Vertex) -> Place {
+pub(crate) fn place(v: &Vertex) -> Place {
     v.pos.map(|x| (x + 0.0).to_bits())
 }
 

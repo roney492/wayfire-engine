@@ -97,7 +97,7 @@ Godot's physics and Rapier differ: tune weights, friction and pushes here rather
 
 | Godot | Wayfire |
 |---|---|
-| `Control`, themes, containers | draw every step: `draw_rect`, `draw_round_rect`, `draw_border`, `draw_text`, `draw_image` on a screen 720 units high. No widgets, focus, text wrapping, text fields or fonts of your own: a pad menu is your own index |
+| `Control`, themes, containers | draw every step: `draw_rect`, `draw_round_rect`, `draw_border`, `draw_text`, `draw_image` on a screen 720 units high. `button`, `toggle` and `slider` are the only widgets (mouse and pad). No containers, text wrapping, text fields or fonts of your own |
 | `InputMap` | `controls.forward`, `jump` and the like for moving; your own list of key names with `pressed` and `held`; `mouse`, `wheel`, `left_stick`, `right_stick`. No "just released", analogue triggers, typed characters or vibration. `Escape` closes the window unless `keeps_escape`; `F8` is the bug key (`bug_key`) |
 | `AudioStreamPlayer`, `3D` | `add_sound`, `play(name, at, volume)`, `play_varied`, `set_loop`. Volume is 0 to 1, not decibels (`db_to_linear`); a sound is placed by left, right and distance only. A one-shot cannot be stopped |
 | audio buses | `audio.volumes`: all, effects, ambience, music. No effects or reverb. Music that never stops is a `set_loop` (`audio.music` leaves quiet between pieces) |

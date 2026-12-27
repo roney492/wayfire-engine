@@ -77,7 +77,7 @@ impl Watch {
                         continue;
                     }
                     let into = floor.model.inverse();
-                    let Some(triangles) = self.triangles(world, floor.mesh) else { continue };
+                    let Some(triangles) = self.solids.triangles(world, floor.mesh) else { continue };
                     let under = |p: &Vec3| {
                         let ray = Ray::new(into.transform_point3(*p + Vec3::Y * OVER), into.transform_vector3(Vec3::NEG_Y));
                         let hit = triangles.cast_ray_and_get_normal(&Pose::IDENTITY, &ray, OVER, false);

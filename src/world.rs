@@ -29,6 +29,7 @@ mod damage;
 mod furnish;
 mod hold;
 mod ladder;
+mod kept;
 mod map;
 pub use map::MapView;
 mod mover;
@@ -883,6 +884,8 @@ pub struct World {
     /// What the last `bench` took, for `expect`; not in the fingerprint, as it differs every run.
     pub(crate) timed: Vec<(&'static str, f32)>,
     hands: hold::Hands,
+    /// What is held or worn and must be kept out of everything: kept.rs.
+    pub(crate) kept: kept::Kept,
     cars: car::Cars,
     /// What shots have done: damage.rs.
     harm: damage::Harm,

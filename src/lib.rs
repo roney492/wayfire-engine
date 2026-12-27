@@ -74,7 +74,7 @@ pub use skin::{Bone, Clip, Skin};
 pub use skins::Sunk;
 pub use wrists::Wrist;
 pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
-pub use handover::Handover;
+pub use handover::{Handover, Steady};
 pub use lay::{Felt, Given};
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, Tops, reach_round, rest_on};

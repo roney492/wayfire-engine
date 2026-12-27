@@ -139,7 +139,79 @@ pub(super) fn reaches(hip: Vec3, to: Vec3, (upper, lower): (f32, f32), pole: Vec
     (hip + along * near + aside * (upper * upper - near * near).max(0.0).sqrt(), hip + along * far)
 }
 
+/// How far a foot is held from where its pose has it, in metres, before they step on to the other; and
+/// how much of that is left a step later in one that is let go of, and how high it is lifted for it.
+const STRIDE: f32 = 0.14;
+const LEFT: f32 = 0.8;
+const PICKED: f32 = 0.3;
+
+/// The feet of one who shuffles about (`World::hold_feet`): where each was seen, and how far that was
+/// from where its pose had it, at the last step and the one before; and which of them they stand on.
+#[derive(Default)]
+pub(crate) struct Shuffle {
+    frame: u64,
+    now: (Vec<(Vec3, Vec3)>, usize),
+    before: (Vec<(Vec3, Vec3)>, usize),
+}
+
 impl World {
+    /// For one who goes to and fro in short steps, as a fighter does who circles, comes on and stops: a walk
+    /// that is no more than begun carries its feet over the ground. The one they stand on is held where it
+    /// is, whatever `moves` does with it, until the other is the lower one or it is `STRIDE` behind; that one
+    /// is lifted back to its pose. To be asked of a walker before `put_feet_down`, with the same.
+    pub fn hold_feet(&mut self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
+        let level = |v: Vec3| Vec3::new(v.x, 0.0, v.z);
+        let mut feet = self.shuffles.remove(name).unwrap_or_default();
+        if feet.frame != self.frame {
+            feet.before = if feet.frame + 1 == self.frame { std::mem::take(&mut feet.now) } else { Default::default() };
+            feet.frame = self.frame;
+        }
+        let into = at.inverse();
+        let joints: Vec<[Vec3; 3]> =
+            legs.iter().map(|leg| std::array::from_fn(|k| (at * moves[leg.bones[k]]).transform_point3(leg.joints[k]))).collect();
+        let high: Vec<f32> = legs.iter().zip(&joints).map(|(leg, j)| into.transform_point3(j[2]).y - leg.joints[2].y).collect();
+        let (was, mut on) = std::mem::take(&mut feet.before);
+        // how far each would be from its pose if it stayed where it was seen
+        let stays: Vec<Vec3> = joints.iter().enumerate().map(|(k, j)| was.get(k).map_or(Vec3::ZERO, |w| level(w.0 - j[2]))).collect();
+        let known = was.len() == legs.len() && stays.iter().all(|s| s.length() < 0.5);
+        let goes = self.walker_motion(name).is_some_and(|m| m.grounded && level(m.velocity).length() > 0.2);
+        // the other foot, if it is well down and has not as far to be held already
+        let next = (0..legs.len()).filter(|&k| k != on && high[k] < LIFTED).min_by(|&a, &b| high[a].total_cmp(&high[b]));
+        if let Some(k) = next
+            && (high[k] + 0.01 < high[on] || stays[on].length() > STRIDE)
+            && stays[k].length() < STRIDE
+        {
+            on = k;
+        }
+        let off = |k: usize| match known {
+            false => Vec3::ZERO,
+            // (legs that turn right about leave it further behind than that: it is not there at once)
+            true if goes && k == on && high[k] < LIFTED => stays[k] * (STRIDE / stays[k].length().max(STRIDE)).max(LEFT),
+            true => was[k].1 * LEFT,
+        };
+        let offs: Vec<Vec3> = (0..legs.len()).map(off).collect();
+        feet.now = (joints.iter().zip(&offs).map(|(j, &off)| (j[2] + off, off)).collect(), on);
+        feet.before = (was, on);
+        self.shuffles.insert(name.into(), feet);
+        for (k, (leg, &[hip, knee, ankle])) in legs.iter().zip(&joints).enumerate() {
+            if offs[k].length() < 1e-4 {
+                continue;
+            }
+            let up = if goes && k == on { 0.0 } else { offs[k].length() * PICKED };
+            let line = hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared().max(1e-6));
+            let ahead = Quat::from_mat4(&at) * Vec3::NEG_Z * 0.01;
+            let (bent, end) = reaches(hip, ankle + offs[k] + Vec3::Y * up, (hip.distance(knee), knee.distance(ankle)), knee - line + ahead);
+            let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
+            let about = |from: Vec3, to: Vec3, turn: Quat| into * Mat4::from_translation(to) * Mat4::from_quat(turn) * Mat4::from_translation(-from) * at;
+            let parts = [about(hip, hip, swung(knee - hip, bent - hip)), about(knee, bent, swung(ankle - knee, end - bent)), about(ankle, end, Quat::IDENTITY)];
+            for (m, &part) in moves.iter_mut().zip(&leg.part) {
+                if part > 0 {
+                    *m = parts[part as usize - 1] * *m;
+                }
+            }
+        }
+    }
+
     /// What `at` stands on, unless that is the ground or nothing: a crate is stood on by who is on it,
     /// and is no step for who is beside it.
     pub(crate) fn stood_on(&self, at: Vec3) -> Option<RigidBodyHandle> {
@@ -547,6 +619,37 @@ mod tests {
             }
             was = Some(moves);
         }
+    }
+
+    /// Carried along with straight legs, as a walk is that has no more than begun, one foot or the other
+    /// stands where it is all the same, and both are back under them when they stop.
+    #[test]
+    fn a_foot_that_is_stood_on_stays_where_it_is_while_the_body_goes_on() {
+        let mut world = World::new();
+        world.add_box("floor", Vec3::new(0.0, -0.5, 0.0), Vec3::new(9.0, 0.5, 9.0), [1.0; 3], false);
+        let (skin, legs) = legged(&mut world);
+        world.add_walker("anna", Vec3::ZERO, 0.0);
+        let mut was: Option<(Vec3, [Vec3; 2])> = None;
+        let (mut went, mut slid) = (0.0, 0.0);
+        for k in 0..150 {
+            // round and to and fro, as in a fight, and then not at all
+            let way = Vec3::new((k as f32 * 0.05).sin(), 0.0, (k as f32 * 0.05).cos());
+            world.steer("anna", Steer { go: if k < 120 { way } else { Vec3::ZERO }, ..Default::default() });
+            world.step(&Input::default());
+            let feet = world.walker_motion("anna").expect("anna").feet;
+            let at = Mat4::from_translation(feet);
+            let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
+            world.hold_feet("anna", &legs, at, &mut moves);
+            let ankles = [3, 6].map(|i| (at * moves[i]).transform_point3(skin.bones[i].rest));
+            if let Some((from, last)) = was.replace((feet, ankles)).filter(|_| k < 120) {
+                let over = |a: Vec3, b: Vec3| Vec2::new(a.x - b.x, a.z - b.z).length();
+                went += over(feet, from);
+                slid += over(ankles[0], last[0]).min(over(ankles[1], last[1]));
+            }
+        }
+        assert!(went > 1.0 && slid < 0.15 * went, "{slid} m slid over {went}");
+        let (feet, ankles) = was.expect("somebody");
+        assert!(ankles.iter().all(|a| (a.x - feet.x).abs() < 0.11 && (a.z - feet.z).abs() < 0.01), "{ankles:?} under {feet}");
     }
 
     /// A foot swung low over ground that rises under it all at once: it is out of the ground in a few

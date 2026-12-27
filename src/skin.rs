@@ -314,6 +314,15 @@ impl Skin {
         world.set_bones(name, moves);
     }
 
+    /// The moves with no joint past what it does, for a game that smooths them over time before `bend`:
+    /// smoothed first and limited after, a limit taking hold would still show as a snap.
+    pub fn jointed(&self, world: &mut World, name: &str, moves: Vec<Mat4>) -> Vec<Mat4> {
+        let off = self.by.inverse();
+        let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * self.by).collect();
+        world.jointed(name, &mut moves);
+        moves.into_iter().map(|m| m * off).collect()
+    }
+
     /// The moves of a pose as they are to be seen on the thing of this name, stood `at` a place: one
     /// who has been struck (`World::flinch`) gives to it, and nobody's joints go past what they do. `bend`
     /// sees to it by itself; a game asks for whatever else goes by the pose, such as what is worn.

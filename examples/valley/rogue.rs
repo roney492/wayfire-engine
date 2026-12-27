@@ -53,7 +53,9 @@ pub fn add(world: &mut World, assets: &Path) -> Result<(), Box<dyn Error>> {
         m.grounded |= world.swimming("player").is_some();
         let toward = |now: f32, to: f32| now + (to.clamp(0.0, 1.0) - now).clamp(-6.0 * DT, 6.0 * DT);
         going = toward(going, m.speed / 1.2);
-        running = toward(running, (m.speed - 2.0) / 2.0);
+        // from the walking speed up, so that who is slowed by what they push does not walk at a run's pace
+        let pace = (m.speed - 1.6) / 2.4;
+        running = toward(running, pace);
         // coming off a bump is not a jump
         airtime = if m.grounded { 0.0 } else { airtime + DT };
         air = toward(air, if airtime > 0.15 { 1.0 } else { 0.0 });
@@ -63,7 +65,7 @@ pub fn add(world: &mut World, assets: &Path) -> Result<(), Box<dyn Error>> {
         // the feet cover the ground they are on. The stride is that of the speed, not of how much of
         // the run shows yet, or the walk is played at a run's pace for a moment and the knees snap
         if m.grounded {
-            let on = DT * m.speed / (WALK + (RUN - WALK) * ((m.speed - 2.0) / 2.0).clamp(0.0, 1.0));
+            let on = DT * m.speed / (WALK + (RUN - WALK) * pace.clamp(0.0, 1.0));
             phase = (phase + if back { -on } else { on }).rem_euclid(1.0);
         }
         let at = |clip: usize, phase: f32| skin.moves(clip, phase * skin.clips[clip].seconds);

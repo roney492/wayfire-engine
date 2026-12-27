@@ -419,7 +419,8 @@ impl World {
         if w.vault.is_none() {
             let aloft = !w.grounded && w.fall < 0.0 && w.fall > FAST;
             let jumps = order.jump && w.grounded;
-            let still = w.grounded && w.speed < 0.3 && flat(order.go) == Vec3::ZERO;
+            // (one that walks light keeps to the terrain, and is not looked under for a rail)
+            let still = !w.light && w.grounded && w.speed < 0.3 && flat(order.go) == Vec3::ZERO;
             if !jumps && !aloft && !still || w.climbing.is_some() || w.loose.0 > 0.0 || self.riding(&w.name).is_some() {
                 return false;
             }
@@ -608,6 +609,24 @@ mod tests {
         world.tumble("player", Vec3::new(1.0, 1.0, -2.0));
         (0..5).for_each(|_| world.step(&NONE));
         assert!(world.vault("player").is_none() && world.tumbling("player").is_some());
+    }
+
+    #[test]
+    fn a_light_walker_standing_on_a_rail_is_not_looked_under() {
+        for light in [false, true] {
+            let mut world = field(|w| fence(w, 1.0));
+            world.add_walker("one", Vec3::new(0.5, 0.0, -2.0), 0.0);
+            if light {
+                world.set_light("one");
+            }
+            let i = world.walkers.iter().position(|w| w.name == "one").expect("added");
+            let body = world.walkers[i].body;
+            world.physics.bodies[body].set_translation(Vec3::new(0.5, 1.175 + STANDS, 1.07), true);
+            world.walkers[i].grounded = true;
+            // a step on which one who stands looks about
+            world.frame = 800 - i as u64;
+            assert_eq!(world.get_over(i, &Steer::default()), !light, "light {light}");
+        }
     }
 
     #[test]

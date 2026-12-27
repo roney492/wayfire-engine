@@ -537,26 +537,13 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 
 ## Where it stands
 
-The goal is to match and then beat Godot and Unreal, one measured row at a time. It is still a young engine:
-behind both on lighting, animation, menus, editor and platforms.
-
-The valley above, on a GTX 1650:
+It is a young engine. The valley above, on a GTX 1650:
 
 | | |
 |---|---|
 | Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
 | Drawn at the start | about 1.2 million triangles, 13-17 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
 | Physics test, nothing drawn | 140 MB committed (27 December) |
-
-Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:
-
-| Committed memory | Wayfire | Godot |
-|---|---|---|
-| Physics test, no window (27 December) | 90 MB | 363 MB |
-| Game in a window (25 December) | 424 MB | 883 MB or more |
-
-Godot has not been measured on the full valley, so the first table is not a comparison. The whole list,
-losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## Next
 

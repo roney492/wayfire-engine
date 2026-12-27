@@ -46,6 +46,19 @@ pub(crate) struct Hands {
     pub(super) dents: Vec<(Option<RigidBodyHandle>, Pose)>,
 }
 
+impl Hands {
+    /// The one-handed tools in somebody's hand, and whose: not one in a swing, which is meant to
+    /// reach what it is swung at and is stopped where it lands.
+    pub(super) fn tools_in_hand(&self) -> Vec<(String, String)> {
+        let still = |h: &&Held| matches!(h.kind, Kind::Hand(_)) && !matches!(h.doing, Doing::Swing(..));
+        self.held.iter().filter(still).map(|h| (h.name.clone(), h.who.clone())).collect()
+    }
+
+    pub(super) fn in_hand(&self, name: &str) -> bool {
+        self.held.iter().any(|h| matches!(h.kind, Kind::Hand(_)) && h.name == name)
+    }
+}
+
 /// How a thing is carried.
 #[derive(Clone, Copy)]
 enum Kind {
@@ -538,7 +551,7 @@ impl World {
 
     /// Whether this collider is part of something in somebody's hands.
     pub(super) fn in_hands(&self, c: &Collider) -> bool {
-        c.parent().is_some_and(|b| self.hands.held.iter().any(|h| h.body == b))
+        car::keep::is_giving(c) || c.parent().is_some_and(|b| self.hands.held.iter().any(|h| h.body == b))
     }
 
     /// Whether a thrown thing is still on its way.
@@ -672,7 +685,19 @@ impl World {
                     part(h.from, h.carried(feet, face), t / LIFT)
                 }
             }
-            Doing::Carry => h.carried(feet, face),
+            Doing::Carry => match h.kind {
+                // a tool carried at the side is turned out of the way of whatever it would go into
+                Kind::Hand(grip) => {
+                    let pose = grip.at_rest(feet, face);
+                    let at = Mat4::from_rotation_translation(pose.rotation, pose.translation);
+                    let away = self.keep_clear(&[&h.name], at, &h.who, grip.ends(pose).0, None);
+                    away.map_or(pose, |by| {
+                        let (_, turn, place) = (by * at).to_scale_rotation_translation();
+                        Pose::from_parts(place, turn)
+                    })
+                }
+                _ => h.carried(feet, face),
+            },
             Doing::Lower(t, to) => {
                 let t = t + DT / slow;
                 if t >= LOWER {

@@ -15,10 +15,43 @@ const TRIES: usize = 6;
 /// What is alive, and what only that meets.
 pub(crate) const LIVING: Group = Group::GROUP_5;
 const UNDER: Group = Group::GROUP_6;
+const GIVING: Group = Group::GROUP_7;
+const LYING: Group = Group::GROUP_8;
 
 /// The groups of a body off its feet.
 pub(in crate::world) fn living_groups() -> InteractionGroups {
     InteractionGroups::new(LOOSE | LIVING, Group::ALL, InteractionTestMode::And)
+}
+
+/// The groups of somebody on their feet who gives to a blow: stopped by what is about, and not by what
+/// they or anybody else on their feet is solid by.
+pub(in crate::world) fn giving_groups() -> InteractionGroups {
+    InteractionGroups::new(GIVING, Group::ALL, InteractionTestMode::And)
+}
+
+/// And of whoever walks.
+pub(in crate::world) fn walking_groups() -> InteractionGroups {
+    InteractionGroups::new(Group::ALL, Group::ALL ^ GIVING, InteractionTestMode::And)
+}
+
+/// What a limb of one who lies there is pushed by: all but the solids of whoever walks. Those have no
+/// end of force, and would press an arm into what it lies against: feet nudge it (`World::walk`).
+pub(in crate::world) fn lying_groups(lies: bool) -> InteractionGroups {
+    InteractionGroups::new(if lies { LYING } else { Group::ALL ^ LYING }, Group::ALL, InteractionTestMode::And)
+}
+
+/// And of whoever walks.
+pub(in crate::world) fn stepping_groups() -> InteractionGroups {
+    InteractionGroups::new(Group::ALL ^ LYING, Group::ALL ^ LYING, InteractionTestMode::And)
+}
+
+/// Whether this is a limb of one who is held, or gives to a blow: nobody's way is barred by it.
+pub(in crate::world) fn is_giving(c: &Collider) -> bool {
+    c.collision_groups().memberships == GIVING
+}
+
+pub(in crate::world) fn is_lying(c: &Collider) -> bool {
+    c.solver_groups().memberships == LYING
 }
 
 /// Whether this is only there to be met: it holds up nothing and has no bulk.
@@ -45,21 +78,26 @@ struct Living {
 }
 
 impl World {
-    /// All that could be in a car: who rides in one is meant to be.
+    /// All that could be in a car: who rides in one is meant to be, and who has hold of a rider.
     fn living(&self) -> Vec<Living> {
-        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none()).map(|(k, w)| Living {
+        let hauls = |name: &str| self.cars.list.iter().flat_map(|c| c.seats.iter().flatten()).any(|r| r.haul.as_ref().is_some_and(|h| h.by == name));
+        // (each limb of one who is limp is a body, and is put out of it by itself)
+        let limp = |name: &str| self.limp(name).is_some();
+        let limbs = self.limp_limbs().map(|(name, body)| Living { name: name.into(), body, walker: None, over: true, held: false });
+        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none() && !hauls(&w.name) && !limp(&w.name)).map(|(k, w)| Living {
             name: w.name.clone(),
             body: w.body,
             walker: Some(k),
             over: w.tumble.is_some(),
             held: w.held && w.tumble.is_none(),
         });
-        let beasts = self.things.iter().filter(|t| !t.bones.is_empty() && self.walker(&t.name).is_none() && self.physics.bodies.get(t.body).is_some_and(|b| !b.is_fixed()));
+        let beasts = self.things.iter().filter(|t| !t.bones.is_empty() && self.walker(&t.name).is_none() && !limp(&t.name) && self.physics.bodies.get(t.body).is_some_and(|b| !b.is_fixed()));
         people
             .chain(beasts.map(|t| {
                 let over = self.flung.iter().any(|f| f.body == t.body);
                 Living { name: t.name.clone(), body: t.body, walker: None, over, held: !over }
             }))
+            .chain(limbs)
             .collect()
     }
 
@@ -71,6 +109,9 @@ impl World {
             let c = &self.physics.colliders[*c];
             (at * c.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY), c.shared_shape().clone())
         };
+        if self.physics.bodies[one.body].user_data & ragdoll::LIMP != 0 {
+            return self.physics.bodies[one.body].colliders().iter().map(solid).collect();
+        }
         let Some(w) = one.walker.map(|k| &self.walkers[k]) else {
             let limbs = self.posed_limbs(usize::MAX).find(|l| l.0 == one.body).map(|l| l.2).unwrap_or_default();
             return limbs.into_iter().map(capsule).chain(self.physics.bodies[one.body].colliders().iter().map(solid)).collect();

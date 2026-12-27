@@ -52,7 +52,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
-| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
+| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things held or worn that go into anything, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native
@@ -336,6 +336,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
+| `vault("anna")` | a jump at something they can get over or on to, a fence, a wall, a log, a roof, is made over it when there is room beyond: a `Step`, `Vault`, `Climb` or `Mantle` by how high it is over their feet and how thick, a `Catch` in the air, a `Perch` when they come down on a rail. The engine takes the body the way; this says how far along they are, where the edge is and where each hand is on the top, for the game to pose. Not with more than 6 kg in the hands |
+| `limbs_in("anna")` | how many metres of what `set_limbs` was told is inside anything firm, the hands they hold on by left out |
 | `climb("anna")` | how they hold it: `limbs`, two hands and two feet, each at a ledge or a knob that stays where it is while the body is hauled past, one on its way at a time |
 | `keep_out_of_ground("anna", &flesh, at, &mut moves)` | whatever the pose, no head, hand, shin or foot of theirs is in a steep slope: the back and the head bend from it, elbows and knees swing clear, hands turn about what they hold. Done to a pose after `put_feet_down`, with one `Flesh::of(&skin, [hips, neck], &[arms and legs])` for each model |
 | `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
@@ -346,6 +348,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
+| `held_by("rod", Some("anna"))`, `worn_by("pack", Some("anna"))`, `keep_clear(&["rod"], at, "anna", grip, None)` | say what a game puts in somebody's hands or on their back, and where it can be without being in anything: bodies and hair, walls, furniture, trees, cars, the ground. The engine's own hand tools are looked after, and a scripted run warns `held` when something is in something |
+| `skin_mesh.lies_on(strap, at, &keep)` | a strap or a belt of your own made to bend as the body under it does |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
 | `Mesh::turned(&rings, square, color)`, `Mesh::sculpted(&clay, blend, cell, color)`, `mesh.part(keep)` | a tub or basin, oval to nearly rectangular; a soft body round a skeleton with its pulls for `Skin::new`; a skinned character's head or hands on their own |
 | `add_spray("shower", mesh, look, spray)`, `set_spray("shower", true)` | drops or puffs let go from one place over and over: a shower, a tap, a kettle's steam |
@@ -524,7 +528,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

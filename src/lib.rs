@@ -37,7 +37,10 @@ mod spray;
 mod fire;
 mod struggle;
 mod touch;
+mod treads;
 mod under;
+mod volley;
+mod solids;
 mod watch;
 mod water;
 mod ways;
@@ -47,10 +50,10 @@ mod world;
 mod wrists;
 
 #[cfg(target_os = "android")]
-pub use android::{AndroidApp, run_android};
+pub use android::{AndroidApp, run_android, run_android_with};
 pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
-pub use front::{Front, logo, use_terminal};
+pub use front::{Front, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
@@ -70,13 +73,15 @@ pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, V
 pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
+pub use treads::{Build, Tread, Treads};
 pub use water::Splash;
 pub use world::shot::{Matter, Struck};
+pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
-    Swim, Terrain, Tumble, Vertex, World,
+    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vault, Vertex, World,
 };
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.

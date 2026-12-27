@@ -126,13 +126,14 @@ struct Drawn {
     piece: [f32; 3],
 }
 
-/// Each vertex with the middle of its piece: what hangs together by its triangles, vertices in one
-/// place being one. A frond, a leaf or a blade of grass is such a piece, and bends as one. The
-/// ground and what has bones bend by other means and are not looked into.
-fn drawn(mesh: &Mesh) -> Vec<Drawn> {
-    let whole = !mesh.chunks.is_empty() || !mesh.pulled.is_empty();
-    let n = mesh.vertices.len();
-    let mut up: Vec<usize> = (0..n).collect();
+/// The piece each vertex is of, by one vertex of it: what hangs together by its triangles, vertices in
+/// one place being one. A frond, a leaf or a blade of grass is such a piece, and bends as one. The
+/// ground and what has bones bend by other means and are not looked into: they have none.
+fn pieces(mesh: &Mesh) -> Vec<u32> {
+    if !mesh.chunks.is_empty() || !mesh.pulled.is_empty() {
+        return Vec::new();
+    }
+    let mut up: Vec<usize> = (0..mesh.vertices.len()).collect();
     fn root(up: &mut [usize], mut i: usize) -> usize {
         while up[i] != i {
             up[i] = up[up[i]];
@@ -140,36 +141,31 @@ fn drawn(mesh: &Mesh) -> Vec<Drawn> {
         }
         i
     }
-    let mut middles = vec![(Vec3::ZERO, 0.0f32); n];
-    if !whole {
-        let mut at = std::collections::HashMap::new();
-        for (i, v) in mesh.vertices.iter().enumerate() {
-            up[i] = *at.entry(v.pos.map(f32::to_bits)).or_insert(i);
-        }
-        for t in mesh.indices.chunks_exact(3) {
-            for k in [1, 2] {
-                let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
-                up[a] = b;
-            }
-        }
-        for (i, v) in mesh.vertices.iter().enumerate() {
-            let r = root(&mut up, i);
-            middles[r].0 += Vec3::from_array(v.pos);
-            middles[r].1 += 1.0;
+    let mut at = std::collections::HashMap::new();
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        up[i] = *at.entry(v.pos.map(f32::to_bits)).or_insert(i);
+    }
+    for t in mesh.indices.chunks_exact(3) {
+        for k in [1, 2] {
+            let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
+            up[a] = b;
         }
     }
-    (0..n)
-        .map(|i| {
-            let vertex = mesh.vertices[i];
-            let piece = if whole {
-                vertex.pos
-            } else {
-                let (sum, count) = middles[root(&mut up, i)];
-                (sum / count).to_array()
-            };
-            Drawn { vertex, piece }
-        })
-        .collect()
+    (0..up.len()).map(|i| root(&mut up, i) as u32).collect()
+}
+
+/// Each vertex with the middle of its piece, or with its own place in a mesh with none.
+fn drawn(mesh: &Mesh, pieces: &[u32]) -> Vec<Drawn> {
+    if pieces.is_empty() {
+        return mesh.vertices.iter().map(|&vertex| Drawn { vertex, piece: vertex.pos }).collect();
+    }
+    let mut middles = vec![(Vec3::ZERO, 0.0f32); pieces.len()];
+    for (v, &r) in mesh.vertices.iter().zip(pieces) {
+        let middle = &mut middles[r as usize];
+        *middle = (middle.0 + Vec3::from_array(v.pos), middle.1 + 1.0);
+    }
+    let piece = |r: u32| (middles[r as usize].0 / middles[r as usize].1).to_array();
+    mesh.vertices.iter().zip(pieces).map(|(&vertex, &r)| Drawn { vertex, piece: piece(r) }).collect()
 }
 
 fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32, f32)>>, eye: Vec3) -> Bodies {
@@ -246,6 +242,8 @@ struct Uploaded {
     /// The heights of its lowest vertex and its highest.
     span: [f32; 2],
     revision: u32,
+    /// Its pieces, found the first time only its vertices change and kept: they hang together as they did.
+    pieces: Option<Vec<u32>>,
     made: u32,
 }
 
@@ -1227,6 +1225,7 @@ impl Renderer {
                     radius: radius(&mesh.vertices),
                     span: span(&mesh.vertices),
                     revision: mesh.revision,
+                    pieces: None,
                     made: mesh.made,
                 });
             } else if self.meshes[i].revision != mesh.revision {
@@ -1234,9 +1233,12 @@ impl Renderer {
                 if self.meshes[i].made != mesh.made {
                     let held = &mut self.meshes[i];
                     (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
+                    held.pieces = None;
                 }
-                if let Some((on_card, ..)) = &self.meshes[i].buffers {
-                    self.queue.write_buffer(on_card, 0, bytemuck::cast_slice(&drawn(mesh)));
+                let held = &mut self.meshes[i];
+                if let Some((on_card, ..)) = &held.buffers {
+                    let pieces = held.pieces.get_or_insert_with(|| pieces(mesh));
+                    self.queue.write_buffer(on_card, 0, bytemuck::cast_slice(&drawn(mesh, pieces)));
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].span = span(&mesh.vertices);
@@ -1254,7 +1256,7 @@ impl Renderer {
             let (device, queue) = (&self.device, &self.queue);
             let crag = self.crags.entry(tile).or_insert_with(|| {
                 let mesh = terrain.near_mesh(tile);
-                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh)), wgpu::BufferUsages::VERTEX);
+                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh, &pieces(&mesh))), wgpu::BufferUsages::VERTEX);
                 let indices = filled(device, queue, bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
                 (0, vertices, indices, mesh.indices.len() as u32)
             });
@@ -1603,7 +1605,7 @@ impl Renderer {
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
             if self.meshes[run.mesh].buffers.is_none() {
                 let mesh = &world.meshes[run.mesh];
-                let vertices = drawn(mesh);
+                let vertices = drawn(mesh, &pieces(mesh));
                 let vertices = bytemuck::cast_slice(&vertices);
                 let indices = bytemuck::cast_slice(&mesh.indices);
                 let pulled = (!mesh.pulled.is_empty())
@@ -2416,7 +2418,7 @@ mod tests {
             let a = i * 2;
             mesh.indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
         }
-        assert!(super::drawn(&mesh).iter().all(|v| (v.piece[0] - 0.45).abs() < 0.001), "one piece");
+        assert!(super::drawn(&mesh, &pieces(&mesh)).iter().all(|v| (v.piece[0] - 0.45).abs() < 0.001), "one piece");
         let mesh = world.add_mesh(mesh);
         world.add_batch(crate::Batch {
             name: "frond".into(),

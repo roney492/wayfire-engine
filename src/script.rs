@@ -757,6 +757,13 @@ fn play_noting(
                     return 2;
                 };
                 say!("value frame={} {name}={got:.3}", world.frame);
+                // of two skins in one another, which parts, and where
+                if let Some((one, other)) = name.split_once(".in.") {
+                    let one = one.split('.').next().unwrap_or(one);
+                    for s in world.skins_in(one, other).iter().filter(|s| s.depth > 0.005).take(16) {
+                        say!("in {one}.{} {other}.{} depth={:.3} at={:.2},{:.2},{:.2}", s.part, s.into, s.depth, s.at.x, s.at.y, s.at.z);
+                    }
+                }
             }
             // a frame at a time, looking again after each
             Step::Until { line, name, op, value, left } => {

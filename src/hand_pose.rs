@@ -1,5 +1,6 @@
 //! Closing a hand round what it holds: each finger's joints are turned until its sides come against
-//! the thing and no further, round a rod that lies across the palm (a haft, a cup) or round a ball.
+//! the thing and no further, round a rod that lies across the palm (a haft, a cup) or round a ball; or
+//! until it lies along whatever is before the palm (`lie_along`, for lay.rs).
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -107,16 +108,25 @@ impl Shape {
         out
     }
 
+    /// Where a dot of finger `f` so turned is.
+    fn turned(&self, f: usize, dot: &Dot, at: &[Vec3; 4], turns: &[Quat; 3]) -> Vec3 {
+        (0..3).fold(dot.at * dot.weights[0], |p, k| p + (at[k] + turns[k] * (dot.at - self.joints[f][k])) * dot.weights[k + 1])
+    }
+
+    /// Whether the skin that closes on things is off `thing` along bone `k` of finger `f` so turned, and
+    /// along those after it.
+    fn clears(&self, f: usize, k: usize, thing: &impl Near, (at, turns): ([Vec3; 4], [Quat; 3])) -> bool {
+        // (every other dot, a few millimetres apart, is enough of what is soft)
+        self.dots[f].iter().filter(|d| d.face && d.bone >= k).step_by(2).all(|d| thing.gap(self.turned(f, d, &at, &turns)) > 0.0005)
+    }
+
     /// How near the skin that closes on things comes to `thing`, or to the bones `also` with that
     /// much flesh, along each bone of finger `f` so turned; and how near any of its skin comes to
     /// `thing`, below zero being in it.
-    fn gaps(&self, f: usize, thing: &Thing, (at, turns): ([Vec3; 4], [Quat; 3]), also: &[(Vec3, Vec3, f32)]) -> ([f32; 3], f32) {
+    fn gaps(&self, f: usize, thing: &impl Near, (at, turns): ([Vec3; 4], [Quat; 3]), also: &[(Vec3, Vec3, f32)]) -> ([f32; 3], f32) {
         let (mut near, mut deepest) = ([0.05f32; 3], 0.05f32);
         for dot in &self.dots[f] {
-            let mut p = dot.at * dot.weights[0];
-            for k in 0..3 {
-                p += (at[k] + turns[k] * (dot.at - self.joints[f][k])) * dot.weights[k + 1];
-            }
+            let p = self.turned(f, dot, &at, &turns);
             let gap = thing.gap(p);
             deepest = deepest.min(gap);
             if dot.face {
@@ -157,8 +167,69 @@ struct Thing {
     radius: f32,
 }
 
-impl Thing {
-    /// How far `p` is from the thing's surface, below zero being in it.
+/// What a hand comes against.
+trait Near {
+    /// How far `p`, from the wrist as the model stands, is from its surface, below zero being in it.
+    fn gap(&self, p: Vec3) -> f32;
+}
+
+/// What stands before a palm, as heights over it: over a grid along the hand and across it, how far out
+/// of the palm the surface is there, and how squarely it faces the palm.
+pub(crate) struct Field {
+    axes: [Vec3; 3],
+    heights: [[(f32, f32); Field::WIDE]; Field::LONG],
+}
+
+impl Field {
+    const LONG: usize = 11;
+    const WIDE: usize = 8;
+    const STEP: f32 = 0.024;
+    /// Where the grid begins, along the hand and across it, from the wrist.
+    const FROM: [f32; 2] = [-0.03, -0.084];
+    /// As far as there is taken to be something where nothing was felt, over an edge as far as beside it.
+    const NONE: f32 = 0.09;
+
+    /// `axes` are the way along the hand, across it and out of its palm; `out` says how far a place is
+    /// out of the surface and which way that faces.
+    pub(crate) fn of(axes: [Vec3; 3], out: impl Fn(Vec3) -> Option<(f32, Vec3)>) -> Field {
+        let mut heights = [[(Field::NONE, 1.0); Field::WIDE]; Field::LONG];
+        for (i, row) in heights.iter_mut().enumerate() {
+            let mut z = 0.0;
+            for (k, height) in row.iter_mut().enumerate() {
+                let foot = axes[0] * (Field::FROM[0] + i as f32 * Field::STEP) + axes[1] * (Field::FROM[1] + k as f32 * Field::STEP);
+                for _ in 0..3 {
+                    let Some((off, way)) = out(foot + axes[2] * z) else { break };
+                    let square = -way.dot(axes[2]);
+                    if square < 0.25 {
+                        z = 0.0;
+                        *height = (Field::NONE, 1.0);
+                        break;
+                    }
+                    z = (z + off / square).clamp(-0.12, Field::NONE);
+                    *height = (z, square);
+                }
+            }
+        }
+        Field { axes, heights }
+    }
+}
+
+impl Near for Field {
+    fn gap(&self, p: Vec3) -> f32 {
+        let place = |k: usize, count: usize| {
+            let at = ((p.dot(self.axes[k]) - Field::FROM[k]) / Field::STEP).clamp(0.0, count as f32 - 1.001);
+            (at as usize, at.fract())
+        };
+        let ((i, u), (k, v)) = (place(0, Field::LONG), place(1, Field::WIDE));
+        let mix = |of: fn(&(f32, f32)) -> f32| {
+            let h = |i: usize, k: usize| of(&self.heights[i][k]);
+            (h(i, k) * (1.0 - v) + h(i, k + 1) * v) * (1.0 - u) + (h(i + 1, k) * (1.0 - v) + h(i + 1, k + 1) * v) * u
+        };
+        (mix(|h| h.0) - p.dot(self.axes[2])) * mix(|h| h.1)
+    }
+}
+
+impl Near for Thing {
     fn gap(&self, p: Vec3) -> f32 {
         let from = p - self.at;
         (from - self.along * from.dot(self.along)).length() - self.radius
@@ -208,6 +279,8 @@ impl Skin {
         let wrist = self.bones[hand].rest;
         let joints = chains.map(|c| c.map(|b| self.bones[b].rest - wrist));
         let at = |i: usize| Vec3::from_array(self.rest[i].pos) - wrist;
+        // (of a whole body, the few vertices that are looked at over and over)
+        let ours: Vec<usize> = (0..self.rest.len()).filter(|&i| self.pulls[i].0.iter().any(|&b| b == hand || chains.iter().flatten().any(|&c| c == b))).collect();
         let pulled = |i: usize, bone: usize| (0..4).filter(|&k| self.pulls[i].0[k] == bone).map(|k| self.pulls[i].1[k]).sum::<f32>();
         let thick = std::array::from_fn(|f| {
             std::array::from_fn(|k| {
@@ -215,7 +288,7 @@ impl Skin {
                 let (way, long) = ((b - a).normalize_or(along), a.distance(b));
                 // the thumb's pad faces across the palm as much as out of it
                 let face = if f == 0 { (palm + across).normalize() } else { palm };
-                let mut out: Vec<f32> = (0..self.rest.len())
+                let mut out: Vec<f32> = ours.iter().copied()
                     .filter(|&i| pulled(i, chains[f][k]) >= 0.5)
                     .filter_map(|i| {
                         let from = at(i) - a;
@@ -245,14 +318,14 @@ impl Skin {
             [knuckle, angle(hinge[f], bones[0], bones[1]), angle(hinge[f], bones[1], bones[2])]
         });
         let turns = [reach.cross(across).normalize_or(palm), reach.cross(palm).normalize_or(across)];
-        let flesh = (0..self.rest.len()).filter(|&i| pulled(i, hand) >= 0.5).map(at).collect();
+        let flesh = ours.iter().copied().filter(|&i| pulled(i, hand) >= 0.5).map(at).collect();
         let dots = std::array::from_fn(|f| {
             let face = if f == 0 { (palm + across).normalize() } else { palm };
             // all that faces what is held, and of the rest the farthest out by bone, by fifth of its
             // length and by eighth of the way round
             let mut found: BTreeMap<(usize, usize, usize), (f32, Dot)> = BTreeMap::new();
             let mut facing = Vec::new();
-            for i in 0..self.rest.len() {
+            for &i in &ours {
                 let [a, b, c, tip] = chains[f].map(|bone| pulled(i, bone));
                 let own = [a, b, c + tip];
                 let total: f32 = own.iter().sum();
@@ -398,6 +471,57 @@ impl Skin {
             pose.thumb = found;
         }
         self.grips.closed.borrow_mut().insert(asked, pose);
+        pose
+    }
+
+    /// How far the flat of a palm is from what is before it, less than nothing being in it.
+    pub(crate) fn palm_gap(&self, side: usize, field: &Field) -> Option<f32> {
+        let shape = self.shape(side)?;
+        let knuckle = shape.knuckles().dot(shape.along);
+        let faces = shape.flesh.iter().filter(|p| p.dot(shape.palm) > 0.0 && (0.0..knuckle).contains(&p.dot(shape.along)));
+        let mut gaps: Vec<f32> = faces.map(|&p| field.gap(p)).collect();
+        gaps.sort_by(f32::total_cmp);
+        // (the ball of the thumb gives a little)
+        gaps.get(gaps.len() / 25).copied()
+    }
+
+    /// The pose of a hand whose palm is on something: each finger and the thumb bent, from lying back a
+    /// little, until they come to lie along it, and no further than a hand at rest where it falls away.
+    pub(crate) fn lie_along(&self, side: usize, field: &Field, from: &HandPose) -> HandPose {
+        let Some(shape) = self.shape(side) else { return *from };
+        const STEP: f32 = 9.0;
+        // the furthest of a joint's angles that leaves it off the surface: by steps, then between two
+        let furthest = |low: f32, high: f32, clear: &dyn Fn(f32) -> bool| {
+            let (mut at, mut next) = (low, low + STEP);
+            while next < high && clear(next) {
+                (at, next) = (next, next + STEP);
+            }
+            let (mut end, mut low) = (next.min(high), at);
+            if clear(end) {
+                return end;
+            }
+            for _ in 0..5 {
+                let middle = (low + end) * 0.5;
+                if clear(middle) { low = middle } else { end = middle }
+            }
+            low
+        };
+        let mut pose = *from;
+        for f in 1..5 {
+            const MOST: [f32; 3] = [40.0, 45.0, 30.0];
+            let mut a = [-18.0, 0.0, 0.0];
+            for k in 0..3 {
+                let clear = |angle: f32| {
+                    let mut next = a;
+                    next[k] = angle;
+                    shape.clears(f, k, field, shape.finger(f, next.map(f32::to_radians)))
+                };
+                a[k] = furthest(a[k], MOST[k], &clear);
+            }
+            pose.bend[f - 1] = a;
+        }
+        let clear = |angle: f32| shape.gaps(0, field, shape.thumb([0.0, angle, 8.0, 8.0].map(f32::to_radians)), &[]).1 > 0.0;
+        pose.thumb = [0.0, furthest(-30.0, 25.0, &clear), 8.0, 8.0];
         pose
     }
 

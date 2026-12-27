@@ -94,7 +94,14 @@ impl Skin {
     /// brought back to what a wrist can do, its fingers with it. Asked again of its own answer this
     /// changes nothing.
     pub fn settle_wrists(&self, moves: &mut [Mat4], limited: bool) -> [Option<Wrist>; 2] {
-        self.wrists.map(|arm| arm.map(|arm| self.settle(arm, moves, limited)))
+        self.wrists.map(|arm| arm.map(|arm| {
+            let turned = self.settle(arm, moves, limited);
+            if limited && turned.over > 0.0 {
+                // a hand brought back by its bend has rolled a little with it
+                self.settle(arm, moves, true);
+            }
+            turned
+        }))
     }
 
     fn settle(&self, arm: Arm, moves: &mut [Mat4], limited: bool) -> Wrist {

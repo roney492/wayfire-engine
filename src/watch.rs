@@ -9,12 +9,10 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rapier3d::glamx::{Mat4, Vec3};
-use rapier3d::parry::query::intersection_test;
-use rapier3d::parry::shape::{Capsule, TriMesh};
-use rapier3d::prelude::Pose;
 
 use crate::body::{Kind, Part, bent, deep, limb, overlap};
 use crate::render::model_of;
+use crate::solids::Solids;
 use crate::{Look, World};
 
 mod gait;
@@ -60,17 +58,6 @@ const SPOT: f32 = 0.6;
 const UNDER: f32 = 1.0;
 /// Boxes this far apart, in metres, are of what does not meet, whatever is lost in rounding.
 const CLEAR: f32 = 0.001;
-/// Scenery is filed by squares of ground of this side.
-const CELL: f32 = 4.0;
-
-/// A mesh as it is measured: its box, and its triangles once something is near it.
-struct Shape {
-    revision: u32,
-    low: Vec3,
-    high: Vec3,
-    triangles: Option<Option<TriMesh>>,
-}
-
 /// How one walker is getting on towards `to`: the nearest they have come and when, and where they
 /// were when last seen to be going anywhere.
 struct Going {
@@ -83,11 +70,7 @@ struct Going {
 
 #[derive(Default)]
 pub(crate) struct Watch {
-    /// By mesh, none for one not measured yet.
-    shapes: Vec<Option<Shape>>,
-    /// Which (batch, instance) reach into each square, and how many batches and changes there were.
-    scenery: HashMap<(i32, i32), Vec<(usize, usize)>>,
-    filed: (usize, u64),
+    solids: Solids,
     going: HashMap<String, Going>,
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
@@ -143,6 +126,21 @@ impl Watch {
         self.notice(world, &mut out);
         // after `notice`, which knows when the script has just moved things
         self.gait(world, self.notice.quiet(world.frame), &mut out);
+        out
+    }
+
+    /// What somebody holds or wears that is inside something: told once of each pair. Looked for
+    /// apart from `step`, since it files what it needs in the world.
+    pub(crate) fn held(&mut self, world: &mut World) -> Vec<Warning> {
+        let mut out = Vec::new();
+        if world.paused || world.frame % EVERY != 0 {
+            return out;
+        }
+        for (thing, what, depth, at) in world.held_in() {
+            if !world.allowed("held", &what) && self.told.insert(("held", thing.clone(), what.clone())) {
+                out.push(("held", format!("a={thing} b={what} depth={depth:.3} at={:.1},{:.1},{:.1}", at.x, at.y, at.z)));
+            }
+        }
         out
     }
 
@@ -268,112 +266,8 @@ impl Watch {
         }
     }
 
-    fn shape(&mut self, world: &World, mesh: usize) -> &mut Shape {
-        let source = &world.meshes[mesh];
-        let fresh = || {
-            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-            for v in &source.vertices {
-                low = low.min(Vec3::from_array(v.pos));
-                high = high.max(Vec3::from_array(v.pos));
-            }
-            Shape { revision: source.revision, low, high, triangles: None }
-        };
-        if self.shapes.len() <= mesh {
-            self.shapes.resize_with(world.meshes.len(), || None);
-        }
-        let shape = &mut self.shapes[mesh];
-        if shape.as_ref().is_none_or(|s| s.revision != source.revision) {
-            *shape = Some(fresh());
-        }
-        shape.as_mut().expect("just measured")
-    }
-
-    /// The triangles of a mesh, made the first time something is near it.
-    fn triangles(&mut self, world: &World, mesh: usize) -> Option<&TriMesh> {
-        let source = &world.meshes[mesh];
-        let made = || {
-            let points = source.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
-            let faces = source.indices.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect();
-            TriMesh::new(points, faces).ok()
-        };
-        self.shape(world, mesh).triangles.get_or_insert_with(made).as_ref()
-    }
-
-    /// Whether any triangle of the mesh, drawn at `model`, passes into one of the capsules.
-    fn meets(&mut self, world: &World, mesh: usize, model: Mat4, body: &[(Vec3, Vec3, f32)]) -> bool {
-        let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
-        let widest = scale[0].max(scale[1]).max(scale[2]);
-        // put away
-        if scale[0].min(scale[1]).min(scale[2]) < 1e-4 {
-            return false;
-        }
-        let into = model.inverse();
-        let shape = self.shape(world, mesh);
-        let (from, to) = (shape.low, shape.high);
-        for &(a, b, radius) in body {
-            let (a, b, radius) = (into.transform_point3(a), into.transform_point3(b), radius / widest);
-            if (a.min(b) - radius).cmpgt(to).any() || (a.max(b) + radius).cmplt(from).any() {
-                continue;
-            }
-            let Some(triangles) = self.triangles(world, mesh) else { return false };
-            let limb = Capsule::new(a, b, radius);
-            if intersection_test(&Pose::IDENTITY, triangles, &Pose::IDENTITY, &limb).is_ok_and(|hit| hit.intersecting) {
-                return true;
-            }
-        }
-        false
-    }
-
-    /// The box a drawn mesh takes up in the world.
-    fn takes_up(&mut self, world: &World, mesh: usize, model: Mat4) -> (Vec3, Vec3) {
-        let shape = self.shape(world, mesh);
-        let (middle, half) = ((shape.low + shape.high) * 0.5, (shape.high - shape.low) * 0.5);
-        let at = model.transform_point3(middle);
-        let reach = model.x_axis.truncate().abs() * half.x
-            + model.y_axis.truncate().abs() * half.y
-            + model.z_axis.truncate().abs() * half.z;
-        (at - reach, at + reach)
-    }
-
-    /// Which (batch, instance) may reach into the box.
-    fn scenery_near(&self, world: &World, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
-        let square = |v: f32| (v / CELL).floor() as i32;
-        let mut near = BTreeSet::new();
-        for x in square(low.x)..=square(high.x) {
-            for z in square(low.z)..=square(high.z) {
-                near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
-            }
-        }
-        // a batch moved since it was filed may have lost copies
-        near.retain(|&(b, i)| i < world.batches[b].instances.len());
-        near
-    }
-
     fn through(&mut self, world: &World, out: &mut Vec<Warning>) {
-        let now = (world.batches.len(), world.scenery.version);
-        if self.filed != now {
-            self.filed = now;
-            self.scenery.clear();
-            for (b, batch) in world.batches.iter().enumerate() {
-                if world.gives_way(&batch.name, batch.look) || batch.look.clear() || matches!(batch.look, Look::Weed | Look::Fish | Look::Smoke) {
-                    continue;
-                }
-                // what flies about, and what shots leave, is not in anyone's way
-                if batch.name.starts_with("shot_") || world.sprays.iter().any(|s| s.name == batch.name) {
-                    continue;
-                }
-                let Some(&(mesh, _)) = batch.levels.first() else { continue };
-                for (i, &model) in batch.instances.iter().enumerate() {
-                    let (low, high) = self.takes_up(world, mesh, model);
-                    let square = |v: f32| (v / CELL).floor() as i32;
-                    for x in square(low.x)..=square(high.x) {
-                        for z in square(low.z)..=square(high.z) {
-                            self.scenery.entry((x, z)).or_default().push((b, i));
-                        }
-                    }
-                }
-            }
-        }
+        self.solids.file(world);
         // every thing somebody may be in, with the box it takes up, found once for all of them
         let mut things = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
@@ -386,7 +280,7 @@ impl Watch {
                 continue;
             }
             let model = model_of(world, i);
-            things.push((thing, model, self.takes_up(world, thing.mesh, model)));
+            things.push((thing, model, self.solids.takes_up(world, thing.mesh, model)));
         }
         for person in world.people() {
             let body: Vec<_> = if person.held || !person.limbs.is_empty() {
@@ -401,14 +295,14 @@ impl Watch {
             // whoever is on a ladder goes between its rails to step off its top
             let ladder = world.on_ladder(person.name);
             for &(thing, model, takes_up) in &things {
-                if ladder != Some(thing.name.as_str()) && !apart(takes_up) && self.meets(world, thing.mesh, model, &body) {
+                if ladder != Some(thing.name.as_str()) && !apart(takes_up) && self.solids.meets(world, thing.mesh, model, &body) {
                     found.push(thing.name.as_str());
                 }
             }
-            for (b, i) in self.scenery_near(world, low, high) {
+            for (b, i) in self.solids.near(world, low, high) {
                 let batch = &world.batches[b];
                 let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
-                if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
+                if !batch.look.clear() && !apart(self.solids.takes_up(world, mesh, model)) && self.solids.meets(world, mesh, model, &body) {
                     found.push(batch.name.as_str());
                 }
             }
@@ -424,11 +318,11 @@ impl Watch {
 }
 
 /// A skinned character as posed: each part's capsule in the world, none for a part put away.
-struct Body<'a> {
-    name: &'a str,
-    thing: usize,
-    parts: &'a [Part],
-    at: Vec<Option<(Vec3, Vec3, f32)>>,
+pub(crate) struct Body<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) thing: usize,
+    pub(crate) parts: &'a [Part],
+    pub(crate) at: Vec<Option<(Vec3, Vec3, f32)>>,
 }
 
 /// A thing as it is drawn now.
@@ -471,7 +365,7 @@ fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceC
 }
 
 /// Every skinned thing that has been posed by `set_bones`.
-fn posed(world: &World) -> Vec<Body<'_>> {
+pub(crate) fn posed(world: &World) -> Vec<Body<'_>> {
     let mut bodies = Vec::new();
     for (i, thing) in world.things.iter().enumerate() {
         let parts = &world.meshes[thing.mesh].parts;
@@ -582,7 +476,7 @@ impl Watch {
                 continue;
             }
             let model = model_of(world, i);
-            let takes_up = self.takes_up(world, thing.mesh, model);
+            let takes_up = self.solids.takes_up(world, thing.mesh, model);
             let stays = world.physics.bodies[thing.body].is_fixed();
             drawn.push(Drawn { name: &thing.name, mesh: thing.mesh, model, takes_up, stays });
         }
@@ -599,21 +493,23 @@ impl Watch {
         let (low, high) = (a.min(b) - radius, a.max(b) + radius);
         let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
-        for (batch, i) in self.scenery_near(world, low, high) {
+        for (batch, i) in self.solids.near(world, low, high) {
             let batch = &world.batches[batch];
             let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
-            near.push((batch.name.as_str(), mesh, model));
+            if !batch.look.clear() {
+                near.push((batch.name.as_str(), mesh, model));
+            }
         }
         for (what, mesh, model) in near {
             let told = self.told.contains(&("body", name.into(), what.into()));
-            if told || allowed(what) || !self.meets(world, mesh, model, &[(a, b, radius - may)]) {
+            if told || allowed(what) || !self.solids.meets(world, mesh, model, &[(a, b, radius - may)]) {
                 continue;
             }
             // how much thinner it must be to miss
             let (mut deep, mut clear) = (may, radius);
             for _ in 0..4 {
                 let half = (deep + clear) * 0.5;
-                if self.meets(world, mesh, model, &[(a, b, radius - half)]) {
+                if self.solids.meets(world, mesh, model, &[(a, b, radius - half)]) {
                     deep = half;
                 } else {
                     clear = half;
@@ -635,6 +531,7 @@ mod tests {
     use super::*;
     use crate::world::Pulled;
     use crate::{Batch, ColliderBuilder, Mesh, SharedShape, Steer, Terrain, run_script};
+    use rapier3d::prelude::Pose;
 
     fn flat() -> World {
         let mut world = World::new();

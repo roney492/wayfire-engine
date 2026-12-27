@@ -38,6 +38,7 @@ mod fire;
 mod struggle;
 mod touch;
 mod under;
+mod solids;
 mod watch;
 mod water;
 mod ways;

@@ -52,7 +52,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |
 | 👁️ **Sight in words** | `look` says what is on screen, and why something is not; `stats` says what a frame costs |
 | 🚨 **Clip detection** | Reports the player or a loose thing staying more than 3 cm inside something |
-| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
+| 🧐 **A second pair of eyes** | Scripted runs warn of what a player would see: hands and heads through bodies and things, things held or worn that go into anything, things that pop in or out, jump or float, people stuck or standing in bushes, with no code in the game |
 | 🔁 **Repeatable** | The same script gives the same result, shown by a fingerprint of what a player would see and hear, and of what the game reports |
 
 ## AI-native
@@ -346,6 +346,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
 | `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
+| `held_by("rod", Some("anna"))`, `worn_by("pack", Some("anna"))`, `keep_clear(&["rod"], at, "anna", grip, None)` | say what a game puts in somebody's hands or on their back, and where it can be without being in anything: bodies and hair, walls, furniture, trees, cars, the ground. The engine's own hand tools are looked after, and a scripted run warns `held` when something is in something |
+| `skin_mesh.lies_on(strap, at, &keep)` | a strap or a belt of your own made to bend as the body under it does |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
 | `Mesh::turned(&rings, square, color)`, `Mesh::sculpted(&clay, blend, cell, color)`, `mesh.part(keep)` | a tub or basin, oval to nearly rectangular; a soft body round a skeleton with its pulls for `Skin::new`; a skinned character's head or hands on their own |
 | `add_spray("shower", mesh, look, spray)`, `set_spray("shower", true)` | drops or puffs let go from one place over and over: a shower, a tap, a kettle's steam |

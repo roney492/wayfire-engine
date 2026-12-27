@@ -115,7 +115,7 @@ impl Watch {
         let model = model_of(world, thing);
         let thin = [model.x_axis, model.y_axis, model.z_axis].iter().any(|a| a.truncate().length() < 1e-4);
         (!thin).then(|| {
-            let (low, high) = self.takes_up(world, world.things[thing].mesh, model);
+            let (low, high) = self.solids.takes_up(world, world.things[thing].mesh, model);
             ((low + high) * 0.5, high - low)
         })
     }
@@ -213,9 +213,9 @@ impl Watch {
         });
         let mut near: Vec<(usize, Mat4)> = things.map(|(i, t)| (t.mesh, model_of(world, i))).collect();
         let (from, to) = (low - UNDER, high + UNDER);
-        near.extend(self.scenery_near(world, from, to).into_iter().map(|(b, i)| (world.batches[b].levels[0].0, world.batches[b].instances[i])));
+        near.extend(self.solids.near(world, from, to).into_iter().map(|(b, i)| (world.batches[b].levels[0].0, world.batches[b].instances[i])));
         near.retain(|&(mesh, model)| {
-            let (a, b) = self.takes_up(world, mesh, model);
+            let (a, b) = self.solids.takes_up(world, mesh, model);
             let same = (a - low).abs().max_element() < SAME && (b - high).abs().max_element() < SAME;
             !same && from.cmple(b).all() && to.cmpge(a).all()
         });
@@ -242,7 +242,7 @@ impl Watch {
 
     /// Whether a ray from `from` along `way` meets the mesh as drawn within `far`.
     fn hit(&mut self, world: &World, mesh: usize, model: Mat4, from: Vec3, way: Vec3, far: f32) -> bool {
-        let (low, high) = self.takes_up(world, mesh, model);
+        let (low, high) = self.solids.takes_up(world, mesh, model);
         let to = from + way * far;
         if from.min(to).cmpgt(high).any() || from.max(to).cmplt(low).any() {
             return false;
@@ -250,7 +250,7 @@ impl Watch {
         let into = model.inverse();
         // the ray's own length carries the model's size, so `far` needs no scaling
         let ray = Ray::new(into.transform_point3(from), into.transform_vector3(way));
-        self.triangles(world, mesh).is_some_and(|t| t.cast_ray(&Pose::IDENTITY, &ray, far, false).is_some())
+        self.solids.triangles(world, mesh).is_some_and(|t| t.cast_ray(&Pose::IDENTITY, &ray, far, false).is_some())
     }
 
     /// Things the game has placed, and posed bodies, that are at rest with nothing under them.
@@ -372,7 +372,7 @@ impl Watch {
                     if (root.x - middle.x).abs() > 3.0 || (root.z - middle.z).abs() > 3.0 {
                         continue;
                     }
-                    let (low, high) = self.takes_up(world, mesh, model);
+                    let (low, high) = self.solids.takes_up(world, mesh, model);
                     let size = high - low;
                     let centre = (low + high) * 0.5;
                     let off = Vec3::new(middle.x - centre.x, 0.0, middle.z - centre.z).length();

@@ -16,6 +16,7 @@ const TRIES: usize = 6;
 pub(crate) const LIVING: Group = Group::GROUP_5;
 const UNDER: Group = Group::GROUP_6;
 const GIVING: Group = Group::GROUP_7;
+const LYING: Group = Group::GROUP_8;
 
 /// The groups of a body off its feet.
 pub(in crate::world) fn living_groups() -> InteractionGroups {
@@ -31,6 +32,26 @@ pub(in crate::world) fn giving_groups() -> InteractionGroups {
 /// And of whoever walks.
 pub(in crate::world) fn walking_groups() -> InteractionGroups {
     InteractionGroups::new(Group::ALL, Group::ALL ^ GIVING, InteractionTestMode::And)
+}
+
+/// What a limb of one who lies there is pushed by: all but the solids of whoever walks. Those have no
+/// end of force, and would press an arm into what it lies against: feet nudge it (`World::walk`).
+pub(in crate::world) fn lying_groups(lies: bool) -> InteractionGroups {
+    InteractionGroups::new(if lies { LYING } else { Group::ALL ^ LYING }, Group::ALL, InteractionTestMode::And)
+}
+
+/// And of whoever walks.
+pub(in crate::world) fn stepping_groups() -> InteractionGroups {
+    InteractionGroups::new(Group::ALL ^ LYING, Group::ALL ^ LYING, InteractionTestMode::And)
+}
+
+/// Whether this is a limb of one who is held, or gives to a blow: nobody's way is barred by it.
+pub(in crate::world) fn is_giving(c: &Collider) -> bool {
+    c.collision_groups().memberships == GIVING
+}
+
+pub(in crate::world) fn is_lying(c: &Collider) -> bool {
+    c.solver_groups().memberships == LYING
 }
 
 /// Whether this is only there to be met: it holds up nothing and has no bulk.

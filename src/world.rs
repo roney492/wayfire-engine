@@ -35,6 +35,7 @@ mod road;
 pub(crate) mod stand;
 mod swim;
 pub use climb::{Climb, Grip};
+pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
@@ -74,6 +75,8 @@ const WAKE: u64 = 72;
 const POSED_LIMBS: usize = 14;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
 const CLIP_FRAMES: u32 = 3;
+/// The most a walker's feet push each limb of one who is limp by, newtons.
+const NUDGE: f32 = 200.0;
 /// A loose thing whose contact pushes this much harder than a frame ago, over its mass, was struck.
 /// Things put down a few centimetres up, as a stack is, settle at about 1.1.
 const HIT_SPEED: f32 = 1.3;
@@ -1575,6 +1578,7 @@ impl World {
         let shape = ColliderBuilder::capsule_y(half, radius)
             .active_collision_types(ActiveCollisionTypes::all())
             .collision_groups(car::keep::walking_groups())
+            .solver_groups(car::keep::stepping_groups())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
@@ -2574,10 +2578,16 @@ impl World {
                 && beside.iter().all(|(other, ..)| *other != c)
                 && inside.iter().all(|(other, _)| *other != c)
                 && (own.is_none() || collider.parent() != own)
+                && !car::keep::is_giving(collider)
         };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
         // (only wading: on dry ground the lift is left in, or a step up onto a floor is missed)
         let asked = if depth > 0.0 { desired - lift } else { desired };
+        // whoever lies in the way is stepped over, as a stair is
+        let reach = shape.compute_aabb(&pose).loosened(0.3);
+        if let Some(step) = &mut controller.autostep {
+            step.include_dynamic_bodies = queries.intersect_aabb_conservative(reach).any(|(_, c)| car::keep::is_lying(c));
+        }
         let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, asked, |hit| hits.push(hit));
         moved.translation += lift;
         // what never moves is not gone any further into
@@ -2603,7 +2613,18 @@ impl World {
         // a door away: it stops against them, so its swing is put back.
         let hinges = if wish == Vec3::ZERO { self.hinges.as_slice() } else { &[] };
         let swinging: Vec<_> = hinges.iter().map(|h| (h.body, queries.bodies[h.body].angvel())).collect();
+        // (one who lies there is nudged by their feet, and no harder than legs are)
+        let around = queries.as_ref();
+        let near = around.intersect_aabb_conservative(reach).filter_map(|(_, c)| c.parent());
+        let limp = near.map(|b| (b, &queries.bodies[b])).filter(|(_, b)| b.user_data & ragdoll::LIMP != 0);
+        let limp: Vec<_> = limp.map(|(b, limb)| (b, limb.linvel(), limb.angvel())).collect();
         controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
+        for (limb, went, turned) in limp {
+            let limb = &mut queries.bodies[limb];
+            let kept = (NUDGE * DT / (limb.mass() * limb.linvel().distance(went)).max(1e-6)).min(1.0);
+            limb.set_linvel(went.lerp(limb.linvel(), kept), false);
+            limb.set_angvel(turned.lerp(limb.angvel(), kept), false);
+        }
         for (body, spin) in swinging {
             queries.bodies[body].set_angvel(spin, false);
         }

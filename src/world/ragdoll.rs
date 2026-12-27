@@ -11,6 +11,8 @@ use crate::handover::Handover;
 
 mod awake;
 mod beasts;
+mod held;
+pub use held::Hold;
 
 /// Set in the `user_data` of the solids and the bodies of whoever is limp. A name's number is below it.
 pub(super) const LIMP: u128 = 1 << 100;
@@ -433,6 +435,9 @@ pub(super) struct Doll {
     /// What they have lost of how they were going in the landing they are in, and steps since the last
     /// of it.
     lost: (f32, u32),
+    /// They lie there, and are not a wall to whoever walks into them.
+    lies: bool,
+    held: held::Held,
     /// They do what they can about how they fall.
     awake: bool,
 }
@@ -496,7 +501,7 @@ impl World {
         // the farthest from the camera play their fall, if there are too many
         let eye = self.camera().0;
         let far = |d: &Doll| d.poses[0].translation.distance(eye);
-        let mut awake: Vec<usize> = (0..self.dolls.len()).filter(|&k| self.stirs(&self.dolls[k])).collect();
+        let mut awake: Vec<usize> = (0..self.dolls.len()).filter(|&k| self.stirs(&self.dolls[k]) && !self.dolls[k].held.any()).collect();
         awake.sort_by(|&a, &b| far(&self.dolls[a]).total_cmp(&far(&self.dolls[b])));
         let mut room = awake.len() < self.ragdolls;
         if !room && let Some(&last) = awake.last().filter(|&&k| far(&self.dolls[k]) > far(&doll)) {
@@ -572,7 +577,7 @@ impl World {
         let tall = build.tall * keep[build.links[0].bone].x_axis.truncate().length();
         let weight = if walks { tumble::WEIGHT * (tall / 1.75).powi(2).clamp(0.2, 1.6) } else { self.physics.bodies[owner].mass().max(1.0) };
         let (act, now) = (Act::Lies, Tumble::default());
-        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: (0.0, 0), awake: true })
+        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: (0.0, 0), lies: false, held: Default::default(), awake: true })
     }
 
     /// How the thing of this name is drawn while the engine has its limbs, off its feet or getting up:
@@ -669,6 +674,7 @@ impl World {
 
     /// The physics lets go of one who was limp.
     fn disembody(&mut self, doll: &mut Doll) {
+        self.let_go_of(doll);
         for body in doll.handles() {
             self.physics.remove_body(body);
         }
@@ -882,6 +888,7 @@ impl World {
                 self.disembody(d);
                 return false;
             }
+            self.holds_on(d);
             self.holds_up(d);
             true
         });
@@ -942,7 +949,12 @@ impl World {
         now.afloat = self.water_depth(feet) > swim::ENTER && self.water_level().is_some_and(|level| p.y < level + 0.1);
         let rests = touches && going.length() < RESTS && fastest < 2.0 * RESTS;
         let over = now.t > LONGEST && touches;
-        now.still = if rests || over { now.still + DT } else { 0.0 };
+        now.still = if (rests || over) && !doll.held.any() { now.still + DT } else { 0.0 };
+        let lies = touches && going.length() < 2.0 && (doll.lies || now.still > 0.2);
+        if lies != doll.lies {
+            doll.lies = lies;
+            self.solver_as(&bodies, lies);
+        }
         // flesh does not roll on down the hill, and what twitches comes to lie still
         let (turn, slide) = if now.still > 1.0 { (12.0, 4.0) } else if touches { (2.5, 0.3) } else { (0.4, 0.05) };
         let level = self.water_level();

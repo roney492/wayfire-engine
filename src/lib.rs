@@ -45,6 +45,7 @@ mod watch;
 mod water;
 mod ways;
 mod weather;
+mod widgets;
 mod window;
 mod world;
 mod wrists;

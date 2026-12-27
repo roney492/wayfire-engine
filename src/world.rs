@@ -2653,7 +2653,8 @@ impl World {
             let rise = |x: f32, z: f32| g.height_at(feet.x + x, feet.z + z) - g.height_at(feet.x - x, feet.z - z);
             g.covers(feet.x, feet.z) && rise(0.4, 0.0).abs() < 0.12 && rise(0.0, 0.4).abs() < 0.12
         };
-        let flat = light && climbed.is_none() && depth <= 0.0 && !jump && self.terrain.as_ref().is_some_and(level);
+        // (one in the air comes down as anybody does: its height would put it back mid jump)
+        let flat = light && w.grounded && climbed.is_none() && depth <= 0.0 && !jump && self.terrain.as_ref().is_some_and(level);
         let ground = self.ground.filter(|_| climbed.is_some() || flat);
         let others = |c: ColliderHandle, collider: &Collider| {
             // one on hands and feet is held to the face by them, and not turned aside by its knobs
@@ -3182,6 +3183,16 @@ mod tests {
         run(&mut world, 120);
         let motion = world.walker_motion("one").expect("it");
         assert!(motion.feet == stood && motion.speed == 0.0 && (motion.facing - 1.0).abs() < 0.01, "{stood} {}", motion.feet);
+        // on the level it still leaves the ground when told to jump, and comes down again
+        world.add_walker("two", Vec3::new(-5.0, 0.0, 0.0), 0.0);
+        world.set_light("two");
+        run(&mut world, 60);
+        let height = |world: &World| world.walker_motion("two").expect("it").feet.y;
+        world.steer("two", Steer { jump: true, ..Default::default() });
+        run(&mut world, 20);
+        assert!(height(&world) > 0.5, "{}", height(&world));
+        run(&mut world, 120);
+        assert!(height(&world).abs() < 0.1, "{}", height(&world));
     }
 
     #[test]

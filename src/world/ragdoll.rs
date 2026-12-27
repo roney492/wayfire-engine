@@ -693,12 +693,14 @@ impl World {
     }
 
     /// What is under a point that somebody could lie on: the height of it, and the way it faces. What
-    /// they are inside of, as of a car that has come where they are, is not under them.
+    /// goes by, and what has come to where they are, as a car does, is not under them.
     fn lying_on(&self, at: Vec3) -> (Vec3, Vec3) {
         let from = at + Vec3::Y * 0.4;
-        let moves = |co: &Collider| co.parent().is_some_and(|b| self.physics.bodies[b].is_dynamic());
-        let round_them = |co: &Collider| moves(co) && co.shape().contains_point(co.position(), from);
-        let under = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && !self.in_hands(co) && !round_them(co);
+        let came = |co: &Collider| {
+            let body = co.parent().map(|b| &self.physics.bodies[b]).filter(|b| b.is_dynamic());
+            body.is_some_and(|b| b.linvel().length() > 1.0 || co.shape().contains_point(co.position(), from))
+        };
+        let under = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && !self.in_hands(co) && !came(co);
         let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&under));
         let Some((c, hit)) = queries.cast_ray_and_get_normal(&Ray::new(from, -Vec3::Y), 100.0, true) else {
             // (a ray can slip between two cells of the ground)
@@ -1510,8 +1512,9 @@ pub(super) mod tests {
 
     #[test]
     fn a_fall_that_is_played_ends_with_the_body_on_what_is_under_it() {
-        // on the level, down a slope, and with a car where they are; on to the face and on to the back
-        for (grade, inside) in [(0.0, false), (0.4, false), (0.0, true)] {
+        // on the level, down a slope, with a car where they are and with one that goes by under them (half
+        // its height, and its speed); on to the face and on to the back
+        for (grade, car) in [(0.0, None), (0.4, None), (0.0, Some((2.0, 0.0))), (0.0, Some((0.3, 5.0)))] {
             for yaw in [0.0, std::f32::consts::PI] {
                 let mut world = World::new();
                 world.set_terrain(Terrain::from_fn(128, 0.5, move |_, z| -grade * z));
@@ -1519,12 +1522,16 @@ pub(super) mod tests {
                 let skin = person(&mut world);
                 with(&mut world, &skin, "anna", Vec3::ZERO, yaw);
                 world.step(&Input::default());
-                if inside {
-                    world.add_box("car", Vec3::Y * 2.0, Vec3::new(4.0, 2.0, 4.0), [1.0; 3], true);
+                if let Some((half, _)) = car {
+                    world.add_box("car", Vec3::Y * half, Vec3::new(30.0, half, 4.0), [1.0; 3], true);
                 }
                 world.tumble("anna", Vec3::new(0.0, 0.5, 2.0));
                 assert_eq!(world.value("anna.ragdoll"), Some(2.0));
                 for _ in 0..300 {
+                    if let Some((_, speed)) = car {
+                        let body = world.things.iter().find(|t| t.name == "car").expect("just added").body;
+                        world.physics.bodies[body].set_linvel(Vec3::X * speed, true);
+                    }
                     world.step(&Input::default());
                 }
                 let up = Vec3::new(0.0, 1.0, grade).normalize();
@@ -1532,7 +1539,7 @@ pub(super) mod tests {
                 let trunk = doll.build.links.iter().zip(&doll.flesh).zip(&doll.poses).filter(|((link, _), _)| link.role == Role::Trunk);
                 for ((_, of), at) in trunk {
                     let gap = of.iter().map(|&(a, b, r)| (*at * a).dot(up).min((*at * b).dot(up)) - r).fold(f32::MAX, f32::min);
-                    assert!((-0.02..0.08).contains(&gap), "a part of the trunk is {gap} m off a grade of {grade}, faced to {yaw}, inside something: {inside}");
+                    assert!((-0.02..0.08).contains(&gap), "a part of the trunk is {gap} m off a grade of {grade}, faced to {yaw}, with a car {car:?}");
                 }
             }
         }

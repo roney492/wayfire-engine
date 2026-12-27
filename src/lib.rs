@@ -20,6 +20,7 @@ mod hand_pose;
 mod hands;
 mod hud;
 mod lay;
+mod on_skin;
 mod live;
 mod quality;
 mod refine;
@@ -59,6 +60,7 @@ pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
+pub use on_skin::Flank;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
 pub use rapier3d::glamx as math;

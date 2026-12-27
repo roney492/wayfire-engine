@@ -15,10 +15,22 @@ const TRIES: usize = 6;
 /// What is alive, and what only that meets.
 pub(crate) const LIVING: Group = Group::GROUP_5;
 const UNDER: Group = Group::GROUP_6;
+const GIVING: Group = Group::GROUP_7;
 
 /// The groups of a body off its feet.
 pub(in crate::world) fn living_groups() -> InteractionGroups {
     InteractionGroups::new(LOOSE | LIVING, Group::ALL, InteractionTestMode::And)
+}
+
+/// The groups of somebody on their feet who gives to a blow: stopped by what is about, and not by what
+/// they or anybody else on their feet is solid by.
+pub(in crate::world) fn giving_groups() -> InteractionGroups {
+    InteractionGroups::new(GIVING, Group::ALL, InteractionTestMode::And)
+}
+
+/// And of whoever walks.
+pub(in crate::world) fn walking_groups() -> InteractionGroups {
+    InteractionGroups::new(Group::ALL, Group::ALL ^ GIVING, InteractionTestMode::And)
 }
 
 /// Whether this is only there to be met: it holds up nothing and has no bulk.

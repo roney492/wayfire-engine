@@ -464,6 +464,8 @@ struct Walker {
     stagger: (f32, f32, Vec3),
     /// Off their feet: `body` is a loose one meanwhile.
     tumble: Option<Tumble>,
+    /// How far under `body` the lowest of them is, while the engine has their limbs.
+    low: Option<f32>,
     /// For one out of their depth, how they are swimming.
     water: swim::Afloat,
 }
@@ -1494,6 +1496,9 @@ impl World {
     /// face they are at.
     fn feet_of(&self, w: &Walker) -> Vec3 {
         let body = self.physics.bodies[w.body].translation();
+        if let Some(low) = w.low {
+            return body + Vec3::Y * low;
+        }
         let Some(n) = w.climbing else { return body - Vec3::Y * (0.9 + HOVER) };
         body - Vec3::Y * 0.6 - w.climb.map_or(n, |c| c.out) * CLEAR
     }
@@ -1541,6 +1546,7 @@ impl World {
         let body = self.physics.insert_body(body);
         let shape = ColliderBuilder::capsule_y(half, radius)
             .active_collision_types(ActiveCollisionTypes::all())
+            .collision_groups(car::keep::walking_groups())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
@@ -1573,6 +1579,7 @@ impl World {
             loose: (0.0, Vec3::ZERO),
             stagger: (0.0, 0.0, Vec3::ZERO),
             tumble: None,
+            low: None,
             water: Default::default(),
         });
     }
@@ -1691,7 +1698,7 @@ impl World {
             match w.limbs.get(i) {
                 Some(&limb) => self.physics.colliders[limb].set_shape(shape),
                 None => {
-                    let limb = ColliderBuilder::new(shape).active_collision_types(ActiveCollisionTypes::all()).user_data(id);
+                    let limb = ColliderBuilder::new(shape).active_collision_types(ActiveCollisionTypes::all()).collision_groups(car::keep::walking_groups()).user_data(id);
                     w.limbs.push(self.physics.insert_collider(limb, Some(w.body)));
                 }
             }
@@ -2137,6 +2144,7 @@ impl World {
             self.work_stores();
             self.float();
             self.drive_cars(&input);
+            self.limbs_over();
             self.physics.step();
             self.tumbles();
             self.limbs_go();
@@ -2783,7 +2791,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `limp` (how many the physics moves limb by limb) and `anna.limp` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
@@ -2802,7 +2810,7 @@ impl World {
         }
         match name {
             "frame" => return Some(self.frame as f32),
-            "limp" => return Some(self.limp_now() as f32),
+            "ragdolls" => return Some(self.limp_now() as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
@@ -2840,7 +2848,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
-            "limp" | "still" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
+            "ragdoll" | "still" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),

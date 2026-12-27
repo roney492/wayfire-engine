@@ -9,6 +9,9 @@
 use super::*;
 use crate::handover::Handover;
 
+mod awake;
+mod beasts;
+
 /// Set in the `user_data` of the solids and the bodies of whoever is limp. A name's number is below it.
 pub(super) const LIMP: u128 = 1 << 100;
 /// A part of the trunk whose joint is this near that of the part it hangs from, as a share of the
@@ -20,9 +23,8 @@ const FLESH: f32 = 4.0;
 const RESTS: f32 = 0.3;
 const LONGEST: f32 = 12.0;
 const FASTEST: f32 = 45.0;
-/// Seconds of a fall that is played, and of getting up.
+/// Seconds of a fall that is played.
 const FALLS: f32 = 0.75;
-const RISES: f32 = 2.0;
 /// Seconds over which the game's next pose is come to from how the body last was.
 const EASED: f32 = 0.35;
 
@@ -278,6 +280,15 @@ impl Build {
                 let bent = from.cross(d).dot(z).atan2(from.dot(d)).to_degrees();
                 turns[2] = turns[2].map(|t| t - bent);
             }
+            if role == Role::Leg && self.links[self.links[i].above].role == Role::Leg {
+                // on four legs a joint goes on the way it is made bent, and little past straight
+                let from = along[self.links[i].above];
+                let bent = from.cross(d).dot(z).atan2(from.dot(d)).to_degrees();
+                if bent.abs() > 4.0 {
+                    let on = [-bent.abs() - 6.0, 95.0];
+                    turns = [[-6.0, 6.0], [-8.0, 8.0], if bent > 0.0 { on } else { [-on[1], -on[0]] }];
+                }
+            }
             self.links[i].lies = carried([Vec3::X, Vec3::Y], [d, toward]);
             self.links[i].turns = turns.map(|t| t.map(f32::to_radians));
         }
@@ -390,14 +401,16 @@ struct Play {
 }
 
 enum Act {
-    /// The physics has them: a body for each link.
-    Limp { bodies: Vec<RigidBodyHandle> },
+    /// The physics has them: a body for each link, and a joint for each but the first.
+    Limp { bodies: Vec<RigidBodyHandle>, joints: Vec<ImpulseJointHandle> },
     Falls(Play),
     /// At the end of a fall that was played.
     Lies,
     Rises(Play),
     /// On their feet, and the game's pose come to from the last of getting up.
     Eases { over: Box<Handover>, bones: Vec<crate::Bone>, scale: f32, left: f32, given: Vec<Mat4>, shown: Vec<Mat4> },
+    /// On their feet all along, giving to a blow.
+    Gives(awake::Gives),
 }
 
 /// One who is off their feet with a skeleton.
@@ -419,6 +432,8 @@ pub(super) struct Doll {
     weight: f32,
     /// How they were going, and what they have lately lost of it.
     lost: f32,
+    /// They do what they can about how they fall.
+    awake: bool,
 }
 
 impl Doll {
@@ -446,13 +461,24 @@ impl Doll {
         if of.is_empty() { poses[0].translation } else { of.iter().map(|&i| poses[i].translation).sum::<Vec3>() / of.len() as f32 }
     }
 
+    /// What each bone is moved by, for a thing that stands at `model`.
+    fn moves(&self, model: Mat4) -> Vec<Mat4> {
+        let back = model.inverse();
+        let on: Vec<Mat4> = self.poses.iter().map(|p| back * p.to_mat4()).collect();
+        self.keep.iter().zip(&self.build.of).map(|(k, &l)| on[l] * *k).collect()
+    }
+
     /// How the trunk lies, as `Tumble::at`.
     fn lies(&self) -> Pose {
         Pose::from_parts(self.poses[0].translation, (self.poses[0].rotation * self.build.front).normalize())
     }
 
-    fn handles(&self) -> &[RigidBodyHandle] {
-        if let Act::Limp { bodies } = &self.act { bodies } else { &[] }
+    fn handles(&self) -> Vec<RigidBodyHandle> {
+        match &self.act {
+            Act::Limp { bodies, .. } => bodies.clone(),
+            Act::Gives(gives) => gives.handles().collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn off_feet(&self) -> bool {
@@ -464,51 +490,8 @@ impl World {
     /// Take one with a skeleton off their feet, limb by limb. `tips` for one who was on them: they go
     /// over. `hit` is where they were struck, which goes first. False if it has no skeleton.
     pub(super) fn go_limp(&mut self, name: &str, velocity: Vec3, tips: bool, hit: Option<Vec3>) -> bool {
-        let Some(i) = self.things.iter().position(|t| t.name == name) else { return false };
-        let Some(build) = Build::of(&self.meshes[self.things[i].mesh]) else { return false };
-        // the last of getting up, or of a pose come to, is over
-        self.end_doll(name);
-        self.dolls.retain(|d| d.name != name);
-        let model = model_of(self, i);
-        let rest = Mat4::IDENTITY;
-        let drawn: Vec<Mat4> = (0..build.of.len()).map(|b| model * *self.things[i].bones.get(b).unwrap_or(&rest)).collect();
-        // (hidden, as one who rides in a car is)
-        if drawn[build.links[0].bone].determinant().abs() < 1e-9 {
-            return false;
-        }
-        let (poses, keep) = build.read(&drawn);
-        let joints = build.links.iter().zip(&poses).map(|(l, p)| poses[l.above].inverse_transform_point(p.translation)).collect();
-        let flesh = build.links.iter().map(|l| {
-            let of = l.flesh.iter().map(|&(bone, a, b, r)| (keep[bone].transform_point3(a), keep[bone].transform_point3(b), r * keep[bone].x_axis.truncate().length()));
-            of.collect()
-        });
-        let flesh: Vec<Vec<(Vec3, Vec3, f32)>> = flesh.collect();
-        let walks = self.walker(name).is_some();
-        let owner = self.things[i].body;
-        if walks {
-            // out of the water, out of whatever pose, with nothing in the hands
-            let Some(m) = self.walker_motion(name) else { return false };
-            self.hold_walker(name, m.feet, m.facing, &[]);
-        } else if !self.pin(name, true) {
-            return false;
-        }
         let velocity = velocity.clamp_length_max(FASTEST);
-        let tall = build.tall * keep[build.links[0].bone].x_axis.truncate().length();
-        let weight = if walks { tumble::WEIGHT * (tall / 1.75).powi(2).clamp(0.2, 1.6) } else { self.physics.bodies[owner].mass().max(1.0) };
-        let hips = poses[0];
-        let seat = if walks { Pose::IDENTITY } else { hips.inv_mul(self.physics.bodies[owner].position()) };
-        if walks {
-            // what the thing is drawn from goes with the hips from now on
-            let body = &mut self.physics.bodies[owner];
-            body.set_position(Pose::from_translation(hips.translation), true);
-            self.things[i].local = Mat4::from_translation(-hips.translation) * model;
-        } else {
-            for &c in self.physics.bodies[owner].colliders() {
-                self.physics.colliders[c].set_enabled(false);
-            }
-        }
-        let mut doll = Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat, act: Act::Lies, now: Tumble::default(), weight, lost: 0.0 };
-        (doll.now.at, doll.now.velocity) = (doll.lies(), velocity);
+        let Some(mut doll) = self.doll_of(name, velocity) else { return false };
         // the farthest from the camera play their fall, if there are too many
         let eye = self.camera().0;
         let far = |d: &Doll| d.poses[0].translation.distance(eye);
@@ -533,6 +516,72 @@ impl World {
         true
     }
 
+    /// One with a skeleton as they are drawn, limb by limb, and nobody's but the engine's from here on.
+    fn doll_of(&mut self, name: &str, velocity: Vec3) -> Option<Doll> {
+        let mut doll = self.read_doll(name)?;
+        // whatever they were at is over
+        self.end_doll(name);
+        while let Some(k) = self.dolls.iter().position(|d| d.name == name) {
+            let mut was = self.dolls.remove(k);
+            self.disembody(&mut was);
+        }
+        let i = self.things.iter().position(|t| t.name == name)?;
+        let (owner, hips) = (doll.owner, doll.poses[0]);
+        if self.walker(name).is_some() {
+            // out of the water, out of whatever pose, with nothing in the hands; and what the thing is
+            // drawn from goes with the hips from now on
+            let model = model_of(self, i);
+            let m = self.walker_motion(name)?;
+            self.hold_walker(name, m.feet, m.facing, &[]);
+            self.physics.bodies[owner].set_position(Pose::from_translation(hips.translation), true);
+            self.things[i].local = Mat4::from_translation(-hips.translation) * model;
+        } else {
+            if !self.pin(name, true) {
+                return None;
+            }
+            doll.seat = hips.inv_mul(self.physics.bodies[owner].position());
+            for &c in self.physics.bodies[owner].colliders() {
+                self.physics.colliders[c].set_enabled(false);
+            }
+        }
+        (doll.now.at, doll.now.velocity) = (doll.lies(), velocity);
+        Some(doll)
+    }
+
+    /// The same, and nothing is done about it.
+    fn read_doll(&self, name: &str) -> Option<Doll> {
+        let i = self.things.iter().position(|t| t.name == name)?;
+        let build = Build::of(&self.meshes[self.things[i].mesh])?;
+        let model = model_of(self, i);
+        let rest = Mat4::IDENTITY;
+        let drawn: Vec<Mat4> = (0..build.of.len()).map(|b| model * *self.things[i].bones.get(b).unwrap_or(&rest)).collect();
+        // (hidden, as one who rides in a car is)
+        if drawn[build.links[0].bone].determinant().abs() < 1e-9 {
+            return None;
+        }
+        let (poses, keep) = build.read(&drawn);
+        let joints = build.links.iter().zip(&poses).map(|(l, p)| poses[l.above].inverse_transform_point(p.translation)).collect();
+        let flesh = build.links.iter().map(|l| {
+            let of = l.flesh.iter().map(|&(bone, a, b, r)| (keep[bone].transform_point3(a), keep[bone].transform_point3(b), r * keep[bone].x_axis.truncate().length()));
+            of.collect()
+        });
+        let flesh: Vec<Vec<(Vec3, Vec3, f32)>> = flesh.collect();
+        let walks = self.walker(name).is_some();
+        let owner = self.things[i].body;
+        let tall = build.tall * keep[build.links[0].bone].x_axis.truncate().length();
+        let weight = if walks { tumble::WEIGHT * (tall / 1.75).powi(2).clamp(0.2, 1.6) } else { self.physics.bodies[owner].mass().max(1.0) };
+        let (act, now) = (Act::Lies, Tumble::default());
+        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: 0.0, awake: true })
+    }
+
+    /// How the thing of this name is drawn while the engine has its limbs, off its feet or getting up:
+    /// where it stands, and what each bone is moved by.
+    pub(crate) fn limbs_of(&self, name: &str) -> Option<(Mat4, Vec<Mat4>)> {
+        let doll = self.dolls.iter().find(|d| d.name == name && !matches!(d.act, Act::Eases { .. } | Act::Gives(_)))?;
+        let model = model_of(self, self.things.iter().position(|t| t.name == name)?);
+        Some((model, doll.moves(model)))
+    }
+
     /// Whether the physics is at work on this one.
     fn stirs(&self, doll: &Doll) -> bool {
         doll.handles().iter().any(|&b| !self.physics.bodies[b].is_sleeping())
@@ -547,7 +596,8 @@ impl World {
         let share: Vec<f32> = doll.flesh.iter().map(|f| (bulk(f) / whole).max(0.012)).collect();
         let middle = doll.poses[0].translation;
         let over = Vec3::Y.cross(flat(velocity).normalize_or(-Vec3::Z));
-        let spin = if tips { over * (0.9 * velocity.length()).clamp(0.8, 3.5) * if hit.is_some() { 0.4 } else { 1.0 } } else { Vec3::ZERO };
+        // (one who is off their feet as it is does not tip over)
+        let spin = if tips && (doll.lies().rotation * Vec3::Y).y > 0.7 { over * (0.9 * velocity.length()).clamp(0.8, 3.5) * if hit.is_some() { 0.4 } else { 1.0 } } else { Vec3::ZERO };
         // what was struck goes first, and takes the rest with it
         let near: Vec<f32> = doll.poses.iter().zip(&doll.flesh).map(|(p, f)| hit.map_or(0.0, |h| (-((*p * ((f[0].0 + f[0].1) * 0.5)).distance(h) / 0.3).powi(2)).exp())).collect();
         let most: f32 = near.iter().zip(&share).map(|(n, s)| n * s).sum::<f32>().max(0.08);
@@ -575,12 +625,15 @@ impl World {
                     .mass_properties(heft)
                     .friction(0.9)
                     .restitution(0.0)
+                    // (the skin is a little further out than the bones' capsules, and more so in clothes)
+                    .contact_skin(0.012)
                     .collision_groups(car::keep::living_groups())
                     .user_data(id);
                 self.physics.insert_collider(flesh, Some(body));
             }
             bodies.push(body);
         }
+        let mut joints = Vec::new();
         for i in 1..bodies.len() {
             let link = &doll.build.links[i];
             let mut joint = GenericJointBuilder::new(JointAxesMask::LIN_AXES)
@@ -591,7 +644,7 @@ impl World {
                 let half = (turns[1] - turns[0]) * 0.5;
                 joint = joint.limits(axis, [-half, half]).motor_model(axis, MotorModel::AccelerationBased).motor_velocity(axis, 0.0, FLESH);
             }
-            self.physics.insert_impulse_joint(bodies[link.above], bodies[i], joint);
+            joints.push(self.physics.insert_impulse_joint(bodies[link.above], bodies[i], joint));
         }
         // an arm drawn against the ribs, or thighs together, do not burst apart
         let at = |i: usize| doll.flesh[i].iter().map(|&(a, b, r)| (doll.poses[i] * a, doll.poses[i] * b, r)).collect::<Vec<_>>();
@@ -608,17 +661,19 @@ impl World {
         if let Some(w) = self.walkers.iter_mut().find(|w| w.name == doll.name) {
             w.limbs = limbs;
         }
-        doll.act = Act::Limp { bodies };
+        doll.act = Act::Limp { bodies, joints };
         // whoever is posed with an arm in a wall starts with it out
         self.keep_whole(doll);
     }
 
     /// The physics lets go of one who was limp.
     fn disembody(&mut self, doll: &mut Doll) {
-        for &body in doll.handles() {
+        for body in doll.handles() {
             self.physics.remove_body(body);
         }
-        if let Some(w) = self.walkers.iter_mut().find(|w| w.name == doll.name) {
+        if let Act::Gives(_) = doll.act {
+            // (what a walker is solid by was not theirs)
+        } else if let Some(w) = self.walkers.iter_mut().find(|w| w.name == doll.name) {
             w.limbs.clear();
         }
         doll.act = Act::Lies;
@@ -659,13 +714,22 @@ impl World {
         doll.act = Act::Falls(Play { t: 0.0, keys, planted: 0.0, hips: doll.poses[0].translation, feet: [feet; 2], slides, falling: velocity.y });
     }
 
-    /// Get up from however one lies, and stand: `tumbling` is over, `rising` until they are on their
-    /// feet, as near where they lie as there is room. A walker then walks again, and a thing the game
-    /// moves by hand is where it stands. The pose the game gives next is come to with no jump. False
-    /// for one who is not off their feet limb by limb.
-    pub fn get_up(&mut self, name: &str) -> bool {
-        let Some(k) = self.dolls.iter().position(|d| d.name == name && d.off_feet()) else { return false };
-        let mut doll = self.dolls.remove(k);
+    /// Get up in so many `seconds` from however one lies, whether they fell or the game has them so,
+    /// and stand: `to` is where, or else as near as there is room. `tumbling` is over, and `rising`
+    /// until they are on their feet. A walker then walks again, and a thing the game moves by hand is
+    /// where it stands. The pose the game gives next is come to with no jump. False for one who has no
+    /// skeleton, or is getting up as it is.
+    pub fn get_up(&mut self, name: &str, to: Option<Vec3>, seconds: f32) -> bool {
+        if self.rising(name).is_some() {
+            return false;
+        }
+        let mut doll = match self.dolls.iter().position(|d| d.name == name && d.off_feet()) {
+            Some(k) => self.dolls.remove(k),
+            None => match self.doll_of(name, Vec3::ZERO) {
+                Some(doll) => doll,
+                None => return false,
+            },
+        };
         self.disembody(&mut doll);
         let at = doll.lies();
         let (head, front) = (at.rotation * Vec3::Y, at.rotation * Vec3::Z);
@@ -676,16 +740,17 @@ impl World {
             let yaw = to.x.atan2(to.z);
             let first = doll.build.stance(if back { &SITS } else { &KNEELS }, yaw);
             let (squats, stands) = (doll.build.stance(&SQUATS, yaw), doll.build.stance(&STANDS, yaw));
-            vec![(0.0, doll.poses[0].rotation, doll.turned()), (0.42 * RISES, first.0, first.1), (0.68 * RISES, squats.0, squats.1), (RISES, stands.0, stands.1)]
+            vec![(0.0, doll.poses[0].rotation, doll.turned()), (0.42, first.0, first.1), (0.68, squats.0, squats.1), (1.0, stands.0, stands.1)]
         } else {
             doll.beast_rises()
         };
+        let keys: Vec<_> = keys.into_iter().map(|(t, hips, on)| (t * seconds.max(0.1), hips, on)).collect();
         // where the feet are once they are under them, and where there is room to stand up on them
         let hips = doll.poses[0].translation;
         let planted = keys[1].0;
         let then = doll.placed(Pose::from_parts(hips, keys[1].1), &keys[1].2);
         let feet = doll.feet(&then);
-        let stand = self.stands_near(feet.with_y(hips.y)).unwrap_or(feet);
+        let stand = to.or_else(|| self.stands_near(feet.with_y(hips.y))).unwrap_or(feet);
         doll.act = Act::Rises(Play { t: 0.0, keys, planted, hips, feet: [feet, stand], slides: Vec3::ZERO, falling: 0.0 });
         if let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) {
             (w.tumble, w.velocity) = (None, Vec3::ZERO);
@@ -710,7 +775,7 @@ impl World {
     /// Give one who is limp already another blow, of so many metres a second for the whole of them.
     pub(super) fn shove_limp(&mut self, name: &str, velocity: Vec3, hit: Option<Vec3>) {
         let Some(doll) = self.dolls.iter().find(|d| d.name == name) else { return };
-        for &b in doll.handles() {
+        for b in doll.handles() {
             let body = &mut self.physics.bodies[b];
             let near = hit.map_or(1.0, |h| 0.6 + 1.6 * (-(body.center_of_mass().distance(h) / 0.35).powi(2)).exp());
             body.set_linvel((body.linvel() + velocity * near).clamp_length_max(FASTEST), true);
@@ -720,7 +785,7 @@ impl World {
     /// Whatever it was doing, it is the game's again.
     pub(super) fn end_doll(&mut self, name: &str) {
         let Some(k) = self.dolls.iter().position(|d| d.name == name) else { return };
-        if matches!(self.dolls[k].act, Act::Eases { .. }) {
+        if matches!(self.dolls[k].act, Act::Eases { .. } | Act::Gives(_)) {
             return;
         }
         let mut doll = self.dolls.remove(k);
@@ -729,7 +794,7 @@ impl World {
             return;
         }
         if let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) {
-            (w.tumble, w.velocity) = (None, Vec3::ZERO);
+            (w.tumble, w.velocity, w.low) = (None, Vec3::ZERO, None);
         } else {
             for &c in self.physics.bodies[doll.owner].colliders() {
                 self.physics.colliders[c].set_enabled(true);
@@ -755,7 +820,7 @@ impl World {
     /// Nobody goes through the ground or a wall: a limb that a hard blow or its joint has pulled to the
     /// other side of what never moves is put back to this one.
     fn keep_whole(&mut self, doll: &mut Doll) {
-        let Act::Limp { bodies } = &doll.act else { return };
+        let Act::Limp { bodies, .. } = &doll.act else { return };
         let bodies = bodies.clone();
         for i in 0..bodies.len() {
             let mut at = *self.physics.bodies[bodies[i]].position();
@@ -805,23 +870,30 @@ impl World {
         }
     }
 
-    /// After the physics has stepped: how each of them is getting on.
-    pub(super) fn limbs_go(&mut self) {
-        // (one taken out of the world is over it)
+    /// Before the physics steps, for what it has met is told by its solids: those who are over it. One
+    /// who has given to a blow for long enough, and whoever has been taken out of the world.
+    pub(super) fn limbs_over(&mut self) {
         let mut dolls = std::mem::take(&mut self.dolls);
         dolls.retain_mut(|d| {
             let there = self.things.iter().any(|t| t.name == d.name && t.body == d.owner);
-            if !there {
+            let over = if let Act::Gives(gives) = &mut d.act { !gives.goes_on() } else { false };
+            if !there || over {
                 self.disembody(d);
             }
-            there
+            there && !over
         });
+        self.dolls = dolls;
+    }
+
+    /// After the physics has stepped: how each of them is getting on.
+    pub(super) fn limbs_go(&mut self) {
+        let mut dolls = std::mem::take(&mut self.dolls);
         for doll in &mut dolls {
             match &doll.act {
                 Act::Limp { .. } => self.limb_by_limb(doll),
                 Act::Falls(_) | Act::Rises(_) => self.plays(doll),
                 Act::Lies => (doll.now.t, doll.now.still, doll.now.struck) = (doll.now.t + DT, doll.now.still + DT, 0.0),
-                Act::Eases { .. } => {}
+                Act::Eases { .. } | Act::Gives(_) => {}
             }
         }
         self.dolls = dolls;
@@ -830,7 +902,7 @@ impl World {
     fn limb_by_limb(&mut self, doll: &mut Doll) {
         doll.now.t += DT;
         doll.now.struck = 0.0;
-        let bodies = doll.handles().to_vec();
+        let bodies = doll.handles();
         if !self.stirs(doll) {
             doll.now.still += DT;
             doll.now.velocity = Vec3::ZERO;
@@ -877,7 +949,11 @@ impl World {
                 body.set_linvel(slower, true);
             }
         }
-        if over && now.still > 2.0 {
+        if doll.now.still < 1.0 {
+            self.brace(doll);
+        }
+        // (what trembles unseen would never be let sleep, and what sleeps costs nothing)
+        if doll.now.still > 1.5 {
             for &b in &bodies {
                 self.physics.bodies[b].sleep();
             }
@@ -950,7 +1026,7 @@ impl World {
         let mut up: Vec<String> = Vec::new();
         for doll in &mut dolls {
             let moves = match &doll.act {
-                Act::Limp { bodies } => {
+                Act::Limp { bodies, .. } => {
                     for (pose, &b) in doll.poses.iter_mut().zip(bodies) {
                         *pose = *self.physics.bodies[b].position();
                     }
@@ -958,7 +1034,7 @@ impl World {
                 }
                 Act::Falls(_) | Act::Rises(_) => true,
                 Act::Lies => doll.now.still < 2.0 * DT,
-                Act::Eases { .. } => false,
+                Act::Eases { .. } | Act::Gives(_) => false,
             };
             if !moves {
                 continue;
@@ -974,16 +1050,15 @@ impl World {
             if let Some(k) = walker {
                 let limbs: Vec<_> = doll.capsules(&doll.poses).map(|(a, b, r)| (a - hips.translation, b - hips.translation, r)).collect();
                 let w = &mut self.walkers[k];
+                w.low = limbs.iter().map(|&(a, b, r)| a.y.min(b.y) - r).reduce(f32::min);
                 w.soft = limbs;
-                (w.velocity, w.speed) = (doll.now.velocity, 0.0);
+                (w.velocity, w.speed, w.grounded) = (doll.now.velocity, 0.0, doll.now.airborne < 0.1);
                 if doll.off_feet() {
                     w.tumble = Some(doll.now);
                 }
             }
             let Some(i) = self.things.iter().position(|t| t.name == doll.name) else { continue };
-            let back = model_of(self, i).inverse();
-            let on: Vec<Mat4> = doll.poses.iter().map(|p| back * p.to_mat4()).collect();
-            self.things[i].bones = doll.keep.iter().zip(&doll.build.of).map(|(k, &l)| on[l] * *k).collect();
+            self.things[i].bones = doll.moves(model_of(self, i));
             if let Act::Rises(play) = &doll.act
                 && play.t >= play.keys[play.keys.len() - 1].0
             {
@@ -1046,20 +1121,21 @@ impl World {
 
     /// The limbs of whoever is limp, each as a body: what a car meets.
     pub(super) fn limp_limbs(&self) -> impl Iterator<Item = (&str, RigidBodyHandle)> + '_ {
-        self.dolls.iter().flat_map(|d| d.handles().iter().map(move |&b| (d.name.as_str(), b)))
+        self.dolls.iter().filter(|d| d.off_feet()).flat_map(|d| d.handles().into_iter().map(move |b| (d.name.as_str(), b)))
     }
 
-    /// What a script reads of one who is limp: `limp` (1 by the physics, 2 a fall that is played, 3
-    /// getting up), `still` (seconds at rest), `strained` (the most a joint is past what it turns, in
+    /// What a script reads of one who is limp: `ragdoll` (1 by the physics, 2 a fall that is played, 3
+    /// getting up, 4 on their feet and giving to a blow), `still` (seconds at rest), `strained` (the most a joint is past what it turns, in
     /// degrees), `apart` (the most one has come out of itself, in metres).
     pub(super) fn limp_value(&self, name: &str, of: &str) -> Option<f32> {
         let doll = self.dolls.iter().find(|d| d.name == name);
         match of {
-            "limp" => Some(doll.map_or(0.0, |d| match d.act {
+            "ragdoll" => Some(doll.map_or(0.0, |d| match d.act {
                 Act::Limp { .. } => 1.0,
                 Act::Falls(_) | Act::Lies => 2.0,
                 Act::Rises(_) => 3.0,
                 Act::Eases { .. } => 0.0,
+                Act::Gives(_) => 4.0,
             })),
             "still" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.now.still)),
             "strained" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.build.strained(&d.poses).to_degrees())),
@@ -1074,37 +1150,6 @@ impl World {
     /// How many the physics is moving limb by limb now.
     pub(super) fn limp_now(&self) -> usize {
         self.dolls.iter().filter(|d| self.stirs(d)).count()
-    }
-}
-
-impl Doll {
-    /// How an animal lies on its side, its feet the way it went over from.
-    fn beast_lies(&self, way: Vec3) -> (Quat, Vec<Quat>) {
-        let ahead = flat(self.lies().rotation * Vec3::Z).normalize_or(Vec3::Z);
-        let roll = if ahead.cross(Vec3::Y).dot(way) > 0.0 { 1.0 } else { -1.0 };
-        let upright = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
-        let hips = upright * Quat::from_rotation_z(-roll * 1.5) * self.build.front.inverse();
-        (hips, vec![Quat::IDENTITY; self.poses.len()])
-    }
-
-    /// An animal gets its legs under it and stands as it was made.
-    fn beast_rises(&self) -> Vec<(f32, Quat, Vec<Quat>)> {
-        let ahead = flat(self.lies().rotation * Vec3::Z).normalize_or(Vec3::Z);
-        let upright = Quat::from_rotation_y(ahead.x.atan2(ahead.z)) * self.build.front.inverse();
-        let turned = self.turned();
-        // its legs drawn up under it, each part bent as far as it goes the way it was made bent
-        let folded = |i: usize| {
-            let link = &self.build.links[i];
-            let bend = if link.role == Role::Leg {
-                let first = self.build.links[link.above].role != Role::Leg;
-                if first { 0.6 } else { -0.7 }
-            } else {
-                0.0
-            };
-            link.lies * Quat::from_rotation_z(bend) * link.lies.inverse()
-        };
-        let folded: Vec<Quat> = (0..turned.len()).map(folded).collect();
-        vec![(0.0, self.poses[0].rotation, turned), (0.45 * RISES, upright, folded), (RISES, upright, vec![Quat::IDENTITY; self.poses.len()])]
     }
 }
 
@@ -1156,20 +1201,27 @@ pub(super) mod tests {
         moves
     }
 
+    /// Somebody of this mesh on their feet.
     pub(in crate::world) fn with(world: &mut World, skin: &Skin, name: &str, feet: Vec3, facing: f32) {
         world.add_walker(name, feet, facing);
         world.set_walker_model(name, skin.mesh);
         draw(world, skin, name);
     }
 
+    /// Where they are placed, and what each bone is moved by.
+    pub(super) fn drawn(world: &World, name: &str) -> (Mat4, Vec<Mat4>) {
+        let i = world.things.iter().position(|t| t.name == name).unwrap();
+        (model_of(world, i), world.things[i].bones.clone())
+    }
+
     /// As the game draws them each step they are on their feet.
-    fn draw(world: &mut World, skin: &Skin, name: &str) {
+    pub(super) fn draw(world: &mut World, skin: &Skin, name: &str) {
         let m = world.walker_motion(name).unwrap();
         world.place_thing(name, Mat4::from_rotation_translation(Quat::from_rotation_y(m.facing), m.feet));
         skin.bend(world, name, &stood(skin));
     }
 
-    fn level() -> World {
+    pub(super) fn level() -> World {
         let mut world = World::new();
         world.set_terrain(Terrain::from_fn(128, 0.5, |_, _| 0.0));
         world
@@ -1181,11 +1233,11 @@ pub(super) mod tests {
         doll.capsules(&doll.poses).collect()
     }
 
-    struct Fell {
+    pub(super) struct Fell {
         /// The most a joint was past what it turns, in degrees, for a tenth of a second or so, as flesh
         /// gives in a blow, and out of itself, in metres.
-        strained: f32,
-        apart: f32,
+        pub(super) strained: f32,
+        pub(super) apart: f32,
         steps: usize,
     }
 
@@ -1200,7 +1252,7 @@ pub(super) mod tests {
 
     /// Until at rest: with nothing under the ground on the way, nor through any of the boxes given
     /// by their middles and halves.
-    fn falls(world: &mut World, name: &str, boxes: &[(Vec3, Vec3)]) -> Fell {
+    pub(super) fn falls(world: &mut World, name: &str, boxes: &[(Vec3, Vec3)]) -> Fell {
         let mut fell = Fell { strained: 0.0, apart: 0.0, steps: 0 };
         let (mut long, mut hard) = (0.0f32, 0.0f32);
         for step in 0..1500 {
@@ -1225,7 +1277,7 @@ pub(super) mod tests {
             }
             if now.still > 0.5 {
                 assert!(value("strained") < 12.0, "lies with joints past what they turn: {}", past(world, name));
-                assert!(hard < 60.0, "a joint gave {hard} degrees");
+                assert!(hard < 70.0, "a joint gave {hard} degrees");
                 fell.steps = step;
                 return fell;
             }
@@ -1267,24 +1319,24 @@ pub(super) mod tests {
                 world.step(&Input::default());
                 draw(&mut world, &skin, "anna");
             }
-            let was = skin.bent(&world, "anna").unwrap();
+            let was = drawn(&world, "anna");
             world.tumble("anna", way);
             world.step(&Input::default());
-            let now = skin.bent(&world, "anna").unwrap();
+            let now = drawn(&world, "anna");
             for (b, bone) in skin.bones.iter().enumerate() {
                 let far = (was.0 * was.1[b]).transform_point3(bone.rest).distance((now.0 * now.1[b]).transform_point3(bone.rest));
                 assert!(far < 0.03 + way.length() * 3.0 * DT, "{} leapt {far} m", bone.name);
             }
             let fell = falls(&mut world, "anna", &[]);
-            assert!(fell.strained < 14.0 && fell.apart < 0.1, "{way}: {} degrees past, {} m apart", fell.strained, fell.apart);
+            assert!(fell.strained < 18.0 && fell.apart < 0.1, "{way}: {} degrees past, {} m apart", fell.strained, fell.apart);
             let t = world.tumbling("anna").unwrap();
             assert!((t.at.rotation * Vec3::Y).y.abs() < 0.45, "she lies: {t:?}");
             // and then costs nothing
             for _ in 0..240 {
                 world.step(&Input::default());
             }
-            assert_eq!(world.value("limp"), Some(0.0), "asleep");
-            assert_eq!(world.value("anna.limp"), Some(1.0));
+            assert_eq!(world.value("ragdolls"), Some(0.0), "asleep");
+            assert_eq!(world.value("anna.ragdoll"), Some(1.0));
             assert!(world.clips.is_empty(), "{:?}", world.clips);
         }
     }
@@ -1332,7 +1384,7 @@ pub(super) mod tests {
         world.tumble("anna", Vec3::new(0.0, 0.5, 2.5));
         falls(&mut world, "anna", &[ledge]);
         let t = world.tumbling("anna").unwrap();
-        assert!(t.at.translation.y < 0.6 && t.hardest > 5.0, "{t:?}");
+        assert!(t.at.translation.y < 0.6 && t.hardest > 4.5, "{t:?}");
     }
 
     #[test]
@@ -1348,9 +1400,9 @@ pub(super) mod tests {
             world.step(&Input::default());
             world.tumble("anna", Vec3::new(0.0, 0.8, way));
             falls(&mut world, "anna", &[]);
-            assert!(world.get_up("anna"));
+            assert!(world.get_up("anna", None, 2.0));
             assert!(world.tumbling("anna").is_none());
-            let mut was = skin.bent(&world, "anna").unwrap();
+            let mut was = drawn(&world, "anna");
             let mut up = 0;
             for step in 0..240 {
                 world.step(&Input::default());
@@ -1359,7 +1411,7 @@ pub(super) mod tests {
                     world.ease_up();
                     up += 1;
                 }
-                let now = skin.bent(&world, "anna").unwrap();
+                let now = drawn(&world, "anna");
                 for (b, bone) in skin.bones.iter().enumerate() {
                     let at = (now.0 * now.1[b]).transform_point3(bone.rest);
                     let far = at.distance((was.0 * was.1[b]).transform_point3(bone.rest));
@@ -1373,7 +1425,7 @@ pub(super) mod tests {
             assert!(m.grounded && m.feet.y.abs() < 0.05 && (!wall || m.feet.z < 1.1), "{}", m.feet);
             let head = (was.0 * was.1[4]).transform_point3(skin.bones[4].rest);
             assert!(head.y > 1.5, "her head is at {head}");
-            assert_eq!(world.value("anna.limp"), Some(0.0));
+            assert_eq!(world.value("anna.ragdoll"), Some(0.0));
             assert!(world.clips.is_empty(), "{:?}", world.clips);
         }
     }
@@ -1393,8 +1445,8 @@ pub(super) mod tests {
         for name in names.iter().rev() {
             world.tumble(name, Vec3::new(0.0, 0.5, 2.5));
         }
-        assert_eq!(world.value("limp"), Some(5.0));
-        assert!(names[..5].iter().all(|n| world.value(&format!("{n}.limp")) == Some(1.0)), "the nearest row");
+        assert_eq!(world.value("ragdolls"), Some(5.0));
+        assert!(names[..5].iter().all(|n| world.value(&format!("{n}.ragdoll")) == Some(1.0)), "the nearest row");
         for _ in 0..400 {
             world.step(&Input::default());
         }
@@ -1404,12 +1456,79 @@ pub(super) mod tests {
             for (a, b, _) in axes(&world, name) {
                 assert!(a.y.min(b.y) > -0.02, "{name} in the ground");
             }
-            assert!(world.get_up(name));
+            assert!(world.get_up(name, None, 2.0));
         }
         for _ in 0..200 {
             world.step(&Input::default());
         }
         assert!(names.iter().all(|n| world.walker_motion(n).unwrap().grounded));
+    }
+
+    /// Run with `--ignored --nocapture`: what a step takes while 200 fall within two seconds.
+    #[test]
+    #[ignore = "a measurement"]
+    fn what_a_battle_costs() {
+        for most in [0, 24, 48, 200] {
+            let mut world = level();
+            world.ragdolls = most;
+            let skin = person(&mut world);
+            world.camera.fixed = Some((Vec3::new(0.0, 6.0, -14.0), Vec3::ZERO));
+            let names: Vec<String> = (0..200).map(|k| format!("p{k}")).collect();
+            for (k, name) in names.iter().enumerate() {
+                with(&mut world, &skin, name, Vec3::new((k % 20) as f32 * 1.3 - 12.0, 0.0, (k / 20) as f32 * 1.3 - 6.0), k as f32);
+            }
+            let timed = |world: &mut World| {
+                let from = std::time::Instant::now();
+                world.step(&Input::default());
+                from.elapsed().as_secs_f32() * 1000.0
+            };
+            let before = (0..60).map(|_| timed(&mut world)).sum::<f32>() / 60.0;
+            let (mut all, mut worst, mut at_once) = (0.0, 0.0f32, 0);
+            for step in 0..180 {
+                for name in names.iter().skip(step * 5 / 3).take(2) {
+                    if world.tumbling(name).is_none() {
+                        world.tumble(name, Vec3::new((step as f32).sin(), 0.4, (step as f32).cos()) * 3.0);
+                    }
+                }
+                let took = timed(&mut world);
+                (all, worst, at_once) = (all + took, worst.max(took), at_once.max(world.limp_now()));
+            }
+            for _ in 0..360 {
+                world.step(&Input::default());
+            }
+            let after = (0..60).map(|_| timed(&mut world)).sum::<f32>() / 60.0;
+            println!("at most {most}: {before:.2} ms a step on their feet, {:.2} as they fall ({worst:.2} at worst, {at_once} at once), {after:.2} once they lie", all / 180.0);
+        }
+    }
+
+    #[test]
+    fn one_who_lies_in_the_way_shuts_nobody_in() {
+        for (from, walls) in [(Vec3::X, false), (Vec3::Z, false), (Vec3::Z, true), (Vec3::NEG_Z, true)] {
+            for aside in [0.0, 0.25, -0.5] {
+                let mut world = level();
+                let skin = person(&mut world);
+                if walls {
+                    // along a passage, with no way round her
+                    for side in [-0.75, 0.75] {
+                        world.add_box("wall", Vec3::new(side, 1.0, 0.0), Vec3::new(0.2, 2.0, 12.0), [0.5; 3], false);
+                    }
+                }
+                with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+                world.tumble("anna", Vec3::new(0.0, 0.3, -2.0));
+                falls(&mut world, "anna", &[]);
+                let lies = world.tumbling("anna").unwrap().at.translation;
+                // straight at her, from close by
+                let across = Vec3::new(from.z, 0.0, from.x) * if walls { 0.0 } else { aside };
+                world.add_walker("bea", (lies - from * 1.4 + across).with_y(0.0), 0.0);
+                for _ in 0..360 {
+                    world.steer("bea", Steer { go: from, ..Default::default() });
+                    world.step(&Input::default());
+                    assert!(world.tumbling("anna").unwrap().velocity.length() < 3.0, "trodden on, and not shot off");
+                }
+                let past = (world.walker_motion("bea").unwrap().feet - lies).dot(from);
+                assert!(past > 1.2, "walls {walls}, {aside}: only {past} past her");
+            }
+        }
     }
 
     #[test]

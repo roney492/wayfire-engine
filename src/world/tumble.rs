@@ -98,6 +98,7 @@ impl World {
     }
 
     fn falls(&mut self, name: &str, velocity: Vec3, tips: bool, hit: Option<Vec3>) {
+        self.end_vault(name);
         if self.limp(name).is_some() {
             return self.shove_limp(name, velocity, hit);
         }

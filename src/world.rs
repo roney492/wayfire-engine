@@ -45,6 +45,8 @@ pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
+mod vault;
+pub use vault::{Over, Vault};
 mod wield;
 pub use mover::{Mover, Stride};
 pub use road::Road;
@@ -485,6 +487,8 @@ struct Walker {
     low: Option<f32>,
     /// For one out of their depth, how they are swimming.
     water: swim::Afloat,
+    /// On their way over something they jumped at.
+    vault: Option<Vault>,
 }
 
 /// A walker as the script watchers and the leaves see them.
@@ -1271,11 +1275,12 @@ impl World {
         self.walkers
             .iter()
             .map(|w| {
-                let climbing = w.climbing.is_some() || self.on_ladder(&w.name).is_some();
+                let climbing = w.climbing.is_some() || w.vault.is_some() || self.on_ladder(&w.name).is_some();
                 let swimming = self.swimming(&w.name).is_some();
                 let middle = self.physics.bodies[w.body].translation();
                 let limbs = if climbing || swimming {
-                    w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r)).collect()
+                    let limbs = w.soft.iter().map(|&(a, b, r)| (a + middle, b + middle, r));
+                    limbs.filter(|&limb| !w.vault.is_some_and(|v| v.holds(limb))).collect()
                 } else {
                     self.held_limbs(w)
                 };
@@ -1634,6 +1639,7 @@ impl World {
             tumble: None,
             low: None,
             water: Default::default(),
+            vault: None,
         });
     }
 
@@ -2522,7 +2528,7 @@ impl World {
 
     /// One frame of one walker's way.
     fn advance(&mut self, i: usize, order: Steer) {
-        if self.swim(i, &order) || self.climb_ladder(i, &order) {
+        if self.swim(i, &order) || self.climb_ladder(i, &order) || self.get_over(i, &order) {
             return;
         }
         // water drags at whoever wades: under half their pace with it up to the chest
@@ -2963,6 +2969,7 @@ impl World {
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),
             "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
+            "vaulting" => return self.walker(thing).map(|w| w.vault.map_or(0.0, |v| v.how as u8 as f32 + 1.0)),
             "swimming" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some() as u8 as f32),
             "under" => return self.walker(thing).map(|w| self.swimming(&w.name).is_some_and(|s| s.under) as u8 as f32),
             "depth" => return self.walker_motion(thing).map(|m| self.water_depth(m.feet)),

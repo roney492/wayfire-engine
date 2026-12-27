@@ -79,8 +79,8 @@ pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
-    Swim, Terrain, Tumble, Vertex, World,
+    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vault, Vertex, World,
 };
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.

@@ -29,7 +29,7 @@ impl Watch {
         let floors: Vec<Drawn> = if world.frame % POSED_EVERY == 0 { self.drawn_things(world) } else { Vec::new() };
         for body in posed(world) {
             let name = body.name;
-            let off_them = world.climbing(name).is_some() || world.swimming(name).is_some();
+            let off_them = world.climbing(name).is_some() || world.swimming(name).is_some() || world.vault(name).is_some();
             if off_them || world.on_ladder(name).is_some() || world.riding(name).is_some() || world.allowed("sunk", name) {
                 continue;
             }

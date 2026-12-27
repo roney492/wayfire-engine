@@ -2711,8 +2711,9 @@ impl World {
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     for &c in body.colliders() {
                         let id = self.physics.colliders[c].user_data as usize;
-                        // (one buried is meant to be there)
-                        if !self.allowed("sunk", self.name(id)) {
+                        // (one buried is meant to be there; and one who is limp is looked at limb by limb)
+                        let whole = body.user_data & ragdoll::LIMP == 0 && self.limp(self.name(id)).is_some();
+                        if !whole && !self.allowed("sunk", self.name(id)) {
                             note(ground, id, under);
                         }
                     }

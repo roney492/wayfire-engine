@@ -430,8 +430,9 @@ pub(super) struct Doll {
     act: Act,
     pub(super) now: Tumble,
     weight: f32,
-    /// How they were going, and what they have lately lost of it.
-    lost: f32,
+    /// What they have lost of how they were going in the landing they are in, and steps since the last
+    /// of it.
+    lost: (f32, u32),
     /// They do what they can about how they fall.
     awake: bool,
 }
@@ -571,7 +572,7 @@ impl World {
         let tall = build.tall * keep[build.links[0].bone].x_axis.truncate().length();
         let weight = if walks { tumble::WEIGHT * (tall / 1.75).powi(2).clamp(0.2, 1.6) } else { self.physics.bodies[owner].mass().max(1.0) };
         let (act, now) = (Act::Lies, Tumble::default());
-        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: 0.0, awake: true })
+        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: (0.0, 0), awake: true })
     }
 
     /// How the thing of this name is drawn while the engine has its limbs, off its feet or getting up:
@@ -921,13 +922,17 @@ impl World {
             touches |= body.colliders().iter().any(|&c| self.physics.contact_pairs_with(c).any(|p| p.has_any_active_contact() && self.of_another(p, b)));
         }
         let now = &mut doll.now;
-        // a body meets the ground limb after limb, and has the whole of it within a fifth of a second
+        // a body meets the ground limb after limb, and that is one landing: it is told once nothing more
+        // has been lost for a moment, or a fall on to the feet and then the back would be two small ones
         // (what sliding takes is no blow)
-        let lost = if touches { ((now.velocity - going - Vec3::Y * 9.81 * DT).length() - 0.2).max(0.0) } else { 0.0 };
-        let had = doll.lost;
-        doll.lost = had * 0.92 + lost;
-        if doll.lost < had && had > 0.0 && lost < 0.3 * had {
-            (now.struck, doll.lost) = (had, 0.0);
+        let lost = if touches { (now.velocity - going - Vec3::Y * 9.81 * DT).length() } else { 0.0 };
+        if lost > 0.2 {
+            doll.lost = (doll.lost.0 + lost, 0);
+        } else if doll.lost.0 > 0.0 {
+            doll.lost.1 += 1;
+        }
+        if doll.lost.1 > 3 {
+            (now.struck, doll.lost) = (doll.lost.0, (0.0, 0));
         }
         now.hardest = now.hardest.max(now.struck);
         now.airborne = if touches { 0.0 } else { now.airborne + DT };
@@ -1406,7 +1411,7 @@ pub(super) mod tests {
         world.tumble("anna", Vec3::new(0.0, 0.5, 2.5));
         falls(&mut world, "anna", &[ledge]);
         let t = world.tumbling("anna").unwrap();
-        assert!(t.at.translation.y < 0.6 && t.hardest > 4.5, "{t:?}");
+        assert!(t.at.translation.y < 0.6 && t.hardest > 5.0, "{t:?}");
     }
 
     #[test]

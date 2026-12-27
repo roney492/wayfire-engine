@@ -57,12 +57,13 @@ struct Living {
 }
 
 impl World {
-    /// All that could be in a car: who rides in one is meant to be.
+    /// All that could be in a car: who rides in one is meant to be, and who has hold of a rider.
     fn living(&self) -> Vec<Living> {
+        let hauls = |name: &str| self.cars.list.iter().flat_map(|c| c.seats.iter().flatten()).any(|r| r.haul.as_ref().is_some_and(|h| h.by == name));
         // (each limb of one who is limp is a body, and is put out of it by itself)
         let limp = |name: &str| self.limp(name).is_some();
         let limbs = self.limp_limbs().map(|(name, body)| Living { name: name.into(), body, walker: None, over: true, held: false });
-        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none() && !limp(&w.name)).map(|(k, w)| Living {
+        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none() && !hauls(&w.name) && !limp(&w.name)).map(|(k, w)| Living {
             name: w.name.clone(),
             body: w.body,
             walker: Some(k),

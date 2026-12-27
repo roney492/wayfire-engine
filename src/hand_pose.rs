@@ -323,24 +323,40 @@ impl Skin {
         let thing = Thing { at: Vec3::new(x as f32, y as f32, z as f32) / 500.0, along, radius };
         let mut pose = *from;
         // a finger closes from its root out: each joint in turn until it, or what is past it, is
-        // pressed a millimetre into the thing. The end joint lies back while the middle one bends
+        // pressed a millimetre into the thing. One sinew bends the middle joint and the end one, so the
+        // end goes half as far while the middle bends, and then as far as it can. The knuckle stops
+        // short of all it could do where that leaves the finger round the thing in one even curve: bent
+        // to its utmost it leaves nothing to the middle joint, and the finger is a square hook
         for f in 1..5 {
             const MOST: [f32; 3] = [90.0, 110.0, 80.0];
             let near = |a: [f32; 3]| shape.gaps(f, &thing, shape.finger(f, a.map(f32::to_radians)), &[]).0;
-            let mut a = [-10.0, 0.0, 0.0];
-            for k in 0..3 {
-                if k == 1 {
-                    a[2] = -10.0;
-                }
-                while a[k] < MOST[k] {
-                    let mut next = a;
-                    next[k] += 2.0;
-                    if near(next)[k..].iter().any(|&gap| gap < -0.001) {
-                        break;
+            let closed = |most: [f32; 3], follows: bool| {
+                let mut a = [-10.0, 0.0, 0.0];
+                for k in 0..3 {
+                    while a[k] < most[k] {
+                        let mut next = a;
+                        next[k] += 2.0;
+                        if k == 1 {
+                            next[2] = if follows { next[1] * 0.5 } else { -10.0 };
+                        }
+                        if near(next)[k..].iter().any(|&gap| gap < -0.001) {
+                            break;
+                        }
+                        a = next;
                     }
-                    a = next;
                 }
-            }
+                a
+            };
+            // skin off the thing, as metres, the more so where it is seen to be, and how far from an even curve
+            let cost = |a: [f32; 3]| {
+                let off: f32 = near(a).iter().map(|gap| (gap - 0.001).max(0.0) + 5.0 * (gap - 0.002).max(0.0)).sum();
+                off + 3e-5 * ((a[1] - a[0]).abs() + (a[2] - a[1] * 0.6).abs())
+            };
+            let full = closed(MOST, true);
+            // the end lies back instead where, following, it would come against the thing first and
+            // hold the middle off it
+            let ways = (0..16).map(|n| closed([full[0] - 6.0 * (n / 2) as f32, MOST[1], MOST[2]], n % 2 == 0));
+            let a = ways.fold((cost(full), full), |best, a| if cost(a) < best.0 { (cost(a), a) } else { best }).1;
             if near(a).into_iter().fold(f32::MAX, f32::min) < 0.012 {
                 pose.bend[f - 1] = a;
             }

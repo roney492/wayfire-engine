@@ -20,6 +20,9 @@
 //!
 //! `wayfire bench [SCRIPT.txt] [--sizes WxH,WxH] [..] [cargo build arguments]`: frame time and fps of the
 //! game as a table (the engine's `bench.rs`).
+//!
+//! `wayfire shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1] [cargo build arguments]`: check a
+//! model written as text and draw it (the engine's `docs/SHAPES.md`).
 
 mod apk;
 mod game;
@@ -55,6 +58,7 @@ fn main() {
         Some("apk") => std::process::exit(apk::apk(args.collect())),
         Some("test") => std::process::exit(test(&args.collect::<Vec<_>>())),
         Some("bench") => std::process::exit(bench(args.collect())),
+        Some("shape") => std::process::exit(shape(args.collect())),
         Some("--version" | "-V" | "version") => {
             println!("wayfire {}\n{CREDIT}", env!("CARGO_PKG_VERSION"));
             std::process::exit(0);
@@ -137,10 +141,32 @@ fn bench(args: Vec<String>) -> i32 {
             build.push(arg);
         }
     }
+    run_game(&game, build)
+}
+
+/// `wayfire shape`: the same for one model of it, with `--shape`.
+fn shape(args: Vec<String>) -> i32 {
+    let (mut game, mut build) = (vec!["--shape".to_string()], Vec::new());
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if ["--picture", "--glb", "--open"].contains(&arg.as_str()) {
+            game.push(arg);
+            game.extend(args.next());
+        } else if arg.ends_with(".shape") {
+            game.insert(1, arg);
+        } else if arg != "--" {
+            build.push(arg);
+        }
+    }
+    run_game(&game, build)
+}
+
+/// Build the game of this folder and run it with these arguments, to its end.
+fn run_game(game: &[String], build: Vec<String>) -> i32 {
     // kept to the end, as it removes the copy of the game it made
     let mut games = Games::new(build);
     let ran = games.built().and_then(|(program, _)| {
-        std::process::Command::new(program).args(&game).status().map_err(|e| format!("cannot start the game: {e}"))
+        std::process::Command::new(program).args(game).status().map_err(|e| format!("cannot start the game: {e}"))
     });
     match ran {
         Ok(status) => status.code().unwrap_or(1),
@@ -362,7 +388,7 @@ fn why(told: &str) -> Vec<&str> {
 }
 
 fn help() -> String {
-    format!("{CREDIT}\n\nusage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]\n       wayfire --help | --version", apk::USAGE)
+    format!("{CREDIT}\n\nusage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]\n       wayfire shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1] [cargo build arguments]\n       wayfire --help | --version", apk::USAGE)
 }
 
 fn usage() -> ! {
@@ -507,6 +533,20 @@ fn tools() -> Value {
                 "before": {"type": "string", "description": "script lines played first, such as those past the menu"}
             }),
             &[],
+        ),
+        tool(
+            "shape",
+            "Read a model written as text (a .shape file: primitives, outlines, lathe, loft, cuts, bevels, mirrors, \
+             parts that turn; the engine's docs/SHAPES.md), check it, and give a picture of it from the front, its left, \
+             above and a corner. Says each part's size and place, whether it is watertight, and what is wrong with it: \
+             what floats, flickers, or turns into the rest; a mistake is told by its line. No world is needed or changed.",
+            json!({
+                "file": {"type": "string", "description": "the .shape file"},
+                "picture": {"type": "boolean", "default": true, "description": "false gives the words alone, which is quicker"},
+                "open": {"type": "number", "minimum": 0, "maximum": 1, "default": 0, "description": "how far what turns is turned in the picture"},
+                "glb": {"type": "string", "description": "a .glb file to write it to as well, for other programs"}
+            }),
+            &["file"],
         ),
         tool("status", "Whether a world is live, where it is, and facts about the game's program.", json!({}), &[]),
         tool("stop", "Stop the game and free its memory; the lines played are kept.", json!({}), &[]),

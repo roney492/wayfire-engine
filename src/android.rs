@@ -4,6 +4,8 @@
 
 #[cfg(target_os = "android")]
 pub use app::{APP, AndroidApp, run_android};
+#[cfg(target_os = "android")]
+pub(crate) use app::immerse;
 
 /// Write the entry point an Android app is started through, in a game's `src/lib.rs`.
 /// `build` makes the world: `wayfire_engine::android_main!(build);`. Elsewhere it writes nothing.
@@ -25,12 +27,39 @@ mod app {
     use std::path::Path;
     use std::sync::OnceLock;
 
+    use jni::objects::{JObject, JValue};
+    use jni::vm::JavaVM;
+    use jni::{jni_sig, jni_str};
     pub use winit::platform::android::activity::AndroidApp;
 
     use crate::{Front, World, window};
 
     /// The app as Android gave it, which the event loop is built of.
     pub static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+    /// Put the status and navigation bars away, until a swipe brings them for a moment. Android has
+    /// them back after the window has lost focus, so this is asked for each time it is gained. A
+    /// screen's notch is left to Android, which keeps the window clear of it.
+    pub(crate) fn immerse() {
+        let Some(app) = APP.get().cloned() else { return };
+        let again = app.clone();
+        again.run_on_java_main_thread(Box::new(move || {
+            // SAFETY: the pointers are the running app's own, and this is Java's main thread
+            let jvm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
+            let done = jvm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as _) };
+                let window = env.call_method(&activity, jni_str!("getWindow"), jni_sig!(() -> android.view.Window), &[])?.l()?;
+                let view = env.call_method(&window, jni_str!("getDecorView"), jni_sig!(() -> android.view.View), &[])?.l()?;
+                // stable layout under both bars, both hidden, back again only for a moment on a swipe
+                let flags = [JValue::Int(0x100 | 0x200 | 0x400 | 0x2 | 0x4 | 0x1000)];
+                env.call_method(&view, jni_str!("setSystemUiVisibility"), jni_sig!((jint) -> ()), &flags)?;
+                Ok(())
+            });
+            if let Err(e) = done {
+                eprintln!("cannot hide the system bars: {e}");
+            }
+        }));
+    }
 
     /// The list `wayfire apk` writes of the files it packed: a stamp, then a path a line.
     const LIST: &str = "wayfire.files";

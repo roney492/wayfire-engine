@@ -267,7 +267,8 @@ pub struct Lamp {
     pub reach: f32,
     /// The low and the high corner of the room.
     pub room: [Vec3; 2],
-    /// The share of the sky's light that gets into the room, 0 to 1.
+    /// The share of the sky's light that gets into the room, 0 to 1, where what comes in is not worked
+    /// out: on low graphics, and with `Quality::bounce` off.
     pub sky: f32,
 }
 
@@ -304,6 +305,17 @@ pub enum Look {
     /// Smoke, dust or steam, for a batch of [`Mesh::sheet`]: each instance is a [`Batch::puff`], a soft
     /// ragged see-through sheet turned to the eye, in the mesh's colour. It casts no shadow.
     Smoke = 9,
+    /// Falling water, a sheet of it seen through between its strands: `uv` is metres across it and down
+    /// from its top, and the red of its colour how thick it falls there, 0 to 1. It casts no shadow, and
+    /// `look` sees past it.
+    Falls = 10,
+}
+
+impl Look {
+    /// Seen through, and drawn after all that is not.
+    pub(crate) fn clear(self) -> bool {
+        matches!(self, Look::Glass | Look::Falls)
+    }
 }
 
 /// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one
@@ -751,6 +763,8 @@ pub struct World {
     pub(crate) highlit: BTreeSet<String>,
     /// Showers, taps and the like: spray.rs.
     pub(crate) sprays: Vec<crate::spray::Spraying>,
+    /// What is burning and what was hit: fire.rs.
+    pub(crate) fires: crate::fire::Fires,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -831,6 +845,7 @@ pub struct World {
     /// Steps, ambience and music, which the engine plays by itself, and the volumes.
     pub audio: Audio,
     pub(crate) scenery: Scenery,
+    pub(crate) shapes: crate::shape::Shapes,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
@@ -2137,6 +2152,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
@@ -2188,6 +2204,7 @@ impl World {
             self.keep_out_of_cars(true);
             self.swing_hair();
             self.fly();
+            self.burn();
             self.pass_time();
         }
         self.sound_around();

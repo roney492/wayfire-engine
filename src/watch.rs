@@ -355,7 +355,7 @@ impl Watch {
             self.filed = now;
             self.scenery.clear();
             for (b, batch) in world.batches.iter().enumerate() {
-                if world.gives_way(&batch.name, batch.look) || matches!(batch.look, Look::Glass | Look::Weed | Look::Fish | Look::Smoke) {
+                if world.gives_way(&batch.name, batch.look) || batch.look.clear() || matches!(batch.look, Look::Weed | Look::Fish | Look::Smoke) {
                     continue;
                 }
                 // what flies about, and what shots leave, is not in anyone's way
@@ -377,7 +377,7 @@ impl Watch {
         // every thing somebody may be in, with the box it takes up, found once for all of them
         let mut things = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+            if thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 // one that has been thrown at somebody is meant to meet them
@@ -574,7 +574,7 @@ impl Watch {
     fn drawn_things<'a>(&mut self, world: &'a World) -> Vec<Drawn<'a>> {
         let mut drawn = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+            if thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()

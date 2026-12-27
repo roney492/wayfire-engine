@@ -1,0 +1,21 @@
+# A felling axe, lying along +Y: the haft's end at the bottom, the edge to +X.
+paint ash #c49a63 rough 0.55
+paint steel #8d9298 rough 0.35 metal 0.9
+paint bright #d5d9dd rough 0.18 metal 0.95
+
+part haft ash
+  # oval, swelling at the grip and at the head
+  loft 0 0.036 0.026 0.012 0.008, 0.02 0.044 0.03 0.014 0.006, 0.07 0.034 0.024 0.011 0, 0.3 0.034 0.023 0.011 -0.004, 0.55 0.036 0.024 0.011 0, 0.72 0.046 0.022 0.01 0 smooth steps 5
+
+part head steel
+  # from above: a square poll, cheeks, and drawn out to the edge
+  outline 0.13 -0.045 -0.017 0.004, 0.02 -0.019 0.01, 0.07 -0.009 0.03, 0.125 0, 0.07 0.009 0.03, 0.02 0.019 0.01, -0.045 0.017 0.004 turn 90 0 0 at 0 0.655 0
+  # narrow at the eye, wide at the edge
+  keep outline 0.1 -0.05 0.62, 0.02 0.622, 0.08 0.6 0.06, 0.13 0.578, 0.138 0.64 0.05, 0.13 0.712, 0.08 0.7 0.06, 0.02 0.69, -0.05 0.692
+  # the ground edge
+  cut outline 0.1 0.112 0.5, 0.3 0.5, 0.3 0.8, 0.112 0.8
+
+part edge bright
+  outline 0.13 -0.045 -0.017 0.004, 0.02 -0.019 0.01, 0.07 -0.009 0.03, 0.125 0, 0.07 0.009 0.03, 0.02 0.019 0.01, -0.045 0.017 0.004 turn 90 0 0 at 0 0.655 0
+  keep outline 0.1 -0.05 0.62, 0.02 0.622, 0.08 0.6 0.06, 0.13 0.578, 0.138 0.64 0.05, 0.13 0.712, 0.08 0.7 0.06, 0.02 0.69, -0.05 0.692
+  keep outline 0.1 0.112 0.5, 0.3 0.5, 0.3 0.8, 0.112 0.8

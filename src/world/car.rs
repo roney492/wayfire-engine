@@ -288,11 +288,13 @@ const CLIMB: f32 = 0.8;
 const HAUL: f32 = 1.8;
 const OVER_SILL: f32 = 0.35;
 /// Metres from the middle of the car, out from a door: where one comes up to it, how far in they go
-/// to get a grip, and where the one hauled out comes to stand. Whoever hauls steps back to `BACKED`.
+/// to get a grip, and where the one hauled out comes to stand. Whoever hauls steps back to `BACKED`, or
+/// as far as there is room, and the other always comes to stand `APART` from them.
 const TAKE_HOLD: f32 = 1.3;
 const GRIP: f32 = 1.14;
 const DRAGGED_TO: f32 = 1.5;
-const BACKED: f32 = 2.05;
+const BACKED: f32 = 2.13;
+const APART: f32 = 0.52;
 /// Radians a door swings.
 const SWING: f32 = 1.15;
 const DOOR_NAMES: [&str; 5] = ["fl", "fr", "rl", "rr", "back"];
@@ -867,7 +869,7 @@ impl World {
         let (u, turned, ground) = if let Some(haul) = &rider.haul {
             // round to face out of the door, then out over the sill and down onto their feet
             let u = (haul.time / HAUL).min(1.0);
-            (u, side * PI / 2.0 * eased(0.0, OVER_SILL, u), self.alight_spot(i, k))
+            (u, side * PI / 2.0 * eased(0.0, OVER_SILL, u), self.hauled_to(i, k).map(|to| to[0]))
         } else {
             let u = rider.stood();
             if u == 0.0 {
@@ -895,6 +897,12 @@ impl World {
     /// Where one comes out of seat `k` onto their feet: as far from the car as there is room for.
     fn alight_spot(&self, i: usize, k: usize) -> Option<Vec3> {
         [DRAGGED_TO, TAKE_HOLD].into_iter().find_map(|out| self.by_door(i, k, out))
+    }
+
+    /// Where one hauled out of seat `k` comes to stand, and where whoever hauls them does.
+    fn hauled_to(&self, i: usize, k: usize) -> Option<[Vec3; 2]> {
+        let pair = |back: f32| Some([self.by_door(i, k, (back - APART).max(TAKE_HOLD))?, self.by_door(i, k, back)?]);
+        (0..5).find_map(|n| pair(BACKED - n as f32 * 0.08))
     }
 
     /// Where one stands outside to take hold of somebody sat in a car, by that one's own door, and
@@ -954,21 +962,22 @@ impl World {
         let Some(haul) = &mut rider.haul else { return };
         haul.time += DT;
         let (by, from, u, name) = (haul.by.clone(), haul.from, haul.time / HAUL, rider.walker.clone());
-        if u < OVER_SILL && speed > 0.8 {
+        if u < OVER_SILL && speed > 0.5 {
             // off before they had them out
             self.unhand(&name);
             return;
         }
         if u >= 1.0 {
-            let feet = self.alight_spot(i, k).unwrap_or_else(|| self.spot_out(i, k));
+            let feet = self.hauled_to(i, k).map(|to| to[0]).or_else(|| self.alight_spot(i, k)).unwrap_or_else(|| self.spot_out(i, k));
             return self.put_out(i, k, feet, wrapped(yaw + side(k) * PI / 2.0));
         }
         self.place_rider(i, k);
         // in to take hold, and back as the other comes out
-        if let (Some(hold), Some(to)) = (self.by_door(i, k, TAKE_HOLD), self.by_door(i, k, BACKED).or_else(|| self.by_door(i, k, DRAGGED_TO))) {
+        let to = self.hauled_to(i, k).map(|to| to[1]).or_else(|| self.by_door(i, k, DRAGGED_TO));
+        if let (Some(hold), Some(to)) = (self.by_door(i, k, TAKE_HOLD), to) {
             // held there, so the car's side is no bar to going right in
             let hold = hold - self.physics.bodies[self.cars.list[i].body].rotation() * Vec3::X * side(k) * (TAKE_HOLD - GRIP);
-            let feet = from.lerp(hold, eased(0.0, 0.2, u)).lerp(to, eased(0.35, 0.95, u));
+            let feet = from.lerp(hold, eased(0.0, 0.2, u)).lerp(to, eased(0.32, 0.85, u));
             self.hold_at(&by, feet, wrapped(yaw - side(k) * PI / 2.0));
         }
     }

@@ -68,6 +68,7 @@ const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
 const HAIR = 64u;    // and this: how far its hair has swung is just before them, after that
 const PICKED = 128u; // and this: lit round its edges, as something picked is
+const HIT = 256u;    // and this: blinking white, as something just hit is
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -473,22 +474,28 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
             }
         }
     }
-    // under a roof little of the sky gets in. A wall is asked a step out from itself, past the eaves,
-    // and leaves and grass, which do not roof anything, are as open as what is over them.
-    if frame.lamp_count.y == 0u {  // not on low graphics
+    // what has come off other things, or in at a door (bounce.wgsl)
+    let thrown = bounced(pos, normal, view);
+    // where that is not known, under a roof little of the sky gets in. A wall is asked a step out from
+    // itself, past the eaves, and leaves and grass, which do not roof anything, are as open as what is
+    // over them.
+    if thrown.w < 1.0 && frame.lamp_count.y == 0u {  // not on low graphics
         let overhead = open_above(pos + vec3f(normal.x, 0.0, normal.z) * 0.8, normal);
         sky_share *= mix(INDOORS, 1.0, overhead);
     }
+    let open = around;
+    around = mix(around * sky_share, thrown.rgb * eased(thrown.rgb), thrown.w);
+    sky_share = clamp(dot(around, vec3f(1.0)) / max(dot(open, vec3f(1.0)), 0.0001), 0.0, 1.0);
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
         // surface is smooth
         let soft = mix(0.03, 1.0, rough);
         let up = smoothstep(-soft, soft, reflect(-view, normal).y);
-        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), around, rough * rough);
+        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), open, rough * rough);
         let low = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
         back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
     }
-    return albedo * (sun + around * sky_share + lamps) + back;
+    return albedo * (sun + around + lamps) + back;
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how
@@ -717,14 +724,27 @@ fn fs_ground(in: Out) -> Targets {
             near_rock += layer(south, 11.0, 1) * w.z;
             far_rock += layer(south, 47.0, 1) * w.z;
         }
-        rock = mix(near_rock, far_rock, 0.45) * 0.72;
+        // the broad picture is a blur from close by
+        rock = mix(near_rock, far_rock, 0.45 * smoothstep(4.0, 40.0, distance(pos, frame.eye.xyz))) * 0.72;
         let bed = vec3f(0.3, 1.0, 0.3);
         broken = crags(pos, dx, dy, w, 11.0) + crags(pos, dx, dy, w, 2.3) * 0.6 + crags(pos, dx, dy, w, 37.0) * 1.3
             + crags(pos * bed, dx * bed, dy * bed, w, 4.5) * 1.2;
         broken -= base * dot(broken, base);
     }
-    // moss catches on the ledges, and it is dim under them
-    var stone = mix(rock, moss * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
+    // moss catches on the ledges, and it is dim under them. On a face it is seen from the side too:
+    // from above alone it would run down it in streaks
+    var clinging = moss;
+    if rocky > 0.0 && !covered && w.y < 0.996 {
+        let tint = mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+        clinging *= w.y;
+        if w.x > 0.004 {
+            clinging += layer(Spot(pos.zy, dx.zy, dy.zy), 6.0, 0) * tint * w.x;
+        }
+        if w.z > 0.004 {
+            clinging += layer(Spot(pos.xy, dx.xy, dy.xy), 6.0, 0) * tint * w.z;
+        }
+    }
+    var stone = mix(rock, clinging * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
     var color = mix(moss, stone, rocky);
     if sandy > 0.0 {
@@ -912,8 +932,27 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         let breath = 1.0 - 0.35 * (0.5 + 0.5 * sin(frame.sun.w * 4.5));
         color += vec3f(0.48, 1.0, 0.66) * (pow(1.0 - min(facing, 1.0), 2.4) * 1.5 + 0.16) * breath;
     }
+    if (in.thing.y & HIT) != 0u {
+        color = mix(color, vec3f(1.0), 0.6);
+    }
     var out: Targets;
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+// Falling water: strands that go down as fast as they have fallen far, and part on the way.
+fn falling(in: Out, normal: vec3f) -> Targets {
+    let since = sqrt(max(in.uv.y, 0.0) * 0.204 + 0.05);  // seconds since it left the top
+    let v = since - frame.sun.w;
+    let u = in.uv.x + (noise(vec2f(in.uv.x * 0.7, v * 0.9)) - 0.5) * 0.5;
+    let strands = noise(vec2f(u * 1.7, v * 1.6)) * 0.45 + noise(vec2f(u * 5.3, v * 3.4)) * 0.35 + noise(vec2f(u * 17.0, v * 7.0)) * 0.2;
+    let thick = in.color.r;
+    var out: Targets;
+    let white = smoothstep(0.36, 0.7, strands);
+    let color = toned(lit(mix(vec3f(0.16, 0.25, 0.28), vec3f(0.7, 0.76, 0.79), white), normal, in.pos, 0.0, vec3f(0.0), MATTE));
+    let cover = smoothstep(0.6, 1.1, strands + thick * 0.55) * smoothstep(0.0, 0.25, thick);
+    out.color = vec4f(hazed(color, in.pos), cover * 0.94);
     out.id = in.thing.x;
     return out;
 }
@@ -925,6 +964,9 @@ fn fs_glass(in: Out) -> Targets {
     var normal = normalize(in.normal);
     if dot(normal, view) < 0.0 {
         normal = -normal;
+    }
+    if in.thing.y == 10u {
+        return falling(in, normal);
     }
     let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
     var bounce = reflect(-view, normal);

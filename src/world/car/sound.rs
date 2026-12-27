@@ -83,7 +83,7 @@ pub(crate) fn tyres(surface: &str) -> Vec<f32> {
         "dirt" => (1.0, 0.6, 0.004, 450.0),
         "gravel" => (0.6, 0.7, 0.03, 1700.0),
         "stone" => (1.2, 0.4, 0.0, 1100.0),
-        _ => (0.4, 1.0, 0.0, 1300.0), // water
+        _ => (0.4, 1.0, 0.0, 1900.0), // water
     };
     let mut low = made(1.6, |_| noise());
     below(&mut low, 140.0);

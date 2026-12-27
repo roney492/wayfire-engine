@@ -1,6 +1,7 @@
 //! What a car runs into that does not move: what it was, how hard, and whether it gave way.
 
 use super::*;
+use crate::world::shot::Matter;
 
 /// Something fixed a car has just run into, from `World::car_crashes`. Loose things and those who
 /// walk are in `World::car_hits`.
@@ -125,5 +126,41 @@ impl World {
             None if what == "ground" => "crunch",
             None => "crash",
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A car driven flat out at a wooden post 30 m off that gives way above `gives` m/s: what it ran
+    /// into, how far it got, and how often wood and metal were heard.
+    fn drive_at(gives: f32) -> (Vec<CarCrash>, f32, f32, f32) {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 1.0));
+        world.set_matter("sapling", Matter::Wood);
+        let post = world.add_solid("sapling", SharedShape::cylinder(1.5, 0.15), Pose::from_translation(Vec3::new(0.0, 2.5, -150.0)));
+        world.breaks(post, 0.15, gives, 200.0);
+        world.add_car("car", Car::default(), Vec3::new(0.0, 1.5, -180.0), 0.0);
+        let mut met = Vec::new();
+        for _ in 0..360 {
+            world.drive("car", Drive { throttle: 1.0, ..Default::default() });
+            world.step(&Input::default());
+            met.extend(world.car_crashes().to_vec());
+            let at = world.car("car").unwrap().at.translation;
+            world.camera.fixed = Some((at + Vec3::new(0.0, 2.0, -3.0), at));
+        }
+        let heard = |what: &str| world.value(&format!("heard.car.{what}")).unwrap_or(0.0);
+        (met, world.car("car").unwrap().at.translation.z, heard("splinter"), heard("crash"))
+    }
+
+    #[test]
+    fn a_fast_car_breaks_a_post_and_goes_on_and_a_post_that_holds_stops_it_with_a_wooden_blow() {
+        let (met, got, wood, metal) = drive_at(4.0);
+        assert!(met.len() == 1 && met[0].broke && met[0].what == "sapling" && got > -140.0, "{met:?} {got}");
+        assert!(wood >= 1.0 && metal == 0.0, "{wood} {metal}");
+        let (met, got, wood, metal) = drive_at(100.0);
+        assert!(met.iter().any(|c| !c.broke && c.what == "sapling") && got < -150.0, "{met:?} {got}");
+        assert!(wood >= 1.0 && metal == 0.0, "{wood} {metal}");
     }
 }

@@ -35,7 +35,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 
 | | |
 |---|---|
-| 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
+| 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles; ground too steep to walk on is broken rock with ledges and knobs, in what is drawn, what is solid and `height_at` alike |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, with hair that swings as they move from one line |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
@@ -239,8 +239,9 @@ KayKit's hooded rogue ([CC0](examples/valley/assets/rogue/CC0.txt)), and everyth
 
 ## Try it
 
-You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. Only Windows
-has been tested. Scripts also run with no card: pictures are then drawn in software, far more slowly.
+You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. It is played and tested on
+Windows. On Linux it builds, passes its tests and opens a window on a machine with no card, and nobody
+has played it there; on Android it has been tried on one phone. Scripts also run with no card: pictures are then drawn in software, far more slowly.
 
 ```sh
 git clone https://github.com/roney492/wayfire-engine
@@ -331,6 +332,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
+| `climb("anna")` | how they hold it: `limbs`, two hands and two feet, each at a ledge or a knob that stays where it is while the body is hauled past, one on its way at a time |
+| `keep_out_of_ground("anna", &flesh, at, &mut moves)` | whatever the pose, no head, hand, shin or foot of theirs is in a steep slope: the back and the head bend from it, elbows and knees swing clear, hands turn about what they hold. Done to a pose after `put_feet_down`, with one `Flesh::of(&skin, [hips, neck], &[arms and legs])` for each model |
 | `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
 | `bubbles(at, count, spread)` | let bubbles go at a point under water: they wobble up to the surface |
 | `move_batch("minnows", transforms)` | put the copies of a batch without shadows somewhere else, every step if need be |

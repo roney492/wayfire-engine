@@ -53,7 +53,7 @@ pub(crate) struct Roads {
     middle: Vec<f32>,
     gravel: Vec<bool>,
     /// Grid points of the ground that a road has levelled, which later ones leave be.
-    level: Vec<bool>,
+    pub(super) level: Vec<bool>,
     /// Lengths of deck: the two ends on the road's top, and the width.
     pub(crate) bridges: Vec<(Vec3, Vec3, f32)>,
 }
@@ -116,7 +116,7 @@ impl Terrain {
             return Vec::new();
         }
         let line = every_metre(&road.points);
-        let ground: Vec<f32> = line.iter().map(|p| self.height_at(p.x, p.y)).collect();
+        let ground: Vec<f32> = line.iter().map(|p| self.lie_at(p.x, p.y)).collect();
         // where it runs on one laid before, over ground or deck, it goes at that one's height
         let laid: Vec<Option<f32>> = line
             .iter()
@@ -167,10 +167,11 @@ impl Terrain {
                 self.heights[k] = natural.clamp(top[i] - room, top[i] + room);
             }
         }
+        self.weigh();
         self.paint(&line, road);
         // deck wherever the ground has fallen away beneath it over water, or into a gully; a
         // shallow dip on dry ground, as beside an earlier road, is simply driven through
-        let under: Vec<f32> = line.iter().zip(&top).map(|(p, &y)| y - self.height_at(p.x, p.y)).collect();
+        let under: Vec<f32> = line.iter().zip(&top).map(|(p, &y)| y - self.lie_at(p.x, p.y)).collect();
         let hollow: Vec<bool> = under.iter().zip(&ground).map(|(&d, &g)| d > 1.2 || d > 0.35 && g < water + 0.2).collect();
         let at = |i: usize| Vec3::new(line[i].x, top[i], line[i].y);
         let old = self.roads.bridges.len();
@@ -305,7 +306,7 @@ impl Terrain {
                 return Some(way);
             }
             let here = middle(id);
-            let low = self.height_at(here.x, here.y);
+            let low = self.lie_at(here.x, here.y);
             for (heading, (dx, dz)) in WAYS.into_iter().enumerate() {
                 let turn = if came == 8 { 0 } else { (heading + 8 - came) % 8 };
                 let turn = turn.min(8 - turn);
@@ -318,7 +319,7 @@ impl Terrain {
                 if next != goal && blocked(there) {
                     continue;
                 }
-                let high = self.height_at(there.x, there.y);
+                let high = self.lie_at(there.x, there.y);
                 let length = here.distance(there);
                 let slope = (high.max(water + DECK) - low.max(water + DECK)) / length;
                 let mut step = length * (1.0 + (slope / 0.09).powi(2));

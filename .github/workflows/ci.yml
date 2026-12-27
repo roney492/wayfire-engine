@@ -45,3 +45,20 @@ jobs:
           for script in examples/valley/walk.txt examples/valley/sounds.txt; do
             cargo run --release --locked --example valley -- --run "$script"
           done
+      # the game in a real window on a virtual screen, never in front: it is still up after two minutes,
+      # and a picture of it is kept
+      - name: A window on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb libxkbcommon-x11-0 imagemagick
+          xvfb-run -a -s "-screen 0 1280x720x24" bash -c '
+            ./target/release/examples/valley > linux-window.log 2>&1 & game=$!
+            sleep 120
+            import -window root linux-window.png
+            cat linux-window.log
+            kill $game'
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: linux-window
+          path: linux-window.png

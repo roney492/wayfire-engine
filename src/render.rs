@@ -9,7 +9,7 @@ use crate::crowd::{Kind, Sorted};
 use crate::hud::Painter;
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
-use crate::world::{Chunk, Material, Picture, Pulled};
+use crate::world::{Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
@@ -37,8 +37,10 @@ const MIRROR_REACH: f32 = 220.0;
 const MIRROR_SHRINK: u32 = 3;
 /// Nothing with less than this round it is mirrored, in metres.
 const MIRROR_LEAST: f32 = 1.2;
-/// Metres within which steep ground is drawn cut into pieces, on high graphics.
-const FINE_REACH: f32 = 60.0;
+/// Metres within which steep ground is drawn as the broken rock it is, on high graphics and on low.
+const CRAG_REACH: [f32; 2] = [40.0, 12.0];
+/// Tiles of it kept on the card when they are not drawn, for one who looks about.
+const CRAGS_KEPT: usize = 24;
 const SHADE: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const TEXTURE: u32 = 1024;
 pub(crate) const SHADOW_MAP: u32 = 2048;
@@ -259,6 +261,8 @@ struct Run {
     smoke: bool,
     /// Which of the mesh's indices, when not all of them.
     part: Option<std::ops::Range<u32>>,
+    /// The tile of steep ground drawn from its own mesh, in place of that part.
+    crag: Option<usize>,
     /// Bent by its bones as it is drawn.
     skinned: bool,
     /// Some of it is bent out of somebody's way.
@@ -420,6 +424,10 @@ pub struct Renderer {
     /// Where the wide shadow picture was drawn from, the world's `still` count then and where the
     /// light came from.
     far_drawn: Option<(Vec3, Mat4, u64, Vec3)>,
+    /// Tiles of broken rock on the card: when each was last drawn, its vertices, indices and how many.
+    crags: std::collections::HashMap<usize, (u64, wgpu::Buffer, wgpu::Buffer, u32)>,
+    /// Pictures drawn so far.
+    drawn: u64,
     /// Where the picture of what the rain reaches was drawn from, its view, the world's `still` count
     /// then and the way the rain fell.
     open_drawn: Option<(Vec3, Mat4, u64, Vec3)>,
@@ -1084,6 +1092,8 @@ impl Renderer {
             shade: None,
             painter,
             far_drawn: None,
+            crags: Default::default(),
+            drawn: 0,
             open_drawn: None,
             open_map,
             clock: None,
@@ -1239,6 +1249,28 @@ impl Renderer {
         }
     }
 
+    /// The tiles of broken rock that are asked for, put on the card: made as they are come near, so
+    /// that a whole land's need not be held. Those longest not drawn go.
+    fn make_crags(&mut self, world: &World, asked: impl Iterator<Item = usize>) {
+        let Some(terrain) = &world.terrain else { return };
+        self.drawn += 1;
+        for tile in asked {
+            let (device, queue) = (&self.device, &self.queue);
+            let crag = self.crags.entry(tile).or_insert_with(|| {
+                let mesh = terrain.near_mesh(tile);
+                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh)), wgpu::BufferUsages::VERTEX);
+                let indices = filled(device, queue, bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
+                (0, vertices, indices, mesh.indices.len() as u32)
+            });
+            crag.0 = self.drawn;
+        }
+        while self.crags.len() > CRAGS_KEPT
+            && let Some((&tile, _)) = self.crags.iter().filter(|(_, c)| c.0 != self.drawn).min_by_key(|(_, c)| c.0)
+        {
+            self.crags.remove(&tile);
+        }
+    }
+
     /// What to draw from the camera, and what casts a shadow, as runs over one list of instances,
     /// with the bones of those in a pose. `dark` lights the panes of rooms with a lamp. The third of
     /// those that cast is what keeps the rain off, asked for round `open`: all that stays where it is
@@ -1282,7 +1314,7 @@ impl Renderer {
                 let from = all.len() as u32;
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, skinned: false, bends });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1381,34 +1413,39 @@ impl Renderer {
                 }
                 continue;
             }
-            // steep ground is cut up only where it is near enough for that to be seen
-            let fine = |chunk: &Chunk, center: Vec3| {
-                if center.distance(eye) - chunk.radius < FINE_REACH { chunk.indices.clone() } else { chunk.coarse.clone() }
-            };
-            for chunk in chunks {
+            // steep ground is broken only where it is near enough for that to be seen
+            let reach = CRAG_REACH[usize::from(low)];
+            for (tile, chunk) in chunks.iter().enumerate() {
                 let center = model.transform_point3(chunk.center);
+                let crag = (chunk.broken && center.distance(eye) - chunk.radius < reach).then_some(tile);
+                let mut push = |list: &mut Vec<Run>, ground: bool, crag: Option<usize>| {
+                    // tiles that follow one another are one draw
+                    if let Some(Run { mesh, part: Some(part), crag: None, .. }) = list.last_mut()
+                        && crag.is_none()
+                        && (*mesh, part.end) == (thing.mesh, chunk.indices.start)
+                    {
+                        part.end = chunk.indices.end;
+                        return;
+                    }
+                    push(list, thing.mesh, ground, vec![one]);
+                    let run = list.last_mut().expect("just pushed");
+                    (run.part, run.crag, run.water) = (Some(chunk.indices.clone()), crag, thing.look == Look::Water);
+                };
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
                     let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
                     if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
-                        push(square, thing.mesh, false, vec![one]);
                         // the far square is too wide to show what the pieces would add
-                        let part = if k == 0 && !low { fine(chunk, center) } else { chunk.coarse.clone() };
-                        square.last_mut().expect("just pushed").part = Some(part);
+                        push(square, false, crag.filter(|_| k == 0));
                     }
                 }
                 if keeps_off(thing.look, center, chunk.radius) {
-                    push(&mut casters[2], thing.mesh, false, vec![one]);
-                    casters[2].last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
+                    push(&mut casters[2], false, None);
                 }
                 if in_water(thing.look, center, chunk.radius) {
-                    push(&mut shown, thing.mesh, ground, vec![one]);
-                    shown.last_mut().expect("just pushed").part = Some(chunk.coarse.clone());
+                    push(&mut shown, ground, None);
                 }
                 if seen(&frustum, center, chunk.radius) {
-                    push(&mut visible, thing.mesh, ground, vec![one]);
-                    let part = if low { chunk.coarse.clone() } else { fine(chunk, center) };
-                    visible.last_mut().expect("just pushed").part = Some(part);
-                    visible.last_mut().expect("just pushed").water = thing.look == Look::Water;
+                    push(&mut visible, ground, crag);
                 }
             }
         }
@@ -1578,6 +1615,7 @@ impl Renderer {
                 ));
             }
         }
+        self.make_crags(world, visible.iter().chain(casters.iter().flatten()).filter_map(|r| r.crag));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         if bytes.len() as u64 > self.instances.size() {
             let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
@@ -1671,6 +1709,13 @@ impl Renderer {
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
             let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m].0);
+            if let Some((_, vertices, indices, count)) = run.crag.and_then(|tile| self.crags.get(&tile)) {
+                pass.set_bind_group(1, picture, &[]);
+                pass.set_vertex_buffer(0, vertices.slice(..));
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, run.from..run.to);
+                return;
+            }
             let Some((vertices, indices, pulled)) = &mesh.buffers else { return };
             if let Some(pulled) = pulled.as_ref().filter(|_| run.skinned) {
                 pass.set_vertex_buffer(2, pulled.slice(..));
@@ -1874,7 +1919,8 @@ impl Renderer {
 
         let count = |runs: &[Run]| {
             let triangles = |r: &Run| {
-                let indices = r.part.as_ref().map_or(self.meshes[r.mesh].count, |p| p.len() as u32);
+                let crag = r.crag.and_then(|tile| self.crags.get(&tile)).map(|c| c.3);
+                let indices = crag.unwrap_or_else(|| r.part.as_ref().map_or(self.meshes[r.mesh].count, |p| p.len() as u32));
                 (indices / 3) as u64 * (r.to - r.from) as u64
             };
             runs.iter().map(triangles).sum::<u64>()

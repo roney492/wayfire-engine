@@ -107,6 +107,14 @@ impl World {
             let (front, back) = (ground(at + ahead(yaw) * along), ground(at - ahead(yaw) * along));
             y = y.max((front + back) * 0.5);
             turned *= Quat::from_rotation_x(-(front - back).atan2(2.0 * along));
+            // on broken rock its ledges stand up between those
+            if self.terrain.as_ref().is_some_and(|t| t.broken_at(at.x, at.y)) {
+                let (fore, side) = (ahead(yaw) * along, ahead(yaw).perp() * along * 0.4);
+                for k in 0..15 {
+                    let (t, aside) = ((k % 5) as f32 * 0.5 - 1.0, (k / 5) as f32 - 1.0);
+                    y = y.max(ground(at + fore * t + side * aside) - t * (front - back) * 0.5);
+                }
+            }
         }
         Pose::from_parts(Vec3::new(at.x, y, at.y), turned)
     }

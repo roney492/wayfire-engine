@@ -22,20 +22,44 @@ const BEARING: usize = 4;
 /// How far the points of one body have to go along the unit `down` to lie on those of another; less
 /// than nothing where they are already in them. None if they would pass each other by.
 pub fn rest_on(above: &[Vec3], below: &[Vec3], down: Vec3) -> Option<f32> {
-    let (u, v) = down.any_orthonormal_pair();
-    let cell = |p: Vec3| ((p.dot(u) / CELL).floor() as i32, (p.dot(v) / CELL).floor() as i32);
-    // the top of what is below, square by square
-    let mut top: HashMap<(i32, i32), f32> = HashMap::new();
-    for &p in below {
-        let at = p.dot(down);
-        top.entry(cell(p)).and_modify(|t| *t = t.min(at)).or_insert(at);
+    Tops::of(below, down).rest(above)
+}
+
+/// The top of a body as it is met going along the unit `down`, kept to try one thing after another
+/// against it: [`rest_on`] works it out again each time.
+#[derive(Clone)]
+pub struct Tops {
+    down: Vec3,
+    /// How far along `down` the first of it is, square by square.
+    top: HashMap<(i32, i32), f32>,
+}
+
+impl Tops {
+    pub fn of(below: &[Vec3], down: Vec3) -> Tops {
+        let mut tops = Tops { down, top: HashMap::new() };
+        let cell = tops.cells();
+        for &p in below {
+            let at = p.dot(down);
+            tops.top.entry(cell(p)).and_modify(|t| *t = t.min(at)).or_insert(at);
+        }
+        tops
     }
-    let mut gaps: Vec<f32> = above.iter().filter_map(|&p| top.get(&cell(p)).map(|t| t - p.dot(down))).collect();
-    if gaps.is_empty() {
-        return None;
+
+    fn cells(&self) -> impl Fn(Vec3) -> (i32, i32) + use<> {
+        let (u, v) = self.down.any_orthonormal_pair();
+        move |p| ((p.dot(u) / CELL).floor() as i32, (p.dot(v) / CELL).floor() as i32)
     }
-    let bears = (BEARING - 1).min(gaps.len() - 1);
-    Some(*gaps.select_nth_unstable_by(bears, f32::total_cmp).1)
+
+    /// How far the points of `above` have to go to lie on it, as [`rest_on`] says.
+    pub fn rest(&self, above: &[Vec3]) -> Option<f32> {
+        let cell = self.cells();
+        let mut gaps: Vec<f32> = above.iter().filter_map(|&p| self.top.get(&cell(p)).map(|t| t - p.dot(self.down))).collect();
+        if gaps.is_empty() {
+            return None;
+        }
+        let bears = (BEARING - 1).min(gaps.len() - 1);
+        Some(*gaps.select_nth_unstable_by(bears, f32::total_cmp).1)
+    }
 }
 
 /// How far `one` has to be moved to be out of `other`, and how far along itself they are nearest

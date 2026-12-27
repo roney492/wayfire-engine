@@ -11,6 +11,7 @@
 //! `back`), `car.wheels`, `car.skid`, `car.road`, `car.facing` and `car.x`.
 
 pub(super) mod model;
+mod crash;
 mod damage;
 pub(crate) mod keep;
 mod sound;
@@ -21,6 +22,7 @@ use rapier3d::glamx::Mat3;
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 
 use super::*;
+pub use crash::CarCrash;
 use model::{BASE, HELM, HELM_LEAN, HELM_RADIUS, RIDE, SEAT, TRACK, WHEEL};
 
 /// The length of a spring with nothing on it, and how far it can be pressed or drawn from there.
@@ -143,6 +145,8 @@ const KNOCKS: f32 = 3.0;
 pub(crate) struct Cars {
     list: Vec<Driven>,
     hits: Vec<CarHit>,
+    crashes: Vec<CarCrash>,
+    breakable: Vec<crash::Breakable>,
     /// The frame each was last struck, so that one blow is told once.
     struck: BTreeMap<String, u64>,
     /// Who had to be put out of a car's way in the last step.
@@ -1180,8 +1184,10 @@ impl World {
             }
         }
         self.cars.hits.clear();
+        self.cars.crashes.clear();
         for i in 0..self.cars.list.len() {
             self.drive_one(i, input);
+            self.break_ahead(i);
             self.crash(i);
         }
     }
@@ -1520,6 +1526,7 @@ impl World {
         for i in 0..self.cars.list.len() {
             self.doors_and_lights(i);
             self.car_harm(i);
+            self.crashed(i);
             self.car_sounds(i);
         }
         self.car_smoke();

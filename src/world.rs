@@ -40,7 +40,7 @@ pub use climb::{Climb, Grip};
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
-pub use car::{Car, CarHit, CarState, Drive, Seat};
+pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod wield;

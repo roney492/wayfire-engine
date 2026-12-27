@@ -36,8 +36,8 @@ pub(super) struct Gait {
     at: Vec3,
     /// The way its model is stood.
     stood: Quat,
-    /// The lowest foot and where it was.
-    foot: Option<(usize, Vec3)>,
+    /// Its feet and where they were.
+    feet: Vec<(usize, Vec3)>,
     slid: f32,
     went: f32,
 }
@@ -85,28 +85,35 @@ impl Watch {
             let low = |i: usize| body.parts[i].a.y.min(body.parts[i].b.y);
             let bottom = ends.iter().map(|&i| low(i)).fold(f32::MAX, f32::min);
             let top = body.parts.iter().map(|p| p.a.y.max(p.b.y)).fold(f32::MIN, f32::max);
-            let foot = ends
+            let feet: Vec<(usize, Vec3)> = ends
                 .iter()
                 .filter(|&&i| low(i) < bottom + LOW * (top - bottom))
                 .filter_map(|&i| body.at[i].map(|(a, b, _)| (i, stands(a, b))))
-                .min_by(|a, b| a.1.y.total_cmp(&b.1.y));
-            if let (false, Some((i, here)), Some((before, there))) = (fresh, foot, gait.foot)
-                && i == before
+                .collect();
+            // how far over the ground a foot that is down has gone: in a run all are in the air for a time,
+            // and one hangs still there as it swings. Down is as high as it is made to stand, over the floor
+            // the body is on or a step under the foot
+            let slips = |&(i, here): &(usize, Vec3)| {
+                let there = gait.feet.iter().find(|f| f.0 == i)?.1;
+                let made = stands(model.transform_point3(body.parts[i].a), model.transform_point3(body.parts[i].b)).y - at.y;
+                let floor = world.floor_below(here + Vec3::Y * STEP).map_or(at.y, |y| y.max(at.y));
+                let down = (here.y - there.y).abs() < STILL * DT && here.y - floor < made + LIFTED;
+                down.then(|| Vec3::new(here.x - there.x, 0.0, here.z - there.z).length())
+            };
+            // one that swings low is no slide while another stands: of those that are down, the stillest
+            if let Some(slid) = feet.iter().filter_map(slips).min_by(f32::total_cmp)
+                && !fresh
                 // (one off their feet slides, and is meant to)
                 && world.tumbling(body.name).is_none()
-                && (here.y - there.y).abs() < STILL * DT
-                // and only a foot that is down: in a run both are in the air for a time, and the lower
-                // one hangs still there as it swings. Down is as high as it is made to stand, over the
-                // floor the body is on or a step under the foot
-                && here.y - world.floor_below(here + Vec3::Y * STEP).map_or(at.y, |y| y.max(at.y))
-                    < stands(model.transform_point3(body.parts[i].a), model.transform_point3(body.parts[i].b)).y - at.y + LIFTED
+                // (nor has one who is carried a foot on anything)
+                && world.floor_below(at + Vec3::Y * STEP).is_none_or(|y| at.y - y < STEP)
             {
                 let went = Vec3::new(at.x - gait.at.x, 0.0, at.z - gait.at.z).length();
                 // only what goes somewhere: a shifting of the weight is no walk
                 // and no climber, whose lowest foot may be the one that reaches
                 if went > 0.2 * DT && world.climbing(body.name).is_none() {
                     gait.went += went;
-                    gait.slid += Vec3::new(here.x - there.x, 0.0, here.z - there.z).length();
+                    gait.slid += slid;
                 }
             }
             if gait.went >= OVER {
@@ -120,7 +127,7 @@ impl Watch {
                 }
                 (gait.went, gait.slid) = (0.0, 0.0);
             }
-            (gait.turns, gait.at, gait.stood, gait.foot) = (turns, at, stood, foot);
+            (gait.turns, gait.at, gait.stood, gait.feet) = (turns, at, stood, feet);
             now.insert(body.name.to_string(), gait);
         }
         self.gaits = now;

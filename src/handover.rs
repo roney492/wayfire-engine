@@ -96,6 +96,59 @@ impl Handover {
     }
 }
 
+/// How far a bone turns in one step at the most, in degrees: the forearm of a hard blow does not get there,
+/// and what does is no movement but two poses that do not agree.
+const QUICKEST: f32 = 29.8;
+
+/// The last thing before the skin, whatever has posed a body: nothing of it snaps from where it was seen the
+/// step before. A bone that is told to turn further than one can comes after as fast as it can, and what
+/// hangs from it is carried along as it is held.
+#[derive(Clone, Default)]
+pub struct Steady {
+    step: u64,
+    /// The pose as seen the step before and at this one, in the world.
+    before: Vec<Mat4>,
+    now: Vec<Mat4>,
+}
+
+impl Steady {
+    /// `moves` as they are to be seen at this `step`, of a body stood `at` this place. Asked more than once
+    /// in a step, as by one who poses it after another, only the last counts.
+    pub fn keep(&mut self, step: u64, bones: &[Bone], at: Mat4, mut moves: Vec<Mat4>) -> Vec<Mat4> {
+        if self.step != step {
+            // (not seen the step before, it is simply there)
+            self.before = if self.step + 1 == step { std::mem::take(&mut self.now) } else { Vec::new() };
+            self.step = step;
+        }
+        self.now.clear();
+        self.now.extend(moves.iter().map(|&m| at * m));
+        let cosine = |a: &Mat4, b: &Mat4| (a.x_axis.dot(b.x_axis) + a.y_axis.dot(b.y_axis) + a.z_axis.dot(b.z_axis) - 1.0) * 0.5;
+        let most = QUICKEST.to_radians();
+        let there = |a: &Mat4, b: &Mat4| a.transform_point3(bones[0].rest).distance(b.transform_point3(bones[0].rest)) < 1.0;
+        if self.before.len() != moves.len()
+            || !there(&self.before[0], &self.now[0])
+            || self.before.iter().zip(&self.now).all(|(a, b)| cosine(a, b) >= most.cos())
+        {
+            return moves;
+        }
+        let given = joints(bones, &self.now);
+        let mut seen: Vec<(Quat, Vec3)> = Vec::with_capacity(moves.len());
+        for (i, &(turned, joint)) in given.iter().enumerate() {
+            let (to, joint) = match bones[i].parent {
+                Some(p) => (seen[p].0 * given[p].0.inverse() * turned, seen[p].1 + seen[p].0 * joint),
+                None => (turned, joint),
+            };
+            let was = Quat::from_mat4(&self.before[i]);
+            let turned = was.slerp(to, (most / was.angle_between(to).max(most)).min(1.0)).normalize();
+            seen.push((turned, joint));
+            self.now[i] = Mat4::from_rotation_translation(turned, joint - turned * bones[i].rest);
+        }
+        let back = at.inverse();
+        moves.iter_mut().zip(&self.now).for_each(|(m, now)| *m = back * *now);
+        moves
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,6 +173,34 @@ mod tests {
             assert!(step < 12 || now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)), "it gets there");
             was = now;
         }
+    }
+
+    #[test]
+    fn nothing_snaps_whatever_it_is_told_and_what_is_quick_is_left_alone() {
+        let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
+        let bones: Vec<Bone> = (0..3).map(bone).collect();
+        let mut body = Steady::default();
+        let turned = |a: &[Mat4], b: &[Mat4]| (0..3).map(|i| Quat::from_mat4(&a[i]).angle_between(Quat::from_mat4(&b[i])).to_degrees()).fold(0.0, f32::max);
+        let mut was = body.keep(1, &bones, Mat4::IDENTITY, arm(&bones, 0.0));
+        for step in 2..5 {
+            let quick = arm(&bones, 0.16 * (step - 1) as f32);
+            was = body.keep(step, &bones, Mat4::IDENTITY, quick.clone());
+            assert_eq!(was, quick, "27 degrees in a step is as quick as a blow");
+        }
+        let given = arm(&bones, -0.5);
+        for step in 5..20 {
+            // drawn first by what it would be doing, and then by what is done to it
+            body.keep(step, &bones, Mat4::IDENTITY, arm(&bones, 0.9));
+            let now = body.keep(step, &bones, Mat4::IDENTITY, given.clone());
+            assert!(turned(&was, &now) < 29.9, "{} degrees in step {step}", turned(&was, &now));
+            let long = now[1].transform_point3(bones[1].rest).distance(now[2].transform_point3(bones[2].rest));
+            assert!((long - 0.3).abs() < 1e-4, "the bone is {long} long");
+            assert!(step < 14 || turned(&now, &given) < 0.1, "it gets there");
+            was = now;
+        }
+        // and put somewhere else altogether, or not seen for a while, it is simply there
+        assert_eq!(body.keep(20, &bones, Mat4::from_translation(Vec3::Z * 9.0), arm(&bones, 0.9)), arm(&bones, 0.9));
+        assert_eq!(body.keep(30, &bones, Mat4::IDENTITY, given.clone()), given);
     }
 
     #[test]

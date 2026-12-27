@@ -868,6 +868,7 @@ pub struct World {
     names: Vec<String>,
     /// Whose feet `put_feet_down` put on the ground, and how.
     stood: HashMap<String, stand::Stood>,
+    shuffles: HashMap<String, stand::Shuffle>,
     kept_out: HashMap<String, clear::Kept>,
     pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,

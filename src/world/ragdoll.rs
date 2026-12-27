@@ -879,8 +879,10 @@ impl World {
             let over = if let Act::Gives(gives) = &mut d.act { !gives.goes_on() } else { false };
             if !there || over {
                 self.disembody(d);
+                return false;
             }
-            there && !over
+            self.holds_up(d);
+            true
         });
         self.dolls = dolls;
     }
@@ -896,6 +898,7 @@ impl World {
                 Act::Eases { .. } | Act::Gives(_) => {}
             }
         }
+        self.sleep_still(&dolls);
         self.dolls = dolls;
     }
 
@@ -952,9 +955,28 @@ impl World {
         if doll.now.still < 1.0 {
             self.brace(doll);
         }
-        // (what trembles unseen would never be let sleep, and what sleeps costs nothing)
-        if doll.now.still > 1.5 {
-            for &b in &bodies {
+    }
+
+    /// Whoever has lain still for long enough is let sleep, and costs nothing: what trembles unseen
+    /// never would be. A heap of them all at once, or each is woken by the next.
+    fn sleep_still(&mut self, dolls: &[Doll]) {
+        let mut still: Vec<bool> = dolls.iter().map(|d| matches!(d.act, Act::Limp { .. }) && d.now.still > 1.5 && self.stirs(d)).collect();
+        let ids: HashMap<u128, usize> = dolls.iter().enumerate().map(|(k, d)| (self.name_id(&d.name) as u128 | LIMP, k)).collect();
+        let next: Vec<Vec<usize>> = dolls
+            .iter()
+            .zip(&still)
+            .map(|(d, &still)| {
+                let limbs = d.handles().into_iter().filter(|_| still).flat_map(|b| self.physics.bodies[b].colliders());
+                let met = limbs.flat_map(|&c| self.physics.contact_pairs_with(c)).filter(|p| p.has_any_active_contact());
+                let of = met.flat_map(|p| [p.collider1, p.collider2]).filter_map(|c| ids.get(&self.physics.colliders[c].user_data).copied());
+                of.filter(|&k| self.stirs(&dolls[k])).collect()
+            })
+            .collect();
+        while let Some(k) = (0..dolls.len()).find(|&k| still[k] && next[k].iter().any(|&n| !still[n])) {
+            still[k] = false;
+        }
+        for (doll, _) in dolls.iter().zip(still).filter(|(_, still)| *still) {
+            for b in doll.handles() {
                 self.physics.bodies[b].sleep();
             }
         }
@@ -1185,7 +1207,7 @@ pub(super) mod tests {
     }
 
     /// How a game stands her: her arms down, by where they point.
-    fn stood(skin: &Skin) -> Vec<Mat4> {
+    pub(super) fn stood(skin: &Skin) -> Vec<Mat4> {
         let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
         for (b, bone) in skin.bones.iter().enumerate() {
             let side = bone.rest.x.signum();

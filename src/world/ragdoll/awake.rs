@@ -165,7 +165,7 @@ impl World {
             let Some(body) = body.map(|b| &mut self.physics.bodies[b]) else { continue };
             let (a, b, _) = flesh[0];
             let near = (-((body.position() * ((a + b) * 0.5)).distance(at) / 0.28).powi(2)).exp();
-            body.set_linvel((body.linvel() + velocity * (0.45 * near)).clamp_length_max(8.0), true);
+            body.set_linvel((body.linvel() + velocity * (0.8 * near)).clamp_length_max(8.0), true);
         }
     }
 
@@ -175,6 +175,7 @@ impl World {
         let links = &doll.build.links;
         let mut legs = vec![false; links.len()];
         let (mut bodies, mut joints) = (Vec::new(), Vec::new());
+        let aims = doll.turned();
         for (i, link) in links.iter().enumerate() {
             legs[i] = i > 0 && (legs[link.above] || matches!(link.role, Role::Thigh | Role::Leg | Role::Shin | Role::Foot | Role::Tail));
             if legs[i] {
@@ -197,13 +198,11 @@ impl World {
             bodies.push(Some(body));
             joints.push((i > 0).then(|| {
                 let joint = GenericJointBuilder::new(JointAxesMask::LIN_AXES)
-                    .local_frame1(Pose::from_parts(doll.joints[i], link.seat()))
-                    .local_frame2(Pose::from_parts(Vec3::ZERO, link.lies))
+                    .local_frame1(Pose::from_translation(doll.joints[i]))
                     .contacts_enabled(false);
                 self.physics.insert_impulse_joint(bodies[link.above].expect("only legs have none"), body, joint)
             }));
         }
-        let aims = doll.turned();
         // no part of them is stopped by another: where the game has them they are in one another
         for i in 1..bodies.len() {
             for j in i + 1..bodies.len() {
@@ -216,6 +215,39 @@ impl World {
         }
         let seats = links.iter().map(|l| rigid(doll.keep[l.bone]).inverse()).collect();
         doll.act = Act::Gives(Gives { bodies, joints, seats, aims, left: FEELS, asked: 0 });
+    }
+
+    /// What brings one who gives to a blow back to how the game has them: a spring at each joint, that
+    /// turns all that hangs on it as one. A joint's own motor goes by the two parts that meet in it, and
+    /// leaves a chest with a head and two arms on it bent back for as long as the blow is felt.
+    pub(super) fn holds_up(&mut self, doll: &Doll) {
+        let Act::Gives(gives) = &doll.act else { return };
+        let links = &doll.build.links;
+        let mut turns = vec![(Vec3::ZERO, Vec3::ZERO); links.len()];
+        for (i, link) in links.iter().enumerate().skip(1) {
+            let [Some(a), Some(b)] = [link.above, i].map(|i| gives.bodies[i].map(|b| &self.physics.bodies[b])) else { continue };
+            // how fast it swings back, and how soon that is over
+            let [swift, stiff]: [f32; 2] = match link.role {
+                Role::Trunk => [9.0, 0.8],
+                Role::Neck | Role::Head => [11.0, 0.8],
+                _ => [10.0, 0.6],
+            };
+            let off = b.position().rotation * (a.position().rotation * gives.aims[i]).inverse();
+            let off = if off.w < 0.0 { -off } else { off }.normalize().to_scaled_axis();
+            let slows = 2.0 * stiff * swift;
+            let back = (off * swift * swift + (b.angvel() - a.angvel()) * slows) / (1.0 + slows * DT + (swift * DT).powi(2));
+            turns[i] = (back * -DT, b.translation());
+        }
+        for (i, body) in gives.bodies.iter().enumerate().skip(1) {
+            let Some(body) = body.map(|b| &mut self.physics.bodies[b]) else { continue };
+            let (mut on, middle) = (i, body.center_of_mass());
+            while on > 0 {
+                let (turn, joint) = turns[on];
+                body.set_angvel(body.angvel() + turn, true);
+                body.set_linvel(body.linvel() + turn.cross(middle - joint), true);
+                on = links[on].above;
+            }
+        }
     }
 
     /// Whether one of this name is giving to a blow.
@@ -239,32 +271,32 @@ impl World {
         let to: Vec<Pose> = links.iter().zip(&gives.seats).map(|(l, seat)| rigid(drawn[l.bone]) * *seat).collect();
         let share = smooth(0.0, LETS_GO, gives.left);
         let mut seen = to.clone();
+        // The bodies go with the pose, and the physics has only what a blow has put them off by: left to
+        // follow it, arms would come long after how the game moves them.
+        let mut goes = to.clone();
         for (i, link) in links.iter().enumerate().skip(1) {
             let on = to[link.above].rotation.inverse() * to[i].rotation;
-            let mut turn = on;
+            let hung = to[link.above].inverse_transform_point(to[i].translation);
+            let (mut turn, mut turned) = (on, on);
             if let (Some(body), Some(above), Some(joint)) = (gives.bodies[i], gives.bodies[link.above], gives.joints[i]) {
                 let is = |b: RigidBodyHandle| self.physics.bodies[b].position().rotation;
                 let off = (gives.aims[i].inverse() * is(above).inverse() * is(body)).normalize();
                 let off = if off.w < 0.0 { -off } else { off };
-                turn = on * Quat::IDENTITY.slerp(off, share);
+                (turn, turned) = (on * Quat::IDENTITY.slerp(off, share), on * off);
                 gives.aims[i] = on;
-                let aim = motor_angles(link.seat().inverse() * on * link.lies);
-                let [pulls, slows] = match link.role {
-                    Role::Trunk => [170.0, 17.0],
-                    Role::Neck | Role::Head => [210.0, 20.0],
-                    _ => [90.0, 10.0],
-                };
                 if let Some(joint) = self.physics.impulse_joints.get_mut(joint, false) {
-                    for (n, axis) in [JointAxis::AngX, JointAxis::AngY, JointAxis::AngZ].into_iter().enumerate() {
-                        joint.data.set_motor(axis, aim[n], 0.0, pulls, slows);
-                    }
+                    joint.data.local_frame1 = Pose::from_translation(hung);
                 }
             }
-            let above = seen[link.above];
-            seen[i] = Pose::from_parts(above * to[link.above].inverse_transform_point(to[i].translation), (above.rotation * turn).normalize());
+            for (chain, turn) in [(&mut seen, turn), (&mut goes, turned)] {
+                let above = chain[link.above];
+                chain[i] = Pose::from_parts(above * hung, (above.rotation * turn).normalize());
+            }
         }
-        if let Some(hips) = gives.bodies[0] {
-            self.physics.bodies[hips].set_next_kinematic_position(to[0]);
+        for (&body, at) in gives.bodies.iter().zip(goes) {
+            if let Some(body) = body {
+                self.physics.bodies[body].set_position(at, true);
+            }
         }
         let by: Vec<Mat4> = seen.iter().zip(&to).map(|(now, was)| (*now * was.inverse()).to_mat4()).collect();
         Some(drawn.iter().zip(&doll.build.of).map(|(m, &l)| by[l] * *m).collect())
@@ -281,7 +313,7 @@ impl Gives {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{draw, level, person, with};
+    use super::super::tests::{draw, level, person, stood as arms_down, with};
     use super::*;
 
     /// How fast the head goes down as it comes to the ground, in metres a second.
@@ -341,7 +373,7 @@ mod tests {
         for (at, way) in [(Vec3::new(0.0, 1.35, 0.15), Vec3::new(0.0, 0.0, -3.0)), (Vec3::new(0.2, 1.4, 0.0), Vec3::new(-3.0, 0.0, 0.0))] {
             world.flinch("anna", way, at);
             let (mut most, mut head, mut was) = (0.0f32, 0.0f32, bones(&world));
-            for _ in 0..90 {
+            for n in 0..90 {
                 world.step(&Input::default());
                 draw(&mut world, &skin, "anna");
                 let now = bones(&world);
@@ -351,6 +383,8 @@ mod tests {
                 assert!(leap < 20.0, "{leap} degrees in a step");
                 let hand = (Mat4::from_translation(Vec3::ZERO) * now[place("RightHand")]).transform_point3(skin.bones[place("RightHand")].rest);
                 assert!(hand.x > -0.37, "a hand in the wall at {hand}");
+                // by itself, before it is let go
+                assert!(n != 55 || turned(&now, place("Spine1")) < most * 0.5, "the chest is still bent");
                 was = now;
             }
             assert!((5.0..45.0).contains(&most), "the chest gives {most} degrees");
@@ -358,6 +392,30 @@ mod tests {
             assert!((0..stood.len()).all(|i| turned(&bones(&world), i) < 0.1), "as they stood");
             assert_eq!(world.value("anna.ragdoll"), Some(0.0));
             assert_eq!(world.value("ragdolls"), Some(0.0));
+        }
+        // and struck again, the game has her hands go to her face, each arm twisted as it likes
+        world.flinch("anna", Vec3::new(0.0, 0.0, -2.0), Vec3::new(0.0, 1.4, 0.15));
+        let mut hides = arms_down(&skin);
+        for (b, bone) in skin.bones.iter().enumerate() {
+            let side = bone.rest.x.signum();
+            let to = match bone.name.trim_start_matches("rig:Left").trim_start_matches("rig:Right") {
+                "Arm" => Vec3::new(-0.2 * side, 0.1, 1.0),
+                "ForeArm" | "Hand" => Vec3::new(-0.5 * side, 0.9, -0.4),
+                _ => continue,
+            };
+            let turn = Quat::from_axis_angle(to.normalize(), 2.6 * side) * Quat::from_rotation_arc(Vec3::X * side, to.normalize());
+            let joint = hides[bone.parent.unwrap()].transform_point3(bone.rest);
+            hides[b] = Mat4::from_rotation_translation(turn, joint - turn * bone.rest);
+        }
+        for _ in 0..50 {
+            world.step(&Input::default());
+            skin.bend(&mut world, "anna", &arms_down(&skin));
+            skin.bend(&mut world, "anna", &hides);
+        }
+        assert_eq!(world.value("anna.ragdoll"), Some(4.0));
+        for (b, (asked, seen)) in hides.iter().zip(bones(&world)).enumerate() {
+            let off = Quat::from_mat4(asked).angle_between(Quat::from_mat4(&seen)).to_degrees();
+            assert!(off < 15.0, "{} is {off} degrees from how the game has it", skin.bones[b].name);
         }
     }
 }

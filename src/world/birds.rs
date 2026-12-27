@@ -274,7 +274,9 @@ pub struct Birds {
     models: Vec<[(Vec<Corner>, Vec<u32>); 2]>,
     flocks: Vec<Flock>,
     birds: Vec<One>,
-    mesh: Option<usize>,
+    /// Each flock's mesh as seen from near, and the plainer one: only one with a bird in it that shows is
+    /// changed and sent to the card.
+    meshes: Vec<[usize; 2]>,
     /// Which of its two models each bird was last drawn with.
     drawn: Vec<Option<usize>>,
     rng: Rng,
@@ -309,7 +311,7 @@ fn eased(from: &mut f32, to: f32, rate: f32) {
 impl Birds {
     /// None yet. The same seed and the same world give the same birds.
     pub fn new(seed: u64) -> Birds {
-        Birds { spots: Vec::new(), kinds: Vec::new(), models: Vec::new(), flocks: Vec::new(), birds: Vec::new(), mesh: None, drawn: Vec::new(), rng: Rng(seed), clock: 0, were: Vec::new() }
+        Birds { spots: Vec::new(), kinds: Vec::new(), models: Vec::new(), flocks: Vec::new(), birds: Vec::new(), meshes: Vec::new(), drawn: Vec::new(), rng: Rng(seed), clock: 0, were: Vec::new() }
     }
 
     /// `count` of a kind that keep within `range` metres of `home`. Gives the flock's number.
@@ -332,7 +334,7 @@ impl Birds {
     }
 
     /// Set the perches on what is under them, put each flock down at one of its spots, and make the
-    /// mesh they are all drawn with. Once, when the world and all the flocks are there.
+    /// meshes they are drawn with. Once, when the world and all the flocks are there.
     pub fn settle(&mut self, world: &mut World) {
         for spot in self.spots.iter_mut().filter(|s| s.place == Place::Perch) {
             for seat in &mut spot.seats {
@@ -374,19 +376,20 @@ impl Birds {
                 }
             }
         }
-        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
-        for one in &self.birds {
-            for (corners, faces) in &self.models[one.flock] {
-            indices.extend(faces.iter().map(|i| i + vertices.len() as u32));
-            vertices.extend(corners.iter().map(|c| Vertex { pos: [0.0; 3], normal: [0.0, 1.0, 0.0], color: c.color, uv: [0.0; 2] }));
-            }
+        for f in 0..self.flocks.len() {
+            let meshes = [0, 1].map(|i| {
+                let (corners, faces) = &self.models[f][i];
+                let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+                for _ in 0..self.size(f) {
+                    indices.extend(faces.iter().map(|i| i + vertices.len() as u32));
+                    vertices.extend(corners.iter().map(|c| Vertex { pos: [0.0; 3], normal: [0.0, 1.0, 0.0], color: c.color, uv: [0.0; 2] }));
+                }
+                let mesh = world.add_mesh(Mesh::new(vertices, indices, None));
+                world.add_static(&format!("birds{f}_{i}"), mesh, Mat4::IDENTITY, None);
+                mesh
+            });
+            self.meshes.push(meshes);
         }
-        if vertices.is_empty() {
-            return;
-        }
-        let mesh = world.add_mesh(Mesh::new(vertices, indices, None));
-        world.add_static("birds", mesh, Mat4::IDENTITY, None);
-        self.mesh = Some(mesh);
         self.drawn = vec![None; self.birds.len()];
         self.draw(world);
     }
@@ -970,13 +973,12 @@ impl Birds {
     }
 
     fn draw(&mut self, world: &mut World) {
-        let Some(mesh) = self.mesh else { return };
         let (eye, target) = world.camera();
         let ahead = (target - eye).normalize_or_zero();
-        let mut vertices = std::mem::take(&mut world.meshes[mesh].vertices);
-        let mut from = 0;
-        let mut changed = false;
+        // how far each mesh is gone through, and whether anything in it moved
+        let mut gone = vec![[(0, false); 2]; self.meshes.len()];
         for (one, drawn) in self.birds.iter().zip(&mut self.drawn) {
+            let Some(meshes) = self.meshes.get(one.flock) else { continue };
             let kind = &self.kinds[one.flock];
             let off = one.at - eye;
             let far = off.length();
@@ -985,24 +987,25 @@ impl Birds {
             let which = (!out && !matches!(one.doing, Doing::Gone { .. })).then_some(usize::from(far > PLAIN * kind.long));
             let posed = which.map(|_| Posed::of(one, kind));
             for (i, (corners, _)) in self.models[one.flock].iter().enumerate() {
-                let own = &mut vertices[from..from + corners.len()];
-                from += corners.len();
+                let (from, changed) = &mut gone[one.flock][i];
+                let own = &mut world.meshes[meshes[i]].vertices[*from..*from + corners.len()];
+                *from += corners.len();
                 if let Some(posed) = posed.as_ref().filter(|_| which == Some(i)) {
                     for (v, c) in own.iter_mut().zip(corners) {
                         let (pos, normal) = posed.place(kind, c);
                         (v.pos, v.normal) = (pos.to_array(), normal.to_array());
                     }
-                    changed = true;
+                    *changed = true;
                 } else if *drawn == Some(i) {
                     // nothing of it: all its corners in one point
                     own.iter_mut().for_each(|v| v.pos = [0.0; 3]);
-                    changed = true;
+                    *changed = true;
                 }
             }
             *drawn = which;
         }
-        world.meshes[mesh].vertices = vertices;
-        if changed {
+        let moved = gone.iter().flatten().zip(self.meshes.iter().flatten()).filter(|((_, changed), _)| *changed);
+        for (_, &mesh) in moved {
             world.meshes[mesh].revision += 1;
             world.meshes[mesh].lighter.clear();
         }
@@ -1533,7 +1536,7 @@ mod tests {
         let up = birds.flock(hawk, 1, Vec3::Y, 60.0);
         birds.flock(sparrow(), 7, Vec3::Y, 80.0);
         birds.settle(&mut world);
-        let mesh = birds.mesh.unwrap();
+        let all = |world: &World, birds: &Birds| birds.meshes.iter().flatten().flat_map(|&m| world.mesh(m).vertices.clone()).collect::<Vec<_>>();
         let mut gone = 0.0;
         let mut was = birds.places(up).next().unwrap();
         run(&mut world, &mut birds, 60 * 60, |world, birds| {
@@ -1541,7 +1544,7 @@ mod tests {
             assert!((30.0..70.0).contains(&p.y), "{p}");
             gone += p.distance(was);
             was = p;
-            for v in &world.mesh(mesh).vertices {
+            for v in all(world, birds) {
                 assert!(Vec3::from_array(v.pos).is_finite() && Vec3::from_array(v.normal).is_finite());
             }
         });
@@ -1551,7 +1554,7 @@ mod tests {
         birds.flocks[1].stays = 1e6;
         run(&mut world, &mut birds, 60 * 30, |_, _| ());
         if birds.count(1)[0] == 7 && birds.spots[birds.flocks[1].spot.unwrap()].place == Place::Ground {
-            let low = world.mesh(mesh).vertices.iter().filter(|v| v.pos != [0.0; 3]).map(|v| v.pos[1]).fold(f32::MAX, f32::min);
+            let low = all(&world, &birds).iter().filter(|v| v.pos != [0.0; 3]).map(|v| v.pos[1]).fold(f32::MAX, f32::min);
             assert!(low > 0.97, "{low}");
         }
     }

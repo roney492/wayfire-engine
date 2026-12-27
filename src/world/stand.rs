@@ -183,7 +183,7 @@ impl World {
     /// before it is shown. `at` is what its model is drawn at, whose floor the pose was made for. One
     /// who lies is left as they are, as is one who climbs, swims or rides.
     pub fn put_feet_down(&mut self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
-        if self.climbing(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
+        if self.climbing(name).is_some() || self.vault(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
             return;
         }
         let (origin, up, into) = (at.w_axis.truncate(), at.y_axis.truncate().normalize_or(Vec3::Y), at.inverse());
@@ -343,6 +343,40 @@ impl World {
     }
 }
 
+impl Skin {
+    /// A hand that holds something, brought back to where `asked` has it after the body has been moved
+    /// from there, as `World::put_feet_down` lowers it for a boot in a dip: `share` of the way, the
+    /// elbow bending for it. What the hand holds was placed for `asked`, and would lie beside it.
+    /// 0 is the left hand and 1 the right; nothing is done unless its bones are named as Mixamo names them.
+    pub fn hold_on(&self, side: usize, asked: &[Mat4], moves: &mut [Mat4], share: f32) {
+        let Some(bones) = self.hand_bones(side).filter(|b| share > 0.0 && b.upper != b.fore) else { return };
+        let arm = [bones.upper, bones.fore, bones.hand];
+        let [shoulder, elbow, wrist] = arm.map(|i| moves[i].transform_point3(self.bones[i].rest));
+        let to = wrist.lerp(asked[bones.hand].transform_point3(self.bones[bones.hand].rest), share.min(1.0));
+        if to.distance(wrist) < 1e-4 {
+            return;
+        }
+        let long = (shoulder.distance(elbow), elbow.distance(wrist));
+        let line = shoulder + (wrist - shoulder) * ((elbow - shoulder).dot(wrist - shoulder) / (wrist - shoulder).length_squared().max(1e-6));
+        let (bent, end) = reaches(shoulder, to, long, elbow - line);
+        let about = |from: Vec3, to: Vec3, turn: Quat| Mat4::from_translation(to) * Mat4::from_quat(turn) * Mat4::from_translation(-from);
+        let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
+        let takes = [
+            about(shoulder, shoulder, swung(elbow - shoulder, bent - shoulder)),
+            about(elbow, bent, swung(wrist - elbow, end - bent)),
+            // turned as it was, or it would turn on what it holds
+            about(wrist, end, Quat::IDENTITY),
+        ];
+        let mut part = vec![None; self.bones.len()];
+        for (i, bone) in self.bones.iter().enumerate() {
+            part[i] = arm.iter().position(|&b| b == i).or(bone.parent.and_then(|p| part[p]));
+            if let Some(k) = part[i] {
+                moves[i] = takes[k] * moves[i];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,6 +413,43 @@ mod tests {
             moves.push(above * Mat4::from_translation(bone.rest) * Mat4::from_quat(turn) * Mat4::from_translation(-bone.rest));
         }
         moves
+    }
+
+    #[test]
+    fn a_hand_stays_on_what_it_holds_when_the_body_goes_down() {
+        for side in 0..2 {
+            let (_, hand) = crate::hands::built_in(side);
+            let name = ["Left", "Right"][side];
+            // the arm above it: a chest, and an upper arm with the elbow a little bent
+            let (elbow, wrist) = (hand.bones[0].rest, hand.bones[1].rest);
+            let way = (wrist - elbow).normalize();
+            let shoulder = elbow - (way + way.any_orthonormal_vector() * 0.4).normalize() * 0.28;
+            let mut bones = vec![
+                Bone { name: "Spine".into(), parent: None, rest: shoulder - way * 0.2 },
+                Bone { name: format!("{name}Arm"), parent: Some(0), rest: shoulder },
+            ];
+            bones.extend(hand.bones.iter().map(|b| Bone { name: b.name.clone(), parent: Some(b.parent.map_or(1, |p| p + 2)), rest: b.rest }));
+            let skin = Skin::of(hand.mesh, bones, Vec::new(), Vec::new());
+            let asked = vec![Mat4::IDENTITY; skin.bones.len()];
+            for lowered in [Vec3::NEG_Y * 0.02, Vec3::NEG_Y * 0.06, Vec3::Y * 0.03, Vec3::new(0.02, -0.03, 0.01)] {
+                let mut moves = vec![Mat4::from_translation(lowered); skin.bones.len()];
+                skin.hold_on(side, &asked, &mut moves, 1.0);
+                let joint = |i: usize, of: usize| moves[of].transform_point3(skin.bones[i].rest);
+                assert!(joint(1, 1).distance(shoulder + lowered) < 1e-4, "the shoulder goes with the body");
+                for i in 3..skin.bones.len() {
+                    let off = moves[i].transform_point3(skin.bones[i].rest).distance(skin.bones[i].rest);
+                    assert!(off < 0.001, "side {side}, lowered {lowered}: {} is {off} off", skin.bones[i].name);
+                }
+                for (part, end) in [(1, 2), (2, 3)] {
+                    assert!(joint(end, part).distance(joint(end, end)) < 1e-4, "side {side}: a joint comes apart");
+                }
+                // and half as sure of it, half way there
+                let mut half = vec![Mat4::from_translation(lowered); skin.bones.len()];
+                skin.hold_on(side, &asked, &mut half, 0.5);
+                let off = half[3].transform_point3(wrist).distance(wrist);
+                assert!((off - lowered.length() * 0.5).abs() < 0.001, "{off}");
+            }
+        }
     }
 
     /// How far each boot's skin is under what is there at the most, below nothing when over it. The side

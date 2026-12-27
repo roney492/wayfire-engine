@@ -12,6 +12,8 @@ use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
+mod bounce;
+
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
 /// Added to the look of what gives way to people.
@@ -23,6 +25,8 @@ const WORN: u32 = 32;
 const HAIR: u32 = 64;
 /// Drawn lit, as something picked is.
 const PICKED: u32 = 128;
+/// Drawn blinking white, as something just hit is.
+const HIT: u32 = 256;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -124,13 +128,14 @@ struct Drawn {
     piece: [f32; 3],
 }
 
-/// Each vertex with the middle of its piece: what hangs together by its triangles, vertices in one
-/// place being one. A frond, a leaf or a blade of grass is such a piece, and bends as one. The
-/// ground and what has bones bend by other means and are not looked into.
-fn drawn(mesh: &Mesh) -> Vec<Drawn> {
-    let whole = !mesh.chunks.is_empty() || !mesh.pulled.is_empty();
-    let n = mesh.vertices.len();
-    let mut up: Vec<usize> = (0..n).collect();
+/// The piece each vertex is of, by one vertex of it: what hangs together by its triangles, vertices in
+/// one place being one. A frond, a leaf or a blade of grass is such a piece, and bends as one. The
+/// ground and what has bones bend by other means and are not looked into: they have none.
+fn pieces(mesh: &Mesh) -> Vec<u32> {
+    if !mesh.chunks.is_empty() || !mesh.pulled.is_empty() {
+        return Vec::new();
+    }
+    let mut up: Vec<usize> = (0..mesh.vertices.len()).collect();
     fn root(up: &mut [usize], mut i: usize) -> usize {
         while up[i] != i {
             up[i] = up[up[i]];
@@ -138,36 +143,31 @@ fn drawn(mesh: &Mesh) -> Vec<Drawn> {
         }
         i
     }
-    let mut middles = vec![(Vec3::ZERO, 0.0f32); n];
-    if !whole {
-        let mut at = std::collections::HashMap::new();
-        for (i, v) in mesh.vertices.iter().enumerate() {
-            up[i] = *at.entry(v.pos.map(f32::to_bits)).or_insert(i);
-        }
-        for t in mesh.indices.chunks_exact(3) {
-            for k in [1, 2] {
-                let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
-                up[a] = b;
-            }
-        }
-        for (i, v) in mesh.vertices.iter().enumerate() {
-            let r = root(&mut up, i);
-            middles[r].0 += Vec3::from_array(v.pos);
-            middles[r].1 += 1.0;
+    let mut at = std::collections::HashMap::new();
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        up[i] = *at.entry(v.pos.map(f32::to_bits)).or_insert(i);
+    }
+    for t in mesh.indices.chunks_exact(3) {
+        for k in [1, 2] {
+            let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, t[k] as usize));
+            up[a] = b;
         }
     }
-    (0..n)
-        .map(|i| {
-            let vertex = mesh.vertices[i];
-            let piece = if whole {
-                vertex.pos
-            } else {
-                let (sum, count) = middles[root(&mut up, i)];
-                (sum / count).to_array()
-            };
-            Drawn { vertex, piece }
-        })
-        .collect()
+    (0..up.len()).map(|i| root(&mut up, i) as u32).collect()
+}
+
+/// Each vertex with the middle of its piece, or with its own place in a mesh with none.
+fn drawn(mesh: &Mesh, pieces: &[u32]) -> Vec<Drawn> {
+    if pieces.is_empty() {
+        return mesh.vertices.iter().map(|&vertex| Drawn { vertex, piece: vertex.pos }).collect();
+    }
+    let mut middles = vec![(Vec3::ZERO, 0.0f32); pieces.len()];
+    for (v, &r) in mesh.vertices.iter().zip(pieces) {
+        let middle = &mut middles[r as usize];
+        *middle = (middle.0 + Vec3::from_array(v.pos), middle.1 + 1.0);
+    }
+    let piece = |r: u32| (middles[r as usize].0 / middles[r as usize].1).to_array();
+    mesh.vertices.iter().zip(pieces).map(|(&vertex, &r)| Drawn { vertex, piece: piece(r) }).collect()
 }
 
 fn people_near(mut bodies: Vec<Vec<(Vec3, Vec3, f32, f32)>>, eye: Vec3) -> Bodies {
@@ -244,6 +244,8 @@ struct Uploaded {
     /// The heights of its lowest vertex and its highest.
     span: [f32; 2],
     revision: u32,
+    /// Its pieces, found the first time only its vertices change and kept: they hang together as they did.
+    pieces: Option<Vec<u32>>,
     made: u32,
 }
 
@@ -302,8 +304,9 @@ pub struct Frame {
     pub ids: Vec<u32>,
 }
 
-/// The passes of a frame: near shadows, far ones, the scene, and two that shade corners.
-const PASSES: usize = 5;
+/// The passes of a frame: near shadows, far ones, the scene, two that shade corners, and the light
+/// that is thrown back.
+const PASSES: usize = 6;
 
 /// When each pass began and ended, as the card tells it.
 struct Clock {
@@ -322,6 +325,16 @@ impl Clock {
     fn times(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
         let at = 2 * pass as u32;
         wgpu::RenderPassTimestampWrites {
+            query_set: &self.marks,
+            beginning_of_pass_write_index: Some(at),
+            end_of_pass_write_index: Some(at + 1),
+        }
+    }
+
+    /// The same for one that only counts and draws nothing.
+    fn counts(&self, pass: usize) -> wgpu::ComputePassTimestampWrites<'_> {
+        let at = 2 * pass as u32;
+        wgpu::ComputePassTimestampWrites {
             query_set: &self.marks,
             beginning_of_pass_write_index: Some(at),
             end_of_pass_write_index: Some(at + 1),
@@ -459,6 +472,7 @@ pub struct Renderer {
     pub(crate) views: bool,
     /// Targets for a scene drawn at another size than the picture.
     pub(crate) scaled: Option<crate::quality::Scaled>,
+    bounce: bounce::Bounce,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -482,9 +496,15 @@ fn adapter(
 }
 
 pub(crate) fn projection(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
+    zoomed(eye, target, aspect, 1.0)
+}
+
+/// The same with things `zoom` times as near.
+pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
     // a camera taken over may look straight down, where "up the screen" cannot be up
     let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
-    camera::rh::proj::directx::perspective(60f32.to_radians(), aspect, 0.1, 2000.0)
+    let fov = 2.0 * (30f32.to_radians().tan() / zoom.max(0.1)).atan();
+    camera::rh::proj::directx::perspective(fov, aspect, 0.1, 2000.0)
         * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
@@ -762,13 +782,13 @@ impl Renderer {
     ) -> Renderer {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("render/bounce.wgsl")).into()),
         });
         let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT | wgpu::ShaderStages::COMPUTE,
             ty,
             count: None,
         };
@@ -838,6 +858,7 @@ impl Renderer {
                 attributes: &per_thing,
             }),
         ];
+        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout], &buffers);
         let pipeline = |frame: &wgpu::BindGroupLayout,
                         vs: &str,
                         fs: &str,
@@ -850,8 +871,12 @@ impl Renderer {
                         cover: bool| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: None,
-                // the water has no material, and reads what it mirrors in the place of one
-                bind_group_layouts: &[Some(frame), Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout })],
+                // the water has no material, and reads what it mirrors in the place of one; a shadow is not lit
+                bind_group_layouts: &[
+                    Some(frame),
+                    Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout }),
+                    Some(&bounce.layout).filter(|_| !vs.starts_with("vs_shadow")),
+                ],
                 immediate_size: 0,
             });
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -1107,6 +1132,7 @@ impl Renderer {
             shadow_side,
             views,
             scaled: None,
+            bounce,
         }
     }
 
@@ -1225,6 +1251,7 @@ impl Renderer {
                     radius: radius(&mesh.vertices),
                     span: span(&mesh.vertices),
                     revision: mesh.revision,
+                    pieces: None,
                     made: mesh.made,
                 });
             } else if self.meshes[i].revision != mesh.revision {
@@ -1232,15 +1259,36 @@ impl Renderer {
                 if self.meshes[i].made != mesh.made {
                     let held = &mut self.meshes[i];
                     (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
+                    held.pieces = None;
                 }
-                if let Some((on_card, ..)) = &self.meshes[i].buffers {
-                    self.queue.write_buffer(on_card, 0, bytemuck::cast_slice(&drawn(mesh)));
+                let held = &mut self.meshes[i];
+                if let Some((on_card, ..)) = &held.buffers {
+                    let pieces = held.pieces.get_or_insert_with(|| pieces(mesh));
+                    self.queue.write_buffer(on_card, 0, bytemuck::cast_slice(&drawn(mesh, pieces)));
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].span = span(&mesh.vertices);
                 self.meshes[i].revision = mesh.revision;
             }
         }
+    }
+
+    /// A mesh's vertices and indices, the first time it is drawn.
+    fn put_on_card(&mut self, world: &World, id: usize) {
+        if self.meshes[id].buffers.is_some() {
+            return;
+        }
+        let mesh = &world.meshes[id];
+        let vertices = drawn(mesh, &pieces(mesh));
+        let vertices = bytemuck::cast_slice(&vertices);
+        let indices = bytemuck::cast_slice(&mesh.indices);
+        let pulled = (!mesh.pulled.is_empty())
+            .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
+        self.meshes[id].buffers = Some((
+            filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
+            filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
+            pulled,
+        ));
     }
 
     /// The tiles of broken rock that are asked for, put on the card: made as they are come near, so
@@ -1252,7 +1300,7 @@ impl Renderer {
             let (device, queue) = (&self.device, &self.queue);
             let crag = self.crags.entry(tile).or_insert_with(|| {
                 let mesh = terrain.near_mesh(tile);
-                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh)), wgpu::BufferUsages::VERTEX);
+                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh, &pieces(&mesh))), wgpu::BufferUsages::VERTEX);
                 let indices = filled(device, queue, bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
                 (0, vertices, indices, mesh.indices.len() as u32)
             });
@@ -1297,7 +1345,7 @@ impl Renderer {
         let mut shown = Vec::new();
         // what is mirrored stands over the water, and is solid
         let in_water = |look: Look, center: Vec3, radius: f32| {
-            !matches!(look, Look::Water | Look::Glass | Look::Grass | Look::Fish | Look::Smoke)
+            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke)
                 // small things and far ones are lost among the ripples
                 && center.distance(eye) - radius < MIRROR_REACH
                 && radius > MIRROR_LEAST
@@ -1319,7 +1367,7 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
+            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
@@ -1353,6 +1401,9 @@ impl Renderer {
             if world.highlit.contains(&thing.name) {
                 one.look |= PICKED;
             }
+            if world.flashing(&thing.name) {
+                one.look |= HIT;
+            }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
@@ -1382,11 +1433,11 @@ impl Renderer {
                 let center = model.w_axis.truncate();
                 let pixels = big * near_pixels / center.distance(eye).max(0.01);
                 // panes and water are drawn in their turn, and the ground as ground
-                let apart = matches!(thing.look, Look::Glass | Look::Water | Look::Ground).then_some(i);
+                let apart = (thing.look.clear() || matches!(thing.look, Look::Water | Look::Ground)).then_some(i);
                 let mut keep = |list: usize, pixels: f32| {
                     sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
                 };
-                if thing.look != Look::Water && thing.look != Look::Glass {
+                if thing.look != Look::Water && !thing.look.clear() {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, side) in lit.iter().enumerate() {
@@ -1453,7 +1504,7 @@ impl Renderer {
             push(runs, mesh, look == Look::Ground && !painted, found);
             let run = runs.last_mut().expect("just pushed");
             run.skinned = !world.meshes[mesh].pulled.is_empty();
-            (run.glass, run.water) = (look == Look::Glass, look == Look::Water);
+            (run.glass, run.water) = (look.clear(), look == Look::Water);
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
@@ -1476,7 +1527,8 @@ impl Renderer {
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
-                        && !matches!(batch.look, Look::Glass | Look::Smoke)
+                        && !batch.look.clear()
+                        && batch.look != Look::Smoke
                         && casts(side, place, radius, k)
                         && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
                     {
@@ -1492,7 +1544,7 @@ impl Renderer {
                     continue;
                 }
                 push(&mut visible, mesh, false, found);
-                visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
+                visible.last_mut().expect("just pushed").glass = batch.look.clear();
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
                 visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
             }
@@ -1547,7 +1599,7 @@ impl Renderer {
     ) {
         self.upload(world);
         let (eye, target) = world.camera();
-        let view_proj = projection(eye, target, width as f32 / height as f32);
+        let view_proj = zoomed(eye, target, width as f32 / height as f32, world.camera.zoom);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;
@@ -1595,19 +1647,7 @@ impl Renderer {
             self.mirror = Some(self.make_mirror(small));
         }
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
-            if self.meshes[run.mesh].buffers.is_none() {
-                let mesh = &world.meshes[run.mesh];
-                let vertices = drawn(mesh);
-                let vertices = bytemuck::cast_slice(&vertices);
-                let indices = bytemuck::cast_slice(&mesh.indices);
-                let pulled = (!mesh.pulled.is_empty())
-                    .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
-                self.meshes[run.mesh].buffers = Some((
-                    filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
-                    filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
-                    pulled,
-                ));
-            }
+            self.put_on_card(world, run.mesh);
         }
         self.make_crags(world, visible.iter().chain(casters.iter().flatten()).filter_map(|r| r.crag));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
@@ -1616,19 +1656,20 @@ impl Renderer {
             self.instances = buffer(&self.device, (bytes.len() as u64).next_power_of_two(), usage);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
+        self.plan_bounce(world, eye, target - eye, sky_light);
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (mut lamps, mut lamp_count) = lamps_near(&world.lamps, eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength);
         // headlights after the lamps, or in place of the farthest: their low and high say which way
         for (j, (at, way)) in world.car_beams().take(2).enumerate() {
             let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };
             let far = 1.0e9;
             lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
         }
-        let sky_light = day.as_ref().map_or(photo.sky, |d| d.sky_light);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);
         if open_again {
@@ -1758,6 +1799,7 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
+        self.encode_bounce(&mut encoder, world, clock.map(|c| c.counts(5)));
         let Some(glass) = &self.mirror else { return };
         if mirroring {
             let (onto, resolve) = match &glass.many {
@@ -1785,6 +1827,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, &bound.mirrored, &[]);
             pass.set_bind_group(1, &bound.plain, &[]);
+            pass.set_bind_group(2, self.bounce.group(), &[]);
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -1824,6 +1867,7 @@ impl Renderer {
             });
             pass.set_bind_group(0, &bound.frame, &[]);
             pass.set_bind_group(1, &bound.plain, &[]);
+            pass.set_bind_group(2, self.bounce.group(), &[]);
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
@@ -2060,7 +2104,7 @@ impl Renderer {
         let ms = started.elapsed().as_secs_f32() * 1000.0 / frames as f32;
         let mut parts = vec![("cpu", cpu)];
         if let Some(far) = far {
-            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4])]);
+            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4]), ("bounce", passes[5])]);
         }
         (self.stats, ms, parts)
     }
@@ -2079,6 +2123,7 @@ impl Renderer {
     /// A picture at its own size, drawn as a window does, by a renderer of 4 samples.
     pub(crate) fn capture_as_window(&mut self, world: &World, width: u32, height: u32) -> RgbaImage {
         self.fit(world);
+        self.bounce.settle = true;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let out = target(&self.device, (width, height), self.format, usage);
         let (color, depth) = (self.color_view(width, height), self.depth_view(width, height));
@@ -2107,6 +2152,7 @@ impl Renderer {
 
     /// Draw with no window and bring the pixels back.
     pub fn capture(&mut self, world: &World, width: u32, height: u32) -> Frame {
+        self.bounce.settle = true;
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let color = target(&self.device, (width, height), self.format, usage);
         let ids = self.id_target(width, height);
@@ -2410,7 +2456,7 @@ mod tests {
             let a = i * 2;
             mesh.indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
         }
-        assert!(super::drawn(&mesh).iter().all(|v| (v.piece[0] - 0.45).abs() < 0.001), "one piece");
+        assert!(super::drawn(&mesh, &pieces(&mesh)).iter().all(|v| (v.piece[0] - 0.45).abs() < 0.001), "one piece");
         let mesh = world.add_mesh(mesh);
         world.add_batch(crate::Batch {
             name: "frond".into(),

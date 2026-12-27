@@ -17,8 +17,8 @@ pub(crate) const ROW: &str = "WAYFIRE_BENCH_ROW";
 const PLAIN: &str = "wait 60\nbench around 600";
 const SIZES: [&str; 3] = ["1920x1080", "1280x720", "2560x1440"];
 /// With no setting asked for, each of these is tried alone at the first size.
-const CHANGES: [&str; 5] = ["msaa=1", "shadows=low", "shadows=off", "scale=0.5", "graphics=low"];
-const USAGE: &str = "--bench [SCRIPT.txt] [--sizes WxH,WxH] [--msaa 1,4] [--shadows off,low,high] [--scale 0.5,1] [--graphics low,high]";
+const CHANGES: [&str; 6] = ["msaa=1", "shadows=low", "shadows=off", "scale=0.5", "bounce=off", "graphics=low"];
+const USAGE: &str = "--bench [SCRIPT.txt] [--sizes WxH,WxH] [--msaa 1,4] [--shadows off,low,high] [--scale 0.5,1] [--bounce off,on] [--graphics low,high]";
 
 fn size_of(text: &str) -> Option<(u32, u32)> {
     let (width, height) = text.split_once('x')?;
@@ -123,11 +123,12 @@ fn write(table: &str) {
 
 /// One table of what each row's game said: a `bench` line for each `bench` in the script.
 fn table(found: &[Vec<String>]) -> String {
-    const COLUMNS: [(&str, &str); 12] = [
+    const COLUMNS: [(&str, &str); 13] = [
         ("size", "size"),
         ("msaa", "msaa"),
         ("shadows", "shadows"),
         ("scale", "scale"),
+        ("bounce", "bounce"),
         ("graphics", "graphics"),
         ("step_ms", "step ms"),
         ("step_p99_ms", "step p99"),
@@ -250,11 +251,12 @@ pub(crate) fn word(
     ];
     let quality: Quality = of(world);
     let mut line = format!(
-        "bench frames={} size={width}x{height} msaa={} shadows={:?} scale={} graphics={:?}",
+        "bench frames={} size={width}x{height} msaa={} shadows={:?} scale={} bounce={} graphics={:?}",
         wholes.len(),
         r.samples,
         quality.shadows,
         quality.scale,
+        if quality.bounce { "on" } else { "off" },
         world.graphics,
     )
     .to_lowercase();
@@ -343,7 +345,7 @@ mod tests {
             world.quality = quality;
             world
         }
-        let small = Quality { msaa: 1, shadows: Shadows::Off, scale: 0.25 };
+        let small = Quality { msaa: 1, shadows: Shadows::Off, scale: 0.25, bounce: false };
         let folder = std::env::temp_dir().join(format!("wayfire-bench-{}", std::process::id()));
         let timed = format!(
             "bench around 3\nexpect frame_ms > 0\nexpect step_ms >= 0\nexpect p99_ms > 0\nstats 64x64\n\

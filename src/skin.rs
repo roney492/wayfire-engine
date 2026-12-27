@@ -94,6 +94,7 @@ impl Skin {
         };
         let rest = mesh.vertices.clone();
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
+        mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() }
@@ -260,6 +261,7 @@ impl Skin {
         let new = self.bones.len();
         self.bones.push(Bone { name: name.into(), parent: Some(under), rest: joint });
         let mesh = &mut world.meshes[self.mesh];
+        mesh.skeleton.push((Some(under), self.by.inverse().transform_point3(joint)));
         for ((v, pull), held) in self.rest.iter().zip(&mut self.pulls).zip(&mut mesh.pulled) {
             let share = share(Vec3::from_array(v.pos)).clamp(0.0, 1.0);
             if share > 0.0 {
@@ -294,7 +296,38 @@ impl Skin {
     /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
     /// `pose` for a mesh, not both.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
-        world.set_bones(name, moves.iter().map(|&m| m * self.by).collect());
+        let mut moves: Vec<Mat4> = moves.iter().map(|&m| m * self.by).collect();
+        if world.flinches(name)
+            && let Some(i) = world.things.iter().position(|t| t.name == name)
+        {
+            let at = crate::render::model_of(world, i);
+            let back = at.inverse();
+            let drawn: Vec<Mat4> = moves.iter().map(|&m| at * m).collect();
+            if let Some(seen) = world.given_way(name, &drawn, false) {
+                moves = seen.into_iter().map(|m| back * m).collect();
+            }
+        }
+        world.set_bones(name, moves);
+    }
+
+    /// The moves of a pose as they are to be seen on the thing of this name, stood `at` a place: one
+    /// who has been struck (`World::flinch`) gives to it, and anybody else has them as they are. `bend`
+    /// sees to it by itself; a game asks for whatever else goes by the pose, such as what is worn.
+    pub fn gives(&self, world: &mut World, name: &str, at: Mat4, moves: Vec<Mat4>) -> Vec<Mat4> {
+        if !world.flinches(name) {
+            return moves;
+        }
+        let drawn: Vec<Mat4> = moves.iter().map(|&m| at * m * self.by).collect();
+        let (on, off) = (at.inverse(), self.by.inverse());
+        world.given_way(name, &drawn, true).map_or(moves, |seen| seen.into_iter().map(|m| on * m * off).collect())
+    }
+
+    /// How the engine has the thing of this name while it is off its feet or getting up: where it is
+    /// placed, and the moves it is bent by, as `bend` takes them. A game goes by these for what is worn.
+    pub fn limp(&self, world: &World, name: &str) -> Option<(Mat4, Vec<Mat4>)> {
+        let back = self.by.inverse();
+        let (at, moves) = world.limbs_of(name)?;
+        Some((at, moves.into_iter().map(|m| m * back).collect()))
     }
 }
 

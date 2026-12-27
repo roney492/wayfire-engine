@@ -45,6 +45,12 @@ pub struct Mover {
     pub gather: f32,
     /// Its goal is only on the way to another: it does not slow down for it.
     pub passes: bool,
+    /// The most it goes backwards at one go, in metres, before it stops and tries to come round; nothing
+    /// for as far as it likes.
+    pub backs: f32,
+    /// How far back it has gone, and the seconds it goes no further.
+    backed: f32,
+    halts: f32,
     speed: f32,
     spin: f32,
     /// The pace and turn it holds to (of `pace` and of `turn`), and the seconds it holds them yet.
@@ -182,6 +188,12 @@ impl World {
         let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now.max(touch);
         m.hold -= DT;
         m.back = (m.back - DT).max(0.0);
+        // one that has backed as far as it will stands a while before it backs again
+        m.halts = (m.halts - DT).max(0.0);
+        if m.backs > 0.0 && m.backed >= m.backs {
+            (m.backed, m.halts, m.back, m.hold) = (0.0, 1.5, 0.0, 0.0);
+        }
+        let halts = m.halts > 0.0;
         let next = |pick: (f32, f32), from: Vec2, yaw: f32, dt: f32, speed: f32| {
             let yaw = yaw + pick.1 * turn * dt;
             (from + ahead(yaw) * speed * dt, yaw)
@@ -231,7 +243,7 @@ impl World {
             let mut best = (f32::MIN, (0.0, 0.0));
             for f in PACES {
                 // (0.75 is only for one that gathers speed: the others keep to the paces they had)
-                if m.back > 0.0 && f >= 0.0 || f == 0.75 && m.gather == 0.0 {
+                if m.back > 0.0 && f >= 0.0 && !halts || halts && f < 0.0 || f == 0.75 && m.gather == 0.0 {
                     continue;
                 }
                 for &w in if gathers && f >= 0.0 { &ASIDE[..] } else { &TURNS[..] } {
@@ -314,6 +326,7 @@ impl World {
             (m.speed, m.hold) = (0.0, 0.0);
         }
         stride.turned = around(stride.yaw - yaw);
+        m.backed = if stride.moved > 0.0 { 0.0 } else { m.backed - stride.moved };
         stride
     }
 

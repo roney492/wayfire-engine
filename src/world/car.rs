@@ -11,6 +11,7 @@
 //! `back`), `car.wheels`, `car.skid`, `car.road`, `car.facing` and `car.x`.
 
 pub(super) mod model;
+mod crash;
 mod damage;
 pub(crate) mod keep;
 mod sound;
@@ -21,6 +22,7 @@ use rapier3d::glamx::Mat3;
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 
 use super::*;
+pub use crash::CarCrash;
 use model::{BASE, HELM, HELM_LEAN, HELM_RADIUS, RIDE, SEAT, TRACK, WHEEL};
 
 /// The length of a spring with nothing on it, and how far it can be pressed or drawn from there.
@@ -143,6 +145,8 @@ const KNOCKS: f32 = 3.0;
 pub(crate) struct Cars {
     list: Vec<Driven>,
     hits: Vec<CarHit>,
+    crashes: Vec<CarCrash>,
+    breakable: Vec<crash::Breakable>,
     /// The frame each was last struck, so that one blow is told once.
     struck: BTreeMap<String, u64>,
     /// Who had to be put out of a car's way in the last step.
@@ -205,6 +209,8 @@ struct Driven {
     struck_at: u64,
     /// 1 as new, 0 and it will not go.
     health: f32,
+    /// Seconds until a motor that has drunk water starts again, counted once it is out of it.
+    drowned: f32,
     /// The skins as they were before the first dent.
     unhurt: Vec<(usize, Vec<Vertex>)>,
     /// The change of its way that no engine or brake made this step, and which way it was.
@@ -282,11 +288,13 @@ const CLIMB: f32 = 0.8;
 const HAUL: f32 = 1.8;
 const OVER_SILL: f32 = 0.35;
 /// Metres from the middle of the car, out from a door: where one comes up to it, how far in they go
-/// to get a grip, and where the one hauled out comes to stand. Whoever hauls steps back to `BACKED`.
+/// to get a grip, and where the one hauled out comes to stand. Whoever hauls steps back to `BACKED`, or
+/// as far as there is room, and the other always comes to stand `APART` from them.
 const TAKE_HOLD: f32 = 1.3;
 const GRIP: f32 = 1.14;
 const DRAGGED_TO: f32 = 1.5;
-const BACKED: f32 = 2.05;
+const BACKED: f32 = 2.13;
+const APART: f32 = 0.52;
 /// Radians a door swings.
 const SWING: f32 = 1.15;
 const DOOR_NAMES: [&str; 5] = ["fl", "fr", "rl", "rr", "back"];
@@ -312,6 +320,13 @@ fn beside(k: usize) -> Vec3 {
     let side = if k % 2 == 0 { 1.0 } else { -1.0 };
     Vec3::new(side * 1.6, 0.0, if k < 2 { -0.5 } else { -1.3 })
 }
+
+/// Where the motor breathes, behind the grille and as high as the bonnet, in the car's own terms; and
+/// seconds after it has been under water before it goes again.
+const INTAKE: Vec3 = Vec3::new(0.0, 1.1 - RIDE, 1.8);
+const DRIES: f32 = 3.0;
+/// How high over the ground under the car the mouth of one who sits in it is.
+const MOUTH: f32 = 1.62;
 
 /// The two solids of the car: the body with its bumpers cut up under, and the cabin on it.
 fn hulls() -> [Vec<Vec3>; 2] {
@@ -447,6 +462,7 @@ impl World {
             health: 1.0,
             unhurt: Vec::new(),
             blow: 0.0,
+            drowned: 0.0,
             push: Vec3::ZERO,
             parked: None,
             still: 0.0,
@@ -573,6 +589,20 @@ impl World {
             self.unpark(i);
         }
         true
+    }
+
+    /// Whether the motor has drunk water: it stops there, and starts again a while after it is out.
+    pub fn is_stalled(&self, car: &str) -> bool {
+        self.car_index(car).is_some_and(|i| self.cars.list[i].drowned > 0.0)
+    }
+
+    /// Whether the mouth of this walker is under water, swimming or sat in a car.
+    pub fn mouth_under(&self, walker: &str) -> bool {
+        if let Some((i, k)) = self.sat(walker) {
+            let mouth = self.physics.bodies[self.cars.list[i].body].position() * seat_at(k).with_y(MOUTH - RIDE);
+            return self.water_level().is_some_and(|level| mouth.y < level);
+        }
+        self.swimming(walker).is_some_and(|s| s.under)
     }
 
     /// The car this walker is in, at the wheel or not.
@@ -839,7 +869,7 @@ impl World {
         let (u, turned, ground) = if let Some(haul) = &rider.haul {
             // round to face out of the door, then out over the sill and down onto their feet
             let u = (haul.time / HAUL).min(1.0);
-            (u, side * PI / 2.0 * eased(0.0, OVER_SILL, u), self.alight_spot(i, k))
+            (u, side * PI / 2.0 * eased(0.0, OVER_SILL, u), self.hauled_to(i, k).map(|to| to[0]))
         } else {
             let u = rider.stood();
             if u == 0.0 {
@@ -867,6 +897,12 @@ impl World {
     /// Where one comes out of seat `k` onto their feet: as far from the car as there is room for.
     fn alight_spot(&self, i: usize, k: usize) -> Option<Vec3> {
         [DRAGGED_TO, TAKE_HOLD].into_iter().find_map(|out| self.by_door(i, k, out))
+    }
+
+    /// Where one hauled out of seat `k` comes to stand, and where whoever hauls them does.
+    fn hauled_to(&self, i: usize, k: usize) -> Option<[Vec3; 2]> {
+        let pair = |back: f32| Some([self.by_door(i, k, (back - APART).max(TAKE_HOLD))?, self.by_door(i, k, back)?]);
+        (0..5).find_map(|n| pair(BACKED - n as f32 * 0.08))
     }
 
     /// Where one stands outside to take hold of somebody sat in a car, by that one's own door, and
@@ -926,21 +962,22 @@ impl World {
         let Some(haul) = &mut rider.haul else { return };
         haul.time += DT;
         let (by, from, u, name) = (haul.by.clone(), haul.from, haul.time / HAUL, rider.walker.clone());
-        if u < OVER_SILL && speed > 0.8 {
+        if u < OVER_SILL && speed > 0.5 {
             // off before they had them out
             self.unhand(&name);
             return;
         }
         if u >= 1.0 {
-            let feet = self.alight_spot(i, k).unwrap_or_else(|| self.spot_out(i, k));
+            let feet = self.hauled_to(i, k).map(|to| to[0]).or_else(|| self.alight_spot(i, k)).unwrap_or_else(|| self.spot_out(i, k));
             return self.put_out(i, k, feet, wrapped(yaw + side(k) * PI / 2.0));
         }
         self.place_rider(i, k);
         // in to take hold, and back as the other comes out
-        if let (Some(hold), Some(to)) = (self.by_door(i, k, TAKE_HOLD), self.by_door(i, k, BACKED).or_else(|| self.by_door(i, k, DRAGGED_TO))) {
+        let to = self.hauled_to(i, k).map(|to| to[1]).or_else(|| self.by_door(i, k, DRAGGED_TO));
+        if let (Some(hold), Some(to)) = (self.by_door(i, k, TAKE_HOLD), to) {
             // held there, so the car's side is no bar to going right in
             let hold = hold - self.physics.bodies[self.cars.list[i].body].rotation() * Vec3::X * side(k) * (TAKE_HOLD - GRIP);
-            let feet = from.lerp(hold, eased(0.0, 0.2, u)).lerp(to, eased(0.35, 0.95, u));
+            let feet = from.lerp(hold, eased(0.0, 0.2, u)).lerp(to, eased(0.32, 0.85, u));
             self.hold_at(&by, feet, wrapped(yaw - side(k) * PI / 2.0));
         }
     }
@@ -1156,8 +1193,10 @@ impl World {
             }
         }
         self.cars.hits.clear();
+        self.cars.crashes.clear();
         for i in 0..self.cars.list.len() {
             self.drive_one(i, input);
+            self.break_ahead(i);
             self.crash(i);
         }
     }
@@ -1211,10 +1250,10 @@ impl World {
             let w = &self.walkers[k];
             let middle = self.physics.bodies[w.body].translation();
             // (one held in a pose is not moved off by it, and so would be told of at every step)
-            let lies = w.held && w.tumble.is_none() && !w.limbs.is_empty();
+            let lies = w.held && w.tumble.is_none_or(|t| t.still > 0.3 && self.limp(&w.name).is_some()) && !w.limbs.is_empty();
             let round = if lies { self.spread(w, pose) } else { (middle, Vec3::splat(0.32)) };
             let told = w.loose.0 > 0.0 || w.held && self.cars.struck.get(&w.name).is_some_and(|&last| frame <= last + 30);
-            if told || w.tumble.is_some() || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
+            if told || w.tumble.is_some() && !lies || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
                 continue;
             }
             let speed = closing(middle, w.velocity);
@@ -1340,8 +1379,11 @@ impl World {
         });
 
         let frame = self.frame;
+        let level = self.water_level();
         let car = &mut self.cars.list[i];
         car.drive = drive;
+        let intake = (self.physics.bodies[car.body].position() * INTAKE).y;
+        car.drowned = if level.is_some_and(|level| intake < level) { DRIES } else { (car.drowned - DT).max(0.0) };
         let body = &mut self.physics.bodies[car.body];
         let velocity = body.linvel();
         let speed = velocity.dot(*body.rotation() * Vec3::Z);
@@ -1370,7 +1412,7 @@ impl World {
         }
         let road = turns(car.gear);
         // the clutch slips at a walk, so the revs rise with the pedal; with nobody in it, it is off
-        let running = car.health > 0.0 && (car.seats[0].as_ref().is_some_and(|d| d.seated()) || car.asked != Drive::default());
+        let running = car.health > 0.0 && car.drowned == 0.0 && (car.seats[0].as_ref().is_some_and(|d| d.seated()) || car.asked != Drive::default());
         car.braking = braking > 0.0 || (drive.handbrake && running);
         let revs = if running { road.max(IDLE + power * 1600.0).min(REDLINE) } else { 0.0 };
         car.rpm += (revs - car.rpm) * 0.2;
@@ -1396,6 +1438,8 @@ impl World {
             }
             wheel.steering = if w < 2 { car.steer } else { 0.0 };
             (wheel.engine_force, wheel.brake) = (force / 4.0, brake);
+            // one that is flat grips badly
+            let grip = if wheel.radius < WHEEL { grip * 0.45 } else { grip };
             (wheel.friction_slip, wheel.side_friction_stiffness) = (grip, 1.0);
             if drive.handbrake && w >= 2 {
                 // the back wheels lock, and slide
@@ -1491,6 +1535,7 @@ impl World {
         for i in 0..self.cars.list.len() {
             self.doors_and_lights(i);
             self.car_harm(i);
+            self.crashed(i);
             self.car_sounds(i);
         }
         self.car_smoke();
@@ -1729,6 +1774,41 @@ mod tests {
     }
 
     #[test]
+    fn a_car_driven_into_deep_water_stops_there_and_its_driver_has_no_air() {
+        let mut world = World::new();
+        // down a ramp into three metres of water
+        world.set_terrain(Terrain::from_fn(128, 2.0, |_, z| -(z - 20.0).clamp(0.0, 30.0) * 0.12));
+        world.add_water(-0.4, 200.0);
+        world.add_player(Vec3::new(2.0, 0.0, 0.0), 0.0);
+        world.add_car("car", Car::default(), Vec3::ZERO, 0.0);
+        play(&mut world, Input::default(), 90);
+        world.get_in("car", "player");
+        play(&mut world, Input::default(), 60);
+        assert!(!world.is_stalled("car") && !world.mouth_under("player"));
+        let gas = Input { forward: 1.0, ..Default::default() };
+        play(&mut world, gas, 120);
+        assert!(!world.is_stalled("car") && get(&world, "car.speed") > 1.0, "through the shallows it goes");
+        // two metres down
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, -1.5, 39.0)));
+        play(&mut world, gas, 90);
+        assert!(world.is_stalled("car") && get(&world, "car.rpm") < 1.0, "it stops: {}", get(&world, "car.rpm"));
+        let there = get(&world, "car.z");
+        play(&mut world, gas, 300);
+        assert!((get(&world, "car.z") - there).abs() < 1.0, "and does not go on: {there} {}", get(&world, "car.z"));
+        // further down it is over their head; out on the road again they breathe, and it goes once dry
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, -2.9, 46.0)));
+        play(&mut world, Input::default(), 30);
+        assert!(world.mouth_under("player"));
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, 0.8, 0.0)));
+        play(&mut world, Input::default(), 60);
+        assert!(!world.mouth_under("player") && world.is_stalled("car"));
+        play(&mut world, Input::default(), 180);
+        assert!(!world.is_stalled("car"));
+        play(&mut world, gas, 120);
+        assert!(get(&world, "car.speed") > 1.0);
+    }
+
+    #[test]
     fn a_driver_put_somewhere_else_is_out_of_the_car() {
         let mut world = road(0.0);
         world.get_in("car", "player");
@@ -1803,7 +1883,13 @@ mod tests {
         play(&mut world, Input::default(), 5);
         // driving off early shakes the hold, and they stay at the wheel
         assert!(world.haul_out("player", "anna"));
+        // (an arm in at the door does not move the car aside as it rolls)
+        let anna = world.walkers.iter().position(|w| w.name == "anna").unwrap();
+        world.walkers[anna].soft = vec![(Vec3::Y * 0.4, Vec3::new(-0.6, 0.3, 0.0), 0.05)];
+        let aside = get(&world, "car.x");
         play(&mut world, GO, 50);
+        world.walkers[anna].soft.clear();
+        assert!((get(&world, "car.x") - aside).abs() < 0.05, "from {aside} to {}", get(&world, "car.x"));
         assert!(get(&world, "player.driving") == 1.0 && get(&world, "player.hauled") == 0.0 && get(&world, "car.speed") > 1.0);
         play(&mut world, Input { jump: true, ..Default::default() }, 240);
         // held still, they come out bit by bit: no leap, and the car does not go

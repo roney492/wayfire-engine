@@ -337,7 +337,7 @@ impl Watch {
     }
 
     /// Which (batch, instance) may reach into the box.
-    fn scenery_near(&self, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
+    fn scenery_near(&self, world: &World, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
         let square = |v: f32| (v / CELL).floor() as i32;
         let mut near = BTreeSet::new();
         for x in square(low.x)..=square(high.x) {
@@ -345,6 +345,8 @@ impl Watch {
                 near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
             }
         }
+        // a batch moved since it was filed may have lost copies
+        near.retain(|&(b, i)| i < world.batches[b].instances.len());
         near
     }
 
@@ -354,7 +356,11 @@ impl Watch {
             self.filed = now;
             self.scenery.clear();
             for (b, batch) in world.batches.iter().enumerate() {
-                if world.gives_way(&batch.name, batch.look) || matches!(batch.look, Look::Glass | Look::Weed | Look::Fish | Look::Smoke) {
+                if world.gives_way(&batch.name, batch.look) || batch.look.clear() || matches!(batch.look, Look::Weed | Look::Fish | Look::Smoke) {
+                    continue;
+                }
+                // what flies about, and what shots leave, is not in anyone's way
+                if batch.name.starts_with("shot_") || world.sprays.iter().any(|s| s.name == batch.name) {
                     continue;
                 }
                 let Some(&(mesh, _)) = batch.levels.first() else { continue };
@@ -372,7 +378,7 @@ impl Watch {
         // every thing somebody may be in, with the box it takes up, found once for all of them
         let mut things = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+            if thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 || elsewhere(world, thing)
@@ -401,7 +407,7 @@ impl Watch {
                     found.push(thing.name.as_str());
                 }
             }
-            for (b, i) in self.scenery_near(low, high) {
+            for (b, i) in self.scenery_near(world, low, high) {
                 let batch = &world.batches[b];
                 let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
@@ -576,7 +582,7 @@ impl Watch {
     fn drawn_things<'a>(&mut self, world: &'a World) -> Vec<Drawn<'a>> {
         let mut drawn = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
-            if matches!(thing.look, Look::Ground | Look::Water | Look::Glass)
+            if thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()
@@ -602,7 +608,7 @@ impl Watch {
         let (low, high) = (a.min(b) - radius, a.max(b) + radius);
         let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
-        for (batch, i) in self.scenery_near(low, high) {
+        for (batch, i) in self.scenery_near(world, low, high) {
             let batch = &world.batches[batch];
             let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
             near.push((batch.name.as_str(), mesh, model));
@@ -668,6 +674,18 @@ mod tests {
         let mut world = shelf(Look::Plain);
         world.allow("through", "bough");
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_batch_that_has_lost_copies_since_it_was_looked_over_is_no_trouble() {
+        // the player walks to where the only copy was
+        let mut world = shelf(Look::Plain);
+        world.on_step(|w| {
+            if w.frame == 30 {
+                w.move_batch("bough", Vec::new());
+            }
+        });
+        assert_eq!(run_script(world, "wait 10\nforward 120\nexpect warnings 0"), 0);
     }
 
     #[test]

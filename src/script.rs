@@ -8,7 +8,7 @@ use std::time::Instant;
 use rapier3d::glamx::{Quat, Vec2, Vec3, Vec4};
 use rapier3d::prelude::Pose;
 
-use crate::render::{Frame, Renderer, Stats, model_of, projection};
+use crate::render::{Frame, Renderer, Stats, model_of};
 use crate::soak::Soak;
 use crate::watch::Watch;
 use crate::window::dead_zone;
@@ -45,6 +45,8 @@ pub(crate) enum Step {
     Shot(String, (u32, u32), bool),
     /// The camera placed by the script, or given back.
     Camera { line: usize, eye: Option<Eye> },
+    /// The game's camera turned to a point, or to a name as `camera at` takes it.
+    Aim { line: usize, name: Option<String>, at: Vec3 },
     Expect { line: usize, name: String, op: String, value: f32 },
     /// A thing put somewhere, turned so; and that turn as a yaw, for the player's camera.
     Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
@@ -244,6 +246,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 };
                 Step::Shot(file.to_string(), size, raw)
             }
+            ["aim", name] => Step::Aim { line: line_number, name: Some(name.to_string()), at: Vec3::ZERO },
+            ["aim", x, y, z] => Step::Aim { line: line_number, name: None, at: Vec3::new(number(x)?, number(y)?, number(z)?) },
             ["camera", "follow"] => Step::Camera { line: line_number, eye: None },
             ["camera", "at", name, yaw, pitch, far] => {
                 let eye = Eye::At(name.to_string(), number(yaw)?.to_radians(), number(pitch)?.to_radians(), number(far)?);
@@ -876,6 +880,17 @@ fn play_noting(
                     }
                 }
             }
+            Step::Aim { line, name, at } => {
+                let at = match name {
+                    Some(name) => world.middle_of(name),
+                    None => Some(*at),
+                };
+                let Some(at) = at else {
+                    complain!("line {line}: nothing to aim at named {}", name.as_deref().unwrap_or(""));
+                    return 2;
+                };
+                world.aim_at(at);
+            }
             Step::Camera { line, eye } => {
                 if let Some(Eye::At(name, ..)) = eye
                     && world.middle_of(name).is_none()
@@ -1002,7 +1017,7 @@ fn listen(world: &mut World) {
 /// Say in words what is on the screen.
 fn look(world: &World, frame: &Frame) {
     let (eye, target) = world.camera();
-    let view = projection(eye, target, WIDTH as f32 / HEIGHT as f32);
+    let view = crate::render::zoomed(eye, target, WIDTH as f32 / HEIGHT as f32, world.camera.zoom);
     // one pass over the picture: pixel count and box for each id
     let ids = world.things.len() + world.batches.len() + 2;
     let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); ids];

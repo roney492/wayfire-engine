@@ -7,10 +7,11 @@ const GAME: &str = include_str!("../../examples/first/main.rs");
 const TEST: &str = include_str!("../../examples/first/test.txt");
 const NOTES: &str = include_str!("new/CLAUDE.md");
 /// The skills that are about making a game; `measure` is about the engine.
-const SKILLS: [(&str, &str); 3] = [
+const SKILLS: [(&str, &str); 4] = [
     ("playtest", include_str!("../../.claude/skills/playtest/SKILL.md")),
     ("build-a-game", include_str!("../../.claude/skills/build-a-game/SKILL.md")),
     ("fix-a-report", include_str!("../../.claude/skills/fix-a-report/SKILL.md")),
+    ("make-a-model", include_str!("../../.claude/skills/make-a-model/SKILL.md")),
 ];
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 

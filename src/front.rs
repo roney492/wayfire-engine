@@ -131,6 +131,13 @@ pub fn logo(n: u32) -> Vec<u8> {
     mark(n, true)
 }
 
+/// A game's icon from a picture file's bytes, at `n` by `n` pixels: for `Front::icon`, as
+/// `|n| icon_from(include_bytes!("icon.png"), n)`. A picture that cannot be read is the engine's mark.
+pub fn icon_from(file: &[u8], n: u32) -> Vec<u8> {
+    let picture = image::load_from_memory(file).inspect_err(|e| eprintln!("icon: {e}"));
+    picture.map_or_else(|_| logo(n), |p| p.resize_exact(n, n, image::imageops::FilterType::Lanczos3).into_rgba8().into_raw())
+}
+
 /// The splash's colour behind everything.
 const GROUND: [f32; 4] = [0.039, 0.055, 0.09, 1.0];
 /// Sides of the icon and of the engine's mark at the foot, in units of a screen 720 high.

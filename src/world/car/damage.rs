@@ -1,7 +1,11 @@
 //! What blows do to a car. It is dented where it is struck, its glass crazes and a lamp breaks, the
 //! motor loses power and smokes, and in the end it stops. `repair_car` puts it right.
 
+use rapier3d::parry::query::RayCast;
+use rapier3d::parry::shape::Cylinder;
+
 use super::*;
+use crate::{Matter, Struck};
 
 /// A change of speed in one step, m/s, that does no harm, and the health each m/s above it takes.
 const SOFT: f32 = 2.5;
@@ -51,10 +55,75 @@ impl World {
             body.set_linvel(Vec3::ZERO, true);
             body.set_angvel(Vec3::ZERO, true);
         }
+        if self.flat_tyres(name) != [false; 4] {
+            self.set_flat_tyres(name, [false; 4]);
+        }
         for (mesh, vertices) in std::mem::take(&mut self.cars.list[i].unhurt) {
             self.set_vertices(mesh, vertices);
         }
         true
+    }
+
+    /// The wheel a line meets before `far`: whose it is, how far along and the way its face lies.
+    pub(crate) fn meets_wheel(&self, ray: &Ray, mut far: f32) -> Option<(String, f32, Vec3)> {
+        let mut met = None;
+        for car in &self.cars.list {
+            let body = self.physics.bodies[car.body].position();
+            for wheel in car.control.wheels() {
+                let at = wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length;
+                // a short cylinder lying across the car
+                let lying = *body * Pose::from_parts(at, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+                if let Some(hit) = Cylinder::new(0.16, wheel.radius).cast_ray_and_get_normal(&lying, ray, far, true) {
+                    far = hit.time_of_impact;
+                    met = Some((car.name.clone(), far, hit.normal));
+                }
+            }
+        }
+        met
+    }
+
+    /// What a shot that struck a car met of its glass instead, the pane's own name for the car's.
+    pub(crate) fn car_glass(&self, hit: &Struck) -> Option<Struck> {
+        let car = self.cars.list.iter().find(|c| c.name == hit.name && hit.part.is_empty())?;
+        let glass = self.things.iter().enumerate().filter(|(_, t)| t.body == car.body && t.look == Look::Glass);
+        let met = glass.filter_map(|(i, t)| Some((&t.name, self.drawn_meets(t.mesh, crate::render::model_of(self, i), hit)?)));
+        let (name, (at, normal)) = met.min_by(|a, b| (a.1.0 - hit.at).dot(hit.way).total_cmp(&(b.1.0 - hit.at).dot(hit.way)))?;
+        Some(Struck { name: name.clone(), at, normal, matter: Matter::Glass, ..hit.clone() })
+    }
+
+    /// Let down the tyre at a point of the car `name`, as one shot through: that corner sits low and
+    /// grips badly until `repair_car`. Gives which it was, 0 to 3 with the front two first, if there
+    /// is a wheel there.
+    pub fn flat_tyre(&mut self, name: &str, at: Vec3) -> Option<usize> {
+        let car = &self.cars.list[self.car_index(name)?];
+        let local = self.physics.bodies[car.body].position().inverse_transform_point(at);
+        let off = |wheel: &rapier3d::control::Wheel| (wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length).distance(local);
+        let (w, _) = car.control.wheels().iter().map(off).enumerate().filter(|&(_, d)| d < 0.6).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let mut flat = self.flat_tyres(name);
+        flat[w] = true;
+        self.set_flat_tyres(name, flat);
+        Some(w)
+    }
+
+    /// Which tyres of the car `name` are flat, the front two first.
+    pub fn flat_tyres(&self, name: &str) -> [bool; 4] {
+        let mut flat = [false; 4];
+        if let Some(i) = self.car_index(name) {
+            for (flat, wheel) in flat.iter_mut().zip(self.cars.list[i].control.wheels()) {
+                *flat = wheel.radius < WHEEL;
+            }
+        }
+        flat
+    }
+
+    /// The same put back, as from a saved game.
+    pub fn set_flat_tyres(&mut self, name: &str, flat: [bool; 4]) {
+        let Some(i) = self.car_index(name) else { return };
+        for (wheel, flat) in self.cars.list[i].control.wheels_mut().iter_mut().zip(flat) {
+            wheel.radius = if flat { WHEEL - 0.08 } else { WHEEL };
+        }
+        // one left standing is frozen where it was: let it down
+        self.unpark(i);
     }
 
     /// After the physics step: harm from what has just struck car `i`.
@@ -258,6 +327,23 @@ mod tests {
         assert!(moved(true) > 0.05 && moved(false) == 0.0, "front {} back {}", moved(true), moved(false));
         assert!(world.repair_car("car"));
         assert_eq!((world.value("car.health"), skin(&world).1 == new), (Some(100.0), true));
+    }
+
+    #[test]
+    fn a_tyre_shot_through_sits_low_on_that_corner_until_repaired() {
+        let mut world = world();
+        drive(&mut world, 120, 0.0);
+        let corner = Vec3::new(0.9, -0.6, 1.4);
+        let high = |w: &World| (w.car("car").unwrap().at * corner).y;
+        let level = high(&world);
+        let wheel = world.car("car").unwrap().at * Vec3::new(crate::world::car::model::TRACK, -0.55, crate::world::car::model::BASE);
+        assert_eq!(world.flat_tyre("car", wheel), Some(0));
+        assert_eq!(world.flat_tyre("car", wheel + Vec3::Y * 2.0), None);
+        drive(&mut world, 120, 0.0);
+        assert!(level - high(&world) > 0.02, "{} {}", level, high(&world));
+        assert_eq!(world.flat_tyres("car"), [true, false, false, false]);
+        world.repair_car("car");
+        assert_eq!(world.flat_tyres("car"), [false; 4]);
     }
 
     #[test]

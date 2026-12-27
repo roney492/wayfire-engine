@@ -10,6 +10,7 @@ mod body;
 mod crowd;
 mod fog;
 mod day;
+mod dyed;
 mod footing;
 mod front;
 mod garment;
@@ -27,14 +28,18 @@ mod roam;
 mod scenery;
 mod script;
 mod sculpt;
+mod shape;
 mod shortcuts;
 mod skin;
 mod soak;
 mod sound;
 mod spray;
+mod fire;
 mod struggle;
 mod touch;
+mod treads;
 mod under;
+mod volley;
 mod watch;
 mod water;
 mod ways;
@@ -44,10 +49,10 @@ mod world;
 mod wrists;
 
 #[cfg(target_os = "android")]
-pub use android::{AndroidApp, run_android};
+pub use android::{AndroidApp, run_android, run_android_with};
 pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
-pub use front::{Front, logo, use_terminal};
+pub use front::{Front, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
@@ -60,18 +65,22 @@ pub use scenery::Solid;
 pub use script::run_script;
 pub use sculpt::{Clay, Pulls};
 pub use spray::Spray;
+pub use fire::Fire;
 pub use skin::{Bone, Clip, Skin};
 pub use wrists::Wrist;
 pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, Voices, Volumes, When};
 pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
+pub use treads::{Build, Tread, Treads};
 pub use water::Splash;
+pub use world::shot::{Matter, Struck};
+pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Bird, Birds, Camera, Car, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
-    Swim, Terrain, Tumble, Vertex, World,
+    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Swim, Terrain, Tumble, Vault, Vertex, World,
 };
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
@@ -113,7 +122,8 @@ fn sandbox(data: Option<&Path>) -> PathBuf {
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
 /// window; with no arguments the game opens a window. `--data FOLDER` before the first two has the game
 /// find in its own folder what is there, as in the `data` of a bug report. What follows a `--` is the game's to read.
-/// `--bench` times the game while its world moves and writes a table (see `bench.rs`).
+/// `--bench` times the game while its world moves and writes a table (see `bench.rs`). `--shape` reads a
+/// model written as text, checks it and draws it, with nothing of the game (see `shape.rs`).
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -157,9 +167,10 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
+        [flag, rest @ ..] if flag == "--shape" => std::process::exit(shape::tool::run(rest)),
         [flag, rest @ ..] if flag == "--bench" => std::process::exit(bench::run(rest, data, build)),
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | [--data FOLDER] --bench [SCRIPT] | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | [--data FOLDER] --bench [SCRIPT] | --smoke FRAMES | --shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1]] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

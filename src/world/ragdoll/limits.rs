@@ -56,6 +56,8 @@ impl Build {
 pub(in crate::world) struct Limits {
     builds: HashMap<(usize, u32), Option<std::sync::Arc<Build>>>,
     asked: HashMap<String, f32>,
+    /// Whether poses are held to the limits too: `World::limit_poses`.
+    poses: bool,
 }
 
 impl Limits {
@@ -85,9 +87,18 @@ fn posed(role: Role) -> [f32; 3] {
 }
 
 impl World {
+    /// Hold posed people to the limits of their joints as well as limp ones. Off until a game's poses keep
+    /// within them: a hand or a boot that is fitted to something comes off it when a joint is held back.
+    pub fn limit_poses(&mut self, on: bool) {
+        self.limits.poses = on;
+    }
+
     /// Bring the joints of a person who is posed, by what takes each bone from the mesh to where it is
     /// drawn, back to what they do.
     pub(crate) fn jointed(&mut self, name: &str, bones: &mut Vec<Mat4>) {
+        if !self.limits.poses {
+            return;
+        }
         let Some(thing) = self.things.iter().find(|t| t.name == name) else { return };
         let key = (thing.mesh, self.meshes[thing.mesh].revision);
         let mesh = &self.meshes[thing.mesh];
@@ -235,6 +246,7 @@ mod tests {
     #[test]
     fn a_pose_that_asks_too_much_is_drawn_as_far_as_a_body_goes_and_any_other_as_it_is() {
         let mut world = level();
+        world.limit_poses(true);
         let skin = person(&mut world);
         with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
         world.step(&Input::default());

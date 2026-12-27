@@ -296,8 +296,8 @@ impl Skin {
 
     /// The same for one thing drawn with this mesh, bent by the graphics card as it is drawn: many
     /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
-    /// `pose` for a mesh, not both. No joint of a person is bent further than such a joint goes,
-    /// whatever the pose asks: `NAME.asked` tells a script by how much it did.
+    /// `pose` for a mesh, not both. Where `World::limit_poses` is on, no joint of a person is bent
+    /// further than such a joint goes: `NAME.asked` tells a script by how much the pose asked.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
         let mut moves: Vec<Mat4> = moves.iter().map(|&m| m * self.by).collect();
         if world.flinches(name)

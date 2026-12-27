@@ -1,6 +1,6 @@
 ---
 name: measure
-description: Measure Wayfire Engine's memory and frame cost and compare them with SCOREBOARD.md. Use after a change that could cost memory or speed, and before writing any performance number.
+description: Measure Wayfire Engine's memory and frame cost. Use after a change that could cost memory or speed, and before writing any performance number.
 ---
 
 # Measure
@@ -18,7 +18,7 @@ after 90 s, and writes `bench/out.txt` and `bench/err.txt`, so run one measureme
 
 ## Memory
 
-`SCOREBOARD.md` counts **commit**, not RAM. Compare like with like:
+Count **commit**, not RAM. Compare like with like:
 
 - **Physics only:** a script with no `look`, `shot` or `stats`. Those load the graphics card, and memory is then
   several times higher. `look` in one script with `shot` or `stats` loads it twice: on the valley 990 MB peak
@@ -54,9 +54,3 @@ Remove-Item Env:WAYFIRE_FRAMES
 - **Window:** the `fps` in `window frames=... fps=...` is capped by vsync. It shows whether the game keeps up
   with the screen, not what a frame costs. With the screen asleep it reports a few frames a second whatever the
   game costs: use `stats` or `--smoke` then.
-
-## Comparing
-
-Set each figure beside its row in `SCOREBOARD.md`. The Godot figures come from `bench/godot`, a fixed small
-scene: if the valley has since grown beyond that scene, say so instead of calling it a like-for-like result.
-Report rows that got worse as plainly as rows that got better.

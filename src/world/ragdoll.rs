@@ -130,6 +130,9 @@ struct Stance {
     curl: f32,
     nod: f32,
     arm: [f32; 3],
+    /// The upper arm turned about itself, by which the forearm goes up past the head over zero, and not
+    /// to the front.
+    roll: f32,
     elbow: f32,
     thigh: [f32; 3],
     knee: f32,
@@ -137,12 +140,12 @@ struct Stance {
     flat: bool,
 }
 
-const ON_BACK: Stance = Stance { lean: -90.0, curl: 2.0, nod: 5.0, arm: [0.75, -0.65, -0.1], elbow: 25.0, thigh: [0.16, -1.0, 0.08], knee: 14.0, flat: false };
-const ON_FACE: Stance = Stance { lean: 90.0, curl: -3.0, nod: -12.0, arm: [0.8, 0.35, 0.1], elbow: 70.0, thigh: [0.14, -1.0, 0.02], knee: 10.0, flat: false };
-const SITS: Stance = Stance { lean: -14.0, curl: 12.0, nod: 8.0, arm: [0.42, -0.8, -0.42], elbow: 12.0, thigh: [0.16, 0.42, 1.0], knee: 92.0, flat: true };
-const KNEELS: Stance = Stance { lean: 78.0, curl: 2.0, nod: -20.0, arm: [0.12, 0.08, 1.0], elbow: 8.0, thigh: [0.14, -0.12, 1.0], knee: 92.0, flat: false };
-const SQUATS: Stance = Stance { lean: 48.0, curl: 9.0, nod: -12.0, arm: [0.3, -0.55, 0.75], elbow: 35.0, thigh: [0.2, 0.42, 1.0], knee: 118.0, flat: true };
-const STANDS: Stance = Stance { lean: 0.0, curl: 0.0, nod: 0.0, arm: [0.16, -1.0, 0.03], elbow: 10.0, thigh: [0.05, -1.0, 0.0], knee: 2.0, flat: true };
+const ON_BACK: Stance = Stance { lean: -90.0, curl: 2.0, nod: 5.0, arm: [0.75, -0.65, -0.1], roll: 0.0, elbow: 25.0, thigh: [0.16, -1.0, 0.08], knee: 14.0, flat: false };
+const ON_FACE: Stance = Stance { lean: 90.0, curl: -3.0, nod: -12.0, arm: [0.8, 0.35, 0.1], roll: 80.0, elbow: 70.0, thigh: [0.14, -1.0, 0.02], knee: 10.0, flat: false };
+const SITS: Stance = Stance { lean: -14.0, curl: 12.0, nod: 8.0, arm: [0.42, -0.8, -0.42], roll: 0.0, elbow: 12.0, thigh: [0.16, 0.42, 1.0], knee: 92.0, flat: true };
+const KNEELS: Stance = Stance { lean: 78.0, curl: 2.0, nod: -20.0, arm: [0.12, 0.08, 1.0], roll: 0.0, elbow: 8.0, thigh: [0.14, -0.12, 1.0], knee: 92.0, flat: false };
+const SQUATS: Stance = Stance { lean: 48.0, curl: 9.0, nod: -12.0, arm: [0.3, -0.55, 0.75], roll: 0.0, elbow: 35.0, thigh: [0.2, 0.42, 1.0], knee: 118.0, flat: true };
+const STANDS: Stance = Stance { lean: 0.0, curl: 0.0, nod: 0.0, arm: [0.16, -1.0, 0.03], roll: 0.0, elbow: 10.0, thigh: [0.05, -1.0, 0.0], knee: 2.0, flat: true };
 
 fn flat(v: Vec3) -> Vec3 {
     Vec3::new(v.x, 0.0, v.z)
@@ -369,7 +372,10 @@ impl Build {
             on[i] = match link.role {
                 Role::Trunk => bent(of.curl),
                 Role::Neck | Role::Head => bent(of.nod),
-                Role::Arm => point(of.arm),
+                Role::Arm => {
+                    let arm = point(of.arm);
+                    Quat::from_axis_angle(arm * link.lies * Vec3::X, -of.roll.to_radians() * side) * arm
+                }
                 Role::Forearm => bent(of.elbow),
                 Role::Thigh => point(of.thigh),
                 Role::Shin => bent(of.knee),
@@ -686,11 +692,24 @@ impl World {
         doll.act = Act::Lies;
     }
 
-    /// What is under a point that somebody could lie on: the height of it, and the way it faces.
+    /// What is under a point that somebody could lie on: the height of it, and the way it faces. What
+    /// goes by, and what has come to where they are, as a car does, is not under them.
     fn lying_on(&self, at: Vec3) -> (Vec3, Vec3) {
-        let Some((c, y)) = self.solid_below(at + Vec3::Y * 0.4) else { return (at.with_y(self.height_at(at.x, at.z).unwrap_or(at.y - 1.0)), Vec3::Y) };
+        let from = at + Vec3::Y * 0.4;
+        let came = |co: &Collider| {
+            let body = co.parent().map(|b| &self.physics.bodies[b]).filter(|b| b.is_dynamic());
+            body.is_some_and(|b| b.linvel().length() > 1.0 || co.shape().contains_point(co.position(), from))
+        };
+        let under = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && !self.in_hands(co) && !came(co);
+        let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&under));
+        let Some((c, hit)) = queries.cast_ray_and_get_normal(&Ray::new(from, -Vec3::Y), 100.0, true) else {
+            // (a ray can slip between two cells of the ground)
+            return (at.with_y(self.height_at(at.x, at.z).unwrap_or(at.y - 1.0)), self.normal_at(at.x, at.z));
+        };
         let ground = Some(self.physics.colliders[c].user_data as usize) == self.ground;
-        (at.with_y(y), if ground { self.normal_at(at.x, at.z) } else { Vec3::Y })
+        let faces = if ground { self.normal_at(at.x, at.z) } else { hit.normal };
+        // (nobody lies along a wall)
+        (at.with_y(from.y - hit.time_of_impact), if faces.y > 0.5 { faces } else { Vec3::Y })
     }
 
     /// From here on their fall is played: over the way they go, on to their back or their face, by
@@ -833,8 +852,9 @@ impl World {
             let mut at = *self.physics.bodies[bodies[i]].position();
             let mut push = Vec3::ZERO;
             for &(a, b, r) in &doll.flesh[i] {
-                let still = |_: ColliderHandle, c: &Collider| {
-                    Some(c.user_data as usize) != self.ground && c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed())
+                // (nor is somebody who stands there a wall)
+                let still = |h: ColliderHandle, c: &Collider| {
+                    Some(c.user_data as usize) != self.ground && !self.is_walker(h) && c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed())
                 };
                 let filter = QueryFilter::default().groups(car::keep::living_groups()).exclude_sensors().predicate(&still);
                 // along the bone, from the side that the link above is on
@@ -1016,7 +1036,9 @@ impl World {
         // one who falls goes faster and faster; one who gets up starts and ends gently
         let part = if rises { part * part * (3.0 - 2.0 * part) } else { part * part };
         let turned: Vec<Quat> = on.iter().zip(on_to).map(|(a, b)| a.slerp(*b, part)).collect();
-        let hips = turn.slerp(*turn_to, part);
+        // (who falls comes to lie along the ground, be it a slope)
+        let slope = if rises { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, self.lying_on(doll.poses[0].translation).1) };
+        let hips = turn.slerp(slope * *turn_to, part);
         play.feet[0] += play.slides * DT;
         play.slides *= 1.0 - 4.0 * DT;
         let end = play.keys[play.keys.len() - 1].0;
@@ -1117,7 +1139,9 @@ impl World {
         let ahead = flat(doll.lies().rotation * Vec3::Z);
         let facing = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
         let mut feet = play.feet[1];
-        feet.y = self.lying_on(feet.with_y(doll.poses[0].translation.y)).0.y;
+        // (on a slope the round end of what stands there rests higher than its middle)
+        let (on, faces) = self.lying_on(feet.with_y(doll.poses[0].translation.y));
+        feet.y = on.y + 0.3 * (1.0 / faces.y.max(0.5) - 1.0);
         let i = self.things.iter().position(|t| t.name == name).expect("one that is shown");
         let model = model_of(self, i);
         // (ends the doll, and starts the ease)
@@ -1470,6 +1494,58 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn who_gets_up_on_a_slope_stands_on_it_and_not_in_it() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(128, 0.5, |_, z| -0.7 * z));
+        let skin = person(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        world.step(&Input::default());
+        world.tumble("anna", Vec3::new(0.0, 0.5, 2.0));
+        falls(&mut world, "anna", &[]);
+        assert!(world.get_up("anna", None, 2.0));
+        for _ in 0..240 {
+            world.step(&Input::default());
+        }
+        assert!(world.rising("anna").is_none() && world.walker_motion("anna").unwrap().grounded);
+        assert!(world.clips.is_empty(), "{:?}", world.clips);
+    }
+
+    #[test]
+    fn a_fall_that_is_played_ends_with_the_body_on_what_is_under_it() {
+        // on the level, down a slope, with a car where they are and with one that goes by under them (half
+        // its height, and its speed); on to the face and on to the back
+        for (grade, car) in [(0.0, None), (0.4, None), (0.0, Some((2.0, 0.0))), (0.0, Some((0.3, 5.0)))] {
+            for yaw in [0.0, std::f32::consts::PI] {
+                let mut world = World::new();
+                world.set_terrain(Terrain::from_fn(128, 0.5, move |_, z| -grade * z));
+                world.ragdolls = 0;
+                let skin = person(&mut world);
+                with(&mut world, &skin, "anna", Vec3::ZERO, yaw);
+                world.step(&Input::default());
+                if let Some((half, _)) = car {
+                    world.add_box("car", Vec3::Y * half, Vec3::new(30.0, half, 4.0), [1.0; 3], true);
+                }
+                world.tumble("anna", Vec3::new(0.0, 0.5, 2.0));
+                assert_eq!(world.value("anna.ragdoll"), Some(2.0));
+                for _ in 0..300 {
+                    if let Some((_, speed)) = car {
+                        let body = world.things.iter().find(|t| t.name == "car").expect("just added").body;
+                        world.physics.bodies[body].set_linvel(Vec3::X * speed, true);
+                    }
+                    world.step(&Input::default());
+                }
+                let up = Vec3::new(0.0, 1.0, grade).normalize();
+                let doll = &world.dolls[0];
+                let trunk = doll.build.links.iter().zip(&doll.flesh).zip(&doll.poses).filter(|((link, _), _)| link.role == Role::Trunk);
+                for ((_, of), at) in trunk {
+                    let gap = of.iter().map(|&(a, b, r)| (*at * a).dot(up).min((*at * b).dot(up)) - r).fold(f32::MAX, f32::min);
+                    assert!((-0.02..0.08).contains(&gap), "a part of the trunk is {gap} m off a grade of {grade}, faced to {yaw}, with a car {car:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn no_more_go_limp_at_once_than_the_game_allows_and_the_rest_lie_down_all_the_same() {
         let mut world = level();
         world.ragdolls = 5;
@@ -1491,7 +1567,7 @@ pub(super) mod tests {
         }
         for name in &names {
             let t = world.tumbling(name).expect("off their feet");
-            assert!(t.still > 0.5 && t.at.translation.y < 0.45, "{name}: {t:?}");
+            assert!(t.still > 0.5 && t.at.translation.y < 0.25, "{name}: {t:?}");
             for (a, b, _) in axes(&world, name) {
                 assert!(a.y.min(b.y) > -0.02, "{name} in the ground");
             }

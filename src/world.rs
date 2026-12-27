@@ -496,6 +496,8 @@ struct Walker {
     loose: (f32, Vec3),
     /// A stagger under way: seconds into it, how many it takes, and the metres it carries them.
     stagger: (f32, f32, Vec3),
+    /// Struck or shoved, and not gone anywhere of their own accord since: src/world/walls.rs.
+    reels: bool,
     /// Off their feet: `body` is a loose one meanwhile.
     tumble: Option<Tumble>,
     /// How far under `body` the lowest of them is, while the engine has their limbs.
@@ -917,6 +919,8 @@ pub struct World {
     flung: Vec<tumble::Flung>,
     /// Those off their feet limb by limb.
     dolls: Vec<ragdoll::Doll>,
+    /// How people of each mesh are jointed, and the most each pose has asked past what a body does.
+    limits: ragdoll::Limits,
     /// The most bodies off their feet that the physics moves limb by limb at once, 24 as at the start:
     /// those nearest the camera. The rest play a fall and lie, which costs next to nothing, so a battle
     /// can fell hundreds. One who has come to rest is not counted.
@@ -1674,6 +1678,7 @@ impl World {
             climb: None,
             loose: (0.0, Vec3::ZERO),
             stagger: (0.0, 0.0, Vec3::ZERO),
+            reels: false,
             tumble: None,
             low: None,
             water: Default::default(),
@@ -2592,7 +2597,10 @@ impl World {
         if self.swim(i, &order) || self.climb_ladder(i, &order) || self.get_over(i, &order) {
             return;
         }
-        let walls = self.walls(&self.walkers[i], 1.0);
+        // (one who walks is stopped by the capsule alone: an elbow at the edge of an open door is no wall,
+        // nor is one who takes aim with his nose to a wall put back from it)
+        self.walkers[i].reels &= order.go == Vec3::ZERO || self.stopped(&self.walkers[i].name);
+        let walls = if self.walkers[i].reels { self.walls(&self.walkers[i], 1.0) } else { Vec::new() };
         let clear = walls::keep_clear(&walls, Vec3::ZERO);
         let w = &mut self.walkers[i];
         let light = w.light;
@@ -3057,7 +3065,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
-            "ragdoll" | "lain" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
+            "ragdoll" | "lain" | "strained" | "apart" | "asked" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),

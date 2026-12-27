@@ -22,6 +22,8 @@ const SNUG: f32 = 0.012;
 const NESTLED: f32 = 0.022;
 /// And the holder's own arm, which presses what it holds to the side and gives.
 const PRESSED: f32 = 0.035;
+/// And how deep there where it is chosen to be.
+const SLEEVED: f32 = 0.028;
 /// And how far short of its own surface it is taken to be against what is hard.
 const TOUCH: f32 = 0.012;
 /// How far round the place it is gripped the hand reaches.
@@ -380,6 +382,16 @@ impl World {
     /// lowered or turned across; what is worn, with `away` the way out from the wearer, is stood off,
     /// swung and tipped. `None` when there is nowhere for it, and it should be put by.
     pub fn keep_clear(&mut self, things: &[&str], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>) -> Option<Mat4> {
+        self.kept_from(things, at, holder, pivot, away, false)
+    }
+
+    /// The same for what is in the hands of one who has been posed and drawn with it: out of their own
+    /// sleeves as well, where there is a way to be.
+    pub fn keep_clear_of_arms(&mut self, things: &[&str], at: Mat4, holder: &str, pivot: Vec3) -> Option<Mat4> {
+        self.kept_from(things, at, holder, pivot, None, true)
+    }
+
+    fn kept_from(&mut self, things: &[&str], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, sleeves: bool) -> Option<Mat4> {
         self.sample_bodies();
         let mut kept = std::mem::take(&mut self.kept);
         let items: Vec<(Item, Mat4)> = things.iter().filter_map(|n| Some((self.item(&mut kept, n)?.1, at))).collect();
@@ -394,7 +406,10 @@ impl World {
         let (to_world, from_world) = (Mat4::from_translation(pivot), Mat4::from_translation(-pivot));
         let was = kept.last.get(&key).filter(|l| self.frame <= l.0 + 3).map(|l| (l.1, to_world * l.2 * from_world));
         self.kept = kept;
-        let found = self.clear_way(&mut solids, &items, at, holder, pivot, away, was);
+        let mut found = if sleeves { self.clear_way(&mut solids, &items, at, holder, pivot, away, was, true) } else { None };
+        if found.is_none() {
+            found = self.clear_way(&mut solids, &items, at, holder, pivot, away, was, false);
+        }
         self.kept.solids = solids;
         for name in lent {
             self.kept.who.remove(name);
@@ -412,11 +427,11 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn clear_way(&self, solids: &mut Solids, items: &[(Item, Mat4)], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, was: Option<(usize, Mat4)>) -> Option<(usize, Mat4)> {
+    fn clear_way(&self, solids: &mut Solids, items: &[(Item, Mat4)], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, was: Option<(usize, Mat4)>, sleeves: bool) -> Option<(usize, Mat4)> {
         let skins = self.skins();
         let clear = |solids: &mut Solids, moved: Mat4| {
             let items: Vec<(Item, Mat4)> = items.iter().map(|(item, _)| (item.clone(), moved * at)).collect();
-            self.within(solids, &skins, &Asked { items: &items, holder, worn: away.is_some(), arms: away.is_some(), soft: SNUG, own: NESTLED, arm: SNUG, touch: 0.0, fist: away.is_none().then(|| moved.transform_point3(pivot)) }).is_none()
+            self.within(solids, &skins, &Asked { items: &items, holder, worn: away.is_some(), arms: away.is_some() || sleeves, soft: SNUG, own: NESTLED, arm: if sleeves { SLEEVED } else { SNUG }, touch: 0.0, fist: away.is_none().then(|| moved.transform_point3(pivot)) }).is_none()
         };
         let ways = self.ways_clear(items, holder, pivot, away);
         // as it would be, else as last time, else whichever changes least

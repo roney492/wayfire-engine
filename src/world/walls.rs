@@ -1,6 +1,7 @@
 //! Nobody's head goes through a wall. What stops a walker is the capsule they walk as, and a pose reaches
 //! out of that: a trunk bent over after a blow, an arm flung out. So what of the body was told to
-//! `set_limbs` keeps out of what stands firm as well, and the walker gives way by as much as it reaches.
+//! `set_limbs` keeps out of what stands firm as well, and one who reels from a blow gives way by as much as
+//! it reaches. One who walks, or stands as they please, does not: doors are gone through elbows and all.
 
 use super::*;
 
@@ -66,7 +67,7 @@ impl World {
     }
 
     /// The step that puts one who is held in a pose clear of the walls that something of them is in, for a
-    /// game to add to where it holds them (`hold_walker`): one who walks is put clear without asking.
+    /// game to add to where it holds them (`hold_walker`): one who reels is put clear without asking.
     pub fn clear_of_walls(&self, name: &str) -> Vec3 {
         self.walker(name).map_or(Vec3::ZERO, |w| keep_clear(&self.walls(w, 1.0), Vec3::ZERO))
     }
@@ -96,6 +97,7 @@ mod tests {
     /// Somebody at the middle of a floor who bends over `ahead` metres to the north, further each step.
     fn bends(world: &mut World, ahead: f32, steps: usize) -> f32 {
         let mut worst = 0.0f32;
+        world.knock("anna", Vec3::ZERO);
         for k in 0..steps {
             let feet = world.walker_motion("anna").expect("anna").feet;
             let out = Vec3::Z * ahead * (k as f32 / 20.0).min(1.0);
@@ -128,6 +130,52 @@ mod tests {
         }
     }
 
+    /// Where somebody just struck who walks north for two seconds with both elbows out has got to.
+    fn walks(world: &mut World) -> f32 {
+        world.knock("anna", Vec3::ZERO);
+        for _ in 0..120 {
+            let feet = world.walker_motion("anna").expect("anna").feet;
+            let elbow = |side: f32| (feet + Vec3::new(side * 0.2, 1.35, 0.0), feet + Vec3::new(side * 0.56, 1.1, 0.18), 0.08);
+            world.set_limbs("anna", &[elbow(-1.0), elbow(1.0)]);
+            world.steer("anna", Steer { go: Vec3::Z, ..Default::default() });
+            world.step(&Input::default());
+        }
+        world.walker_motion("anna").expect("anna").feet.z
+    }
+
+    #[test]
+    fn an_elbow_does_not_keep_anybody_from_walking_past_a_door_or_through_one() {
+        let free = walks(&mut room(&[]));
+        // a leaf that stands open across the way of one elbow; then a doorway narrower than both
+        for (name, edges) in [("leaf", &[0.42][..]), ("doorway", &[-0.45, 0.45])] {
+            let mut world = room(&[]);
+            for (i, &edge) in edges.iter().enumerate() {
+                let half = Vec3::new(0.5, 1.1, 0.03);
+                world.add_box(&format!("leaf{i}"), Vec3::new(edge + half.x * f32::signum(edge), half.y, 1.0), half, [1.0; 3], false);
+            }
+            let z = walks(&mut world);
+            assert!(z > free - 0.3, "she is at {z} past the {name}, and at {free} with none");
+        }
+        // and a wall is still a wall
+        let mut world = room(&[(1.0, 0.1)]);
+        let z = walks(&mut world);
+        assert!(z < 0.95, "she went through the wall to {z}");
+        // which she can stand at with her hands on it, until she is struck
+        world.set_limbs("anna", &[(Vec3::new(0.0, 1.2, z), Vec3::new(0.0, 1.2, 1.1), 0.08)]);
+        world.steer("anna", Steer::default());
+        for _ in 0..30 {
+            world.step(&Input::default());
+        }
+        let stands = world.walker_motion("anna").expect("anna").feet.z;
+        assert!((stands - z).abs() < 0.02, "she is put back from {z} to {stands}");
+        world.flinch("anna", Vec3::NEG_Z, Vec3::Y);
+        for _ in 0..30 {
+            world.step(&Input::default());
+        }
+        let struck = world.walker_motion("anna").expect("anna").feet.z;
+        assert!(struck < stands - 0.1, "struck at the wall she stays at {struck}");
+    }
+
     #[test]
     fn a_table_is_bent_over_and_a_wardrobe_is_not() {
         for (high, walls) in [(0.8, 0), (1.9, 1)] {
@@ -143,6 +191,7 @@ mod tests {
     fn one_between_two_walls_stands_still_in_the_middle() {
         let mut world = room(&[(0.45, 0.2), (-0.45, 0.2)]);
         world.set_limbs("anna", &[(Vec3::new(0.0, 1.2, -0.45), Vec3::new(0.0, 1.2, 0.35), 0.1)]);
+        world.knock("anna", Vec3::ZERO);
         let mut last = 0.0;
         for k in 0..60 {
             let feet = world.walker_motion("anna").expect("anna").feet;

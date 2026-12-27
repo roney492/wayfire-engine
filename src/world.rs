@@ -28,6 +28,7 @@ mod crag;
 mod damage;
 mod furnish;
 mod hold;
+mod impact;
 mod ladder;
 mod map;
 pub use map::MapView;
@@ -757,6 +758,8 @@ pub struct World {
     pub(crate) batches: Vec<Batch>,
     /// Bangs: where, how far off they are heard, and when.
     noises: Vec<(Vec3, f32, u64)>,
+    /// Who is stopped by a blow, and the camera's nudge: impact.rs.
+    impact: impact::Impact,
     /// Those that have been moved.
     batches_moved: BTreeSet<String>,
     /// The things drawn lit, from `set_highlight`.
@@ -2171,6 +2174,7 @@ impl World {
             let input = self.controlled(input);
             // cleared before anything can add to them: a swung tool lands in `carry`
             self.hits.clear();
+            self.pass_impacts();
             self.walk(&input);
             self.carry();
             self.work_stores();
@@ -2502,6 +2506,8 @@ impl World {
         let under = ((depth - 0.1) / 1.1).clamp(0.0, 1.0);
         let drag = 1.0 - 0.55 * under * under * (3.0 - 2.0 * under);
         let wish = Vec3::new(order.go.x, 0.0, order.go.z).clamp_length_max(1.0);
+        let stopped = self.stopped(&self.walkers[i].name);
+        let wish = if stopped { Vec3::ZERO } else { wish };
         let let_go = self.take_hold(i, wish, order.jump);
         let jump = order.jump && !let_go;
         // the round of a capsule can rest on an edge with nothing under the middle: one who is not
@@ -2529,7 +2535,10 @@ impl World {
         let load = self.load(&self.walkers[i].name);
         let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
         // knocked, or pushed off a face: carried that way for a moment
-        let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO } + self.staggers(i);
+        let push = match stopped {
+            true => Vec3::ZERO,
+            false => (if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO }) + self.staggers(i),
+        };
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
         // at a face with nothing to hold, the round of a capsule pressed to it rides up it and the
@@ -2537,7 +2546,7 @@ impl World {
         let sheer = climbed.is_none() && self.sheer_beside(feet);
         let aloft = sheer && !self.footed(body, feet, 0.25);
         let w = &mut self.walkers[i];
-        if w.loose.0 > 0.0 {
+        if w.loose.0 > 0.0 && !stopped {
             w.loose.0 -= DT;
         }
         if w.grounded && jump {
@@ -2776,7 +2785,8 @@ impl World {
             }
             None => {}
         }
-        self.games_camera()
+        let ((eye, target), by) = (self.games_camera(), self.nudged());
+        (eye + by, target + by * 0.5)
     }
 
     /// The same as the game has it, whatever a script has placed.

@@ -723,7 +723,9 @@ fn play_noting(
                             }
                         }
                     }
-                    for (kind, rest) in watch.step(&world) {
+                    let mut seen = watch.step(&world);
+                    seen.extend(watch.held(&mut world));
+                    for (kind, rest) in seen {
                         *warned.entry(kind).or_default() += 1;
                         // the deepest of several under one name
                         let held = noted.entry(named(kind, &rest)).or_default();
@@ -941,7 +943,8 @@ fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, n
         (
             "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
             | "warnings.run_through" | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
-            | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap" | "warnings.sunk",
+            | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap" | "warnings.sunk"
+            | "warnings.held",
             _,
         ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
         _ => world.value(name),

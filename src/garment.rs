@@ -2,12 +2,37 @@
 
 use std::collections::BTreeMap;
 
-use rapier3d::glamx::Vec3;
+use rapier3d::glamx::{Mat4, Vec3};
 
 use crate::world::Pulled;
 use crate::{Mesh, Vertex};
 
 impl Mesh {
+    /// `what`, something of your own lying on this skin (a strap, a belt, a badge), made to bend as
+    /// it does: `at` takes its vertices to where they lie in this mesh, and each is then moved as the
+    /// nearest vertex of this one is, of those pulled most by a bone `of` lets through. Draw it with
+    /// this mesh's bones.
+    pub fn lies_on(&self, mut what: Mesh, at: Mat4, of: &dyn Fn(usize) -> bool) -> Mesh {
+        let most = |p: &Pulled| (0..4).max_by(|&a, &b| p.weights[a].total_cmp(&p.weights[b])).unwrap_or(0);
+        let skin: Vec<(Vec3, Pulled)> = (self.vertices.iter().zip(&self.pulled))
+            .filter(|(_, p)| p.hair <= 0.25 && of(p.bones[most(p)] as usize))
+            .map(|(v, p)| (Vec3::from_array(v.pos), *p))
+            .collect();
+        let mut pulled = Vec::with_capacity(what.vertices.len());
+        for vertex in &mut what.vertices {
+            let on = at.transform_point3(Vec3::from_array(vertex.pos));
+            vertex.pos = on.to_array();
+            vertex.normal = at.transform_vector3(Vec3::from_array(vertex.normal)).normalize_or_zero().to_array();
+            let near = skin.iter().min_by(|a, b| a.0.distance_squared(on).total_cmp(&b.0.distance_squared(on)));
+            pulled.extend(near.map(|n| Pulled { hair: 0.0, ..n.1 }));
+        }
+        // with no skin to lie on it stays as it is
+        if pulled.len() == what.vertices.len() {
+            what.pulled = pulled;
+        }
+        what
+    }
+
     /// Something to wear over this mesh, as a coat over a body: add it as a thing of its own and bend
     /// it with the moves of the body (`Skin::bend`). Each of `layers` is given every vertex, as the
     /// mesh was made and with the one normal that all vertices at its place share, and the bone that
@@ -73,6 +98,21 @@ impl Mesh {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_lies_on_a_skin_is_pulled_as_what_is_under_it() {
+        // the top of the block hangs on bone 2, the bottom on bone 1
+        let mut body = Mesh::cuboid(Vec3::ONE, [0.5; 3]);
+        let bone = |v: &Vertex| Pulled { bones: [(v.pos[1] > 0.0) as u16 + 1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 };
+        body.pulled = body.vertices.iter().map(bone).collect();
+        let badge = || Mesh::cuboid(Vec3::splat(0.05), [1.0; 3]);
+        let on = body.lies_on(badge(), Mat4::from_translation(Vec3::new(1.0, 1.0, 1.0)), &|_| true);
+        assert!(on.pulled.len() == on.vertices.len() && on.pulled.iter().all(|p| p.bones[0] == 2));
+        assert!(on.vertices.iter().all(|v| Vec3::from_array(v.pos).distance(Vec3::ONE) < 0.1));
+        // and only as the bones that are let through pull
+        let on = body.lies_on(badge(), Mat4::from_translation(Vec3::ONE), &|b| b == 1);
+        assert!(on.pulled.iter().all(|p| p.bones[0] == 1));
+    }
 
     #[test]
     fn a_garment_goes_round_the_body_without_coming_apart() {

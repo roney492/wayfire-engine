@@ -29,6 +29,14 @@ impl World {
         let firm = |c: ColliderHandle, co: &Collider| self.stands_firm(c, co) && high(co) && !in_car(co);
         let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&firm));
         let mut walls = Vec::new();
+        // (most stand in the open: one look at all that is near them, and no more)
+        let (wide, tall) = w.soft.iter().flat_map(|&(a, b, r)| [(a, r), (b, r)]).fold((0.0f32, 0.0f32), |most, (at, r)| {
+            (most.0.max(at.with_y(0.0).length() + GIVES + 2.0 * (r + NEAR)), most.1.max(at.y.abs() + GIVES))
+        });
+        let reach = Aabb::from_half_extents(middle, Vec3::new(wide, tall, wide));
+        if wide == 0.0 || queries.intersect_aabb_conservative(reach).next().is_none() {
+            return walls;
+        }
         // (they are told as thick as leaves give way to)
         let still = (Vec3::ZERO, Vec3::ZERO);
         let swung = w.swung.iter().chain(std::iter::repeat(&still));

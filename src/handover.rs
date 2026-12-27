@@ -13,6 +13,8 @@ use crate::skin::Bone;
 /// come to over instead.
 const LEAP: f32 = 0.5;
 const EASED: f32 = 0.2;
+/// No body on its feet goes further in one step, in metres.
+const STEP: f32 = 0.2;
 
 /// One for each body: [`Handover::begin`] when something else takes it, and every pose through
 /// [`Handover::over`] on its way to the skin.
@@ -22,6 +24,8 @@ pub struct Handover {
     last: Vec<Mat4>,
     /// The pose as last given, in the world.
     given: Vec<Mat4>,
+    /// Where the body was stood then.
+    stood: Mat4,
     /// For each bone, how far it was from how the new pose has it: turned, and its joint moved on its parent.
     off: Vec<(Quat, Vec3)>,
     left: f32,
@@ -59,12 +63,19 @@ impl Handover {
         let given: Vec<Mat4> = moves.iter().map(|&m| at * m).collect();
         // (one and two cosines is what the axes of a turn have in common)
         let turned = |a: &Mat4, b: &Mat4| (a.x_axis.dot(b.x_axis) + a.y_axis.dot(b.y_axis) + a.z_axis.dot(b.z_axis) - 1.0) * 0.5;
-        if !self.begins && self.given.len() == given.len() && self.given.iter().zip(&given).any(|(a, b)| turned(a, b) < LEAP) {
+        let leaps = !self.begins
+            && self.given.len() == given.len()
+            && self.given.iter().zip(&given).any(|(a, b)| turned(a, b) < LEAP);
+        if leaps {
             self.begin(EASED);
         }
         self.given = given;
         if std::mem::take(&mut self.begins) && self.last.len() == moves.len() {
-            let back = at.inverse();
+            // (where they have only gone on a step, they went with it: a pose that leaps again and again
+            // would leave them behind by all they walk meanwhile)
+            let on = self.stood.inverse() * at;
+            let goes_on = leaps && on.w_axis.truncate().length() < STEP && turned(&on, &Mat4::IDENTITY) > 0.9;
+            let back = if goes_on { self.stood.inverse() } else { at.inverse() };
             let last: Vec<Mat4> = self.last.iter().map(|&m| back * m).collect();
             self.off.clear();
             for (i, (was, now)) in joints(bones, &last).into_iter().zip(joints(bones, &moves)).enumerate() {
@@ -92,6 +103,7 @@ impl Handover {
         }
         self.last.clear();
         self.last.extend(moves.iter().map(|&m| at * m));
+        self.stood = at;
         moves
     }
 }
@@ -119,6 +131,23 @@ mod tests {
             assert!(most < 30.0, "{most} degrees in step {step}");
             assert!(step < 12 || now.iter().zip(&given).all(|(a, b)| a.abs_diff_eq(*b, 1e-4)), "it gets there");
             was = now;
+        }
+    }
+
+    #[test]
+    fn one_who_walks_is_not_left_behind_by_a_pose_that_keeps_leaping() {
+        let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
+        let bones: Vec<Bone> = (0..3).map(bone).collect();
+        let mut body = Handover::default();
+        for step in 0..60 {
+            let at = Mat4::from_translation(Vec3::Z * 0.07 * step as f32);
+            let mut given = arm(&bones, 0.0);
+            // the last of them flicks over and back
+            let turned = Quat::from_rotation_y(if step % 2 == 0 { 0.0 } else { 1.5 });
+            given[2] = Mat4::from_rotation_translation(turned, bones[2].rest - turned * bones[2].rest);
+            let now = body.over(&bones, at, given);
+            let behind = now[0].transform_point3(Vec3::ZERO).length();
+            assert!(behind < 0.001, "{behind} m behind at step {step}");
         }
     }
 

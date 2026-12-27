@@ -926,7 +926,6 @@ impl World {
                 Act::Eases { .. } | Act::Gives(_) => {}
             }
         }
-        self.sleep_still(&dolls);
         self.dolls = dolls;
     }
 
@@ -978,8 +977,13 @@ impl World {
         // flesh does not roll on down the hill, and what twitches comes to lie still
         let (turn, slide) = if now.still > 1.0 { (12.0, 4.0) } else if touches { (2.5, 0.3) } else { (0.4, 0.05) };
         let level = self.water_level();
+        // whoever has lain still for long enough is let sleep, and costs nothing: what trembles unseen
+        // never would be. The physics does it, and not we: it lets all who touch sleep and wake together,
+        // so a heap is not woken by turns, and nobody sinks from under whoever stands against them
+        let tired = doll.now.still > 1.0;
         for &b in &bodies {
             let body = &mut self.physics.bodies[b];
+            body.activation_mut().normalized_linear_threshold = if tired { 10.0 } else { RigidBodyActivation::default_normalized_linear_threshold() };
             let wet = level.is_some_and(|l| body.translation().y < l);
             body.set_angular_damping(if wet { turn.max(3.0) } else { turn });
             body.set_linear_damping(if wet { 2.0 } else { slide });
@@ -991,31 +995,6 @@ impl World {
         }
         if doll.now.still < 1.0 {
             self.brace(doll);
-        }
-    }
-
-    /// Whoever has lain still for long enough is let sleep, and costs nothing: what trembles unseen
-    /// never would be. A heap of them all at once, or each is woken by the next.
-    fn sleep_still(&mut self, dolls: &[Doll]) {
-        let mut still: Vec<bool> = dolls.iter().map(|d| matches!(d.act, Act::Limp { .. }) && d.now.still > 1.5 && self.stirs(d)).collect();
-        let ids: HashMap<u128, usize> = dolls.iter().enumerate().map(|(k, d)| (self.name_id(&d.name) as u128 | LIMP, k)).collect();
-        let next: Vec<Vec<usize>> = dolls
-            .iter()
-            .zip(&still)
-            .map(|(d, &still)| {
-                let limbs = d.handles().into_iter().filter(|_| still).flat_map(|b| self.physics.bodies[b].colliders());
-                let met = limbs.flat_map(|&c| self.physics.contact_pairs_with(c)).filter(|p| p.has_any_active_contact());
-                let of = met.flat_map(|p| [p.collider1, p.collider2]).filter_map(|c| ids.get(&self.physics.colliders[c].user_data).copied());
-                of.filter(|&k| self.stirs(&dolls[k])).collect()
-            })
-            .collect();
-        while let Some(k) = (0..dolls.len()).find(|&k| still[k] && next[k].iter().any(|&n| !still[n])) {
-            still[k] = false;
-        }
-        for (doll, _) in dolls.iter().zip(still).filter(|(_, still)| *still) {
-            for b in doll.handles() {
-                self.physics.bodies[b].sleep();
-            }
         }
     }
 
@@ -1642,6 +1621,35 @@ pub(super) mod tests {
                 }
                 let past = (world.walker_motion("bea").unwrap().feet - lies).dot(from);
                 assert!(past > 1.2, "walls {walls}, {aside}: only {past} past her");
+            }
+        }
+    }
+
+    /// Whoever stands against them wakes them every step: they are not to go down through the ground a
+    /// little at each.
+    #[test]
+    fn one_who_lies_does_not_sink_under_who_stands_there() {
+        for round in 0..12 {
+            for far in [0.35, 0.45, 0.55] {
+                let mut world = level();
+                let skin = person(&mut world);
+                with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+                world.tumble("anna", Vec3::new(0.0, 0.3, -2.0));
+                falls(&mut world, "anna", &[]);
+                let lies = world.tumbling("anna").unwrap().at.translation;
+                let (x, z) = (round as f32 / 12.0 * std::f32::consts::TAU).sin_cos();
+                world.add_walker("bea", (lies + Vec3::new(x, 0.0, z) * far).with_y(0.0), 0.0);
+                for step in 0..360 {
+                    world.step(&Input::default());
+                    let low = axes(&world, "anna").iter().map(|(a, b, r)| a.y.min(b.y) - r).fold(f32::MAX, f32::min);
+                    assert!(low > -0.01, "{low} m under the ground at step {step}, {far} m from who stands there, round {round}");
+                }
+                // and once alone again costs nothing
+                world.hold_walker("bea", (lies + Vec3::new(x, 0.0, z) * 4.0).with_y(0.0), 0.0, &[]);
+                for _ in 0..240 {
+                    world.step(&Input::default());
+                }
+                assert_eq!(world.value("ragdolls"), Some(0.0), "asleep, {far} m, round {round}");
             }
         }
     }

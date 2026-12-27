@@ -294,7 +294,8 @@ impl Skin {
 
     /// The same for one thing drawn with this mesh, bent by the graphics card as it is drawn: many
     /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
-    /// `pose` for a mesh, not both.
+    /// `pose` for a mesh, not both. No joint of a person is bent further than such a joint goes,
+    /// whatever the pose asks: `NAME.asked` tells a script by how much it did.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
         let mut moves: Vec<Mat4> = moves.iter().map(|&m| m * self.by).collect();
         if world.flinches(name)
@@ -307,19 +308,25 @@ impl Skin {
                 moves = seen.into_iter().map(|m| back * m).collect();
             }
         }
+        world.jointed(name, &mut moves);
         world.set_bones(name, moves);
     }
 
     /// The moves of a pose as they are to be seen on the thing of this name, stood `at` a place: one
-    /// who has been struck (`World::flinch`) gives to it, and anybody else has them as they are. `bend`
+    /// who has been struck (`World::flinch`) gives to it, and nobody's joints go past what they do. `bend`
     /// sees to it by itself; a game asks for whatever else goes by the pose, such as what is worn.
     pub fn gives(&self, world: &mut World, name: &str, at: Mat4, moves: Vec<Mat4>) -> Vec<Mat4> {
-        if !world.flinches(name) {
-            return moves;
+        let off = self.by.inverse();
+        let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * self.by).collect();
+        if world.flinches(name) {
+            let drawn: Vec<Mat4> = moves.iter().map(|&m| at * m).collect();
+            let on = at.inverse();
+            if let Some(seen) = world.given_way(name, &drawn, true) {
+                moves = seen.into_iter().map(|m| on * m).collect();
+            }
         }
-        let drawn: Vec<Mat4> = moves.iter().map(|&m| at * m * self.by).collect();
-        let (on, off) = (at.inverse(), self.by.inverse());
-        world.given_way(name, &drawn, true).map_or(moves, |seen| seen.into_iter().map(|m| on * m * off).collect())
+        world.jointed(name, &mut moves);
+        moves.into_iter().map(|m| m * off).collect()
     }
 
     /// How the engine has the thing of this name while it is off its feet or getting up: where it is

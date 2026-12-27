@@ -2705,7 +2705,8 @@ impl World {
         if let (Some(ground), Some(terrain)) = (self.ground, &self.terrain) {
             for (handle, body) in self.physics.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
                 // (a thing that has gone over is not where its feet were)
-                let p = if self.tumbles_as(handle) { body.center_of_mass() } else { body.translation() };
+                let over = (body.position().rotation * Vec3::Y).y < 0.7;
+                let p = if over || self.tumbles_as(handle) { body.center_of_mass() } else { body.translation() };
                 let under = terrain.height_at(p.x, p.z) - p.y;
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     for &c in body.colliders() {

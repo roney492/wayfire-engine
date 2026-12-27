@@ -179,7 +179,7 @@ impl Build {
                 role = Role::Trunk;
             }
             roles.push(role);
-            let joint = mesh.skeleton[part.bone].1;
+            let joint = mesh.skeleton.get(part.bone)?.1;
             let above = part.joined.map_or(0, |p| in_link[p]);
             let flesh = (part.bone, part.a, part.b, part.radius);
             if let Some(on) = links.get_mut(above) {

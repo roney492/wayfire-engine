@@ -111,6 +111,7 @@ impl World {
 
     /// Take a walker out of the water, before they are put somewhere or held in a pose.
     pub(super) fn leave_water(&mut self, name: &str) {
+        self.end_vault(name);
         if let Some(i) = self.walkers.iter().position(|w| w.name == name && w.water.swim.is_some()) {
             self.upright(i);
             self.walkers[i].water = Afloat::default();
@@ -124,7 +125,7 @@ impl World {
         self.walkers[i].water.lying = false;
     }
 
-    fn shape(&mut self, i: usize, shape: SharedShape, at: Pose) {
+    pub(super) fn shape(&mut self, i: usize, shape: SharedShape, at: Pose) {
         let w = &self.walkers[i];
         let body = *self.physics.bodies[w.body].position();
         let collider = &mut self.physics.colliders[w.collider];
@@ -135,7 +136,7 @@ impl World {
     }
 
     /// Whether nothing but what is loose is in the way of a walker's capsule there.
-    fn fits(&self, i: usize, half: f32, at: Pose) -> bool {
+    pub(super) fn fits(&self, i: usize, half: f32, at: Pose) -> bool {
         let stays = |_: ColliderHandle, c: &Collider| c.parent().is_none_or(|b| !self.physics.bodies[b].is_dynamic());
         let filter = QueryFilter::default().exclude_rigid_body(self.walkers[i].body).predicate(&stays);
         let thick = THICK - 0.005;

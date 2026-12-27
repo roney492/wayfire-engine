@@ -336,6 +336,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
+| `vault("anna")` | a jump at something they can get over or on to, a fence, a wall, a log, a roof, is made over it when there is room beyond: a `Step`, `Vault`, `Climb` or `Mantle` by how high it is over their feet and how thick, a `Catch` in the air, a `Perch` when they come down on a rail. The engine takes the body the way; this says how far along they are, where the edge is and where each hand is on the top, for the game to pose. Not with more than 6 kg in the hands |
+| `limbs_in("anna")` | how many metres of what `set_limbs` was told is inside anything firm, the hands they hold on by left out |
 | `climb("anna")` | how they hold it: `limbs`, two hands and two feet, each at a ledge or a knob that stays where it is while the body is hauled past, one on its way at a time |
 | `keep_out_of_ground("anna", &flesh, at, &mut moves)` | whatever the pose, no head, hand, shin or foot of theirs is in a steep slope: the back and the head bend from it, elbows and knees swing clear, hands turn about what they hold. Done to a pose after `put_feet_down`, with one `Flesh::of(&skin, [hips, neck], &[arms and legs])` for each model |
 | `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
@@ -529,7 +531,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

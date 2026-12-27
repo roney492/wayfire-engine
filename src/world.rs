@@ -24,6 +24,8 @@ mod damage;
 mod furnish;
 mod hold;
 mod ladder;
+mod map;
+pub use map::MapView;
 mod mover;
 mod road;
 pub(crate) mod shot;
@@ -1022,6 +1024,8 @@ pub struct World {
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     pub(crate) keys_new: BTreeSet<String>,
+    /// Still held, but let go of by `release_keys`.
+    pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
@@ -1480,7 +1484,7 @@ impl World {
     }
 
     /// How far the ground goes from the middle.
-    pub(crate) fn ground_half(&self) -> Option<f32> {
+    pub fn ground_half(&self) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
     }
 
@@ -2180,12 +2184,23 @@ impl World {
         self.unfocused = !has;
         if !has {
             self.keys_down.clear();
+            self.keys_dropped.clear();
             self.fingers.clear();
             self.pointer = None;
         }
     }
 
+    /// Let go of every key and button, whatever is still held: each counts again when it is next
+    /// pressed. For when a screen opens or shuts, so that nobody walks on by a key that was for it.
+    pub fn release_keys(&mut self) {
+        self.keys_dropped.append(&mut self.keys_down);
+        self.keys_new.clear();
+    }
+
     pub(crate) fn hold(&mut self, key: &str) {
+        if self.keys_dropped.contains(key) {
+            return;
+        }
         if self.keys_down.insert(key.into()) {
             self.keys_new.insert(key.into());
         }
@@ -2193,6 +2208,7 @@ impl World {
 
     pub(crate) fn release(&mut self, key: &str) {
         self.keys_down.remove(key);
+        self.keys_dropped.remove(key);
     }
 
     /// The window has this many pixels.
@@ -2222,6 +2238,7 @@ impl World {
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
         self.keys_down.retain(|k| keys.contains(k));
+        self.keys_dropped.retain(|k| keys.contains(k));
         keys.iter().for_each(|k| self.hold(k));
     }
 
@@ -2380,7 +2397,7 @@ impl World {
             self.drive_cars(&input);
             self.physics.step();
             self.tumbles();
-            self.keep_out_of_cars();
+            self.keep_out_of_cars(false);
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2402,6 +2419,8 @@ impl World {
         self.animators = animators;
         // after the game has posed and placed them
         if !self.paused {
+            // (an arm it has swung into a car since)
+            self.keep_out_of_cars(true);
             self.swing_hair();
             self.fly();
             self.pass_time();
@@ -2729,6 +2748,10 @@ impl World {
         let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO } + self.staggers(i);
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
+        // at a face with nothing to hold, the round of a capsule pressed to it rides up it and the
+        // controller calls that standing: with nothing under their middle there, it is not
+        let sheer = climbed.is_none() && self.sheer_beside(feet);
+        let aloft = sheer && !self.footed(body, feet, 0.25);
         let w = &mut self.walkers[i];
         if w.loose.0 > 0.0 {
             w.loose.0 -= DT;
@@ -2799,8 +2822,14 @@ impl World {
             queries.bodies[body].set_angvel(spin, false);
         }
 
+        // and they go no higher there than they were, or than the ground under them
+        if let Some(ground) = self.terrain.as_ref().filter(|_| sheer && w.fall <= 0.0) {
+            let from = self.physics.bodies[body].translation();
+            let under = ground.height_at(from.x + moved.translation.x, from.z + moved.translation.z) + 0.9 + HOVER;
+            moved.translation.y = moved.translation.y.min(under.max(from.y) - from.y);
+        }
         // (one wedged, who cannot slide down at all, stands where they are)
-        w.grounded = climbed.is_some() || (moved.grounded && (!hanging || moved.translation.y > -1e-4));
+        w.grounded = climbed.is_some() || (!aloft && moved.grounded && (!hanging || moved.translation.y > -1e-4));
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
@@ -2835,6 +2864,16 @@ impl World {
             w.facing += turn * (12.0 * DT).min(1.0);
         }
         self.physics.bodies[body].set_next_kinematic_translation(next);
+    }
+
+    /// Whether ground too steep to hold on to stands within reach of the body of one with these feet.
+    fn sheer_beside(&self, feet: Vec3) -> bool {
+        let Some(ground) = &self.terrain else { return false };
+        (0..8).any(|k| {
+            let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            let [near, far] = [0.45, 0.65].map(|r| ground.height_at(feet.x + s * r, feet.z + c * r));
+            (far - near) / 0.2 > SHEER.to_radians().tan()
+        })
     }
 
     /// Metres that the walker or thing of this name was, at the last step, into whatever else is solid,
@@ -3226,6 +3265,21 @@ mod tests {
         assert_eq!(run_script(hillside(30.0), "wait 30\nforward 200\nexpect climbing 0\nexpect y > 1.4"), 0);
         let script = "wait 30\nforward 200\nexpect climbing 1\njump 2\nexpect climbing 0\nexpect clips 0";
         assert_eq!(run_script(hillside(55.0), script), 0);
+    }
+
+    #[test]
+    fn nobody_creeps_up_a_face_with_nothing_to_hold() {
+        // pressed to it for a long while, straight on and slantwise, then jumping at it again and again:
+        // hands may take hold at the foot and lose it where the face turns sheer, and that is as far as it goes
+        for (degrees, yaw) in [(82.0f32, 0.0f32), (85.0, 0.0), (85.0, 55.0)] {
+            let mut world = World::new();
+            let rise = degrees.to_radians().tan();
+            world.set_terrain(Terrain::from_fn(128, 0.5, move |_, z| ((z - 2.0) * rise).clamp(0.0, 30.0)));
+            world.add_player(Vec3::ZERO, yaw.to_radians());
+            let jumps = "forward+jump 2\nforward 40\n".repeat(30);
+            let script = format!("wait 30\nforward 3000\nexpect y < 2.5\n{jumps}wait 120\nexpect y < 2.5\nexpect grounded true\nexpect clips 0");
+            assert_eq!(run_script(world, &script), 0, "{degrees} degrees, yaw {yaw}");
+        }
     }
 
     #[test]

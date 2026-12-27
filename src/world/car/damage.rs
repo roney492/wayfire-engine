@@ -39,10 +39,22 @@ impl World {
         true
     }
 
-    /// Make a car as it was when new. False for no such car.
+    /// Make a car as it was when new, and stand it on its wheels if it lies on its side or roof, facing
+    /// much as it did. False for no such car.
     pub fn repair_car(&mut self, name: &str) -> bool {
         let Some(i) = self.car_index(name) else { return false };
         self.cars.list[i].health = 1.0;
+        let body = &mut self.physics.bodies[self.cars.list[i].body];
+        let pose = *body.position();
+        if (pose.rotation * Vec3::Y).y < 0.6 {
+            // the nose, or if it points up or down, what the roof points along
+            let ahead = pose.rotation * Vec3::Z;
+            let ahead = if ahead.x.hypot(ahead.z) > 0.5 { ahead } else { pose.rotation * Vec3::Y };
+            let upright = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
+            body.set_position(Pose::from_parts(pose.translation + Vec3::Y * 1.2, upright), true);
+            body.set_linvel(Vec3::ZERO, true);
+            body.set_angvel(Vec3::ZERO, true);
+        }
         if self.flat_tyres(name) != [false; 4] {
             self.set_flat_tyres(name, [false; 4]);
         }
@@ -332,6 +344,22 @@ mod tests {
         assert_eq!(world.flat_tyres("car"), [true, false, false, false]);
         world.repair_car("car");
         assert_eq!(world.flat_tyres("car"), [false; 4]);
+    }
+
+    #[test]
+    fn repair_stands_a_car_that_lies_on_its_side_back_on_its_wheels() {
+        let mut world = world();
+        drive(&mut world, 30, 0.0);
+        let at = world.car("car").unwrap().at.translation;
+        let over = Quat::from_rotation_y(1.0) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        world.move_thing("car", Pose::from_parts(at + Vec3::Y, over));
+        drive(&mut world, 180, 0.0);
+        let up = |world: &World| (world.car("car").unwrap().at.rotation * Vec3::Y).y;
+        assert!(up(&world) < 0.6, "{}", up(&world));
+        assert!(world.repair_car("car"));
+        drive(&mut world, 180, 0.0);
+        let nose = world.car("car").unwrap().at.rotation * Vec3::Z;
+        assert!(up(&world) > 0.95 && (nose.x.atan2(nose.z) - 1.0).abs() < 0.3, "{} {nose}", up(&world));
     }
 
     #[test]

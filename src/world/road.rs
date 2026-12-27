@@ -242,6 +242,18 @@ impl Terrain {
         self.square(x, z).is_some_and(|k| self.roads.edge[k] < margin)
     }
 
+    /// How far a point is outside the edge of the nearest road (below 0 on it), smooth from one
+    /// square of the road map to the next, and whether that road is gravel; none away from any.
+    pub(super) fn road_off(&self, x: f32, z: f32) -> Option<(f32, bool)> {
+        let at = self.square(x, z)?;
+        let (u, v) = ((x - 0.5).floor(), (z - 0.5).floor());
+        let edge = |i: f32, j: f32| self.square(u + i + 0.5, v + j + 0.5).map_or(8.0, |k| self.roads.edge[k]);
+        let (a, b) = (x - 0.5 - u, z - 0.5 - v);
+        let row = |j: f32| edge(0.0, j) * (1.0 - a) + edge(1.0, j) * a;
+        let off = row(0.0) * (1.0 - b) + row(1.0) * b;
+        (off < 3.0).then_some((off, self.roads.gravel[at]))
+    }
+
     /// On a road: whether it is a gravel one.
     pub(crate) fn road_under(&self, x: f32, z: f32) -> Option<bool> {
         self.square(x, z).filter(|&k| self.roads.edge[k] < 0.2).map(|k| self.roads.gravel[k])

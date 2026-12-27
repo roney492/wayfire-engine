@@ -239,8 +239,9 @@ KayKit's hooded rogue ([CC0](examples/valley/assets/rogue/CC0.txt)), and everyth
 
 ## Try it
 
-You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. Only Windows
-has been tested. Scripts also run with no card: pictures are then drawn in software, far more slowly.
+You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. It is played and tested on
+Windows. On Linux it builds, passes its tests and opens a window on a machine with no card, and nobody
+has played it there; on Android it has been tried on one phone. Scripts also run with no card: pictures are then drawn in software, far more slowly.
 
 ```sh
 git clone https://github.com/roney492/wayfire-engine

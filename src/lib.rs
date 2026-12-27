@@ -10,6 +10,7 @@ mod body;
 mod crowd;
 mod fog;
 mod day;
+mod dyed;
 mod footing;
 mod front;
 mod garment;

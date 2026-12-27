@@ -30,6 +30,8 @@ const QUICK: f32 = 0.25;
 /// is still in something, in metres, for another way out to be looked for.
 const KEPT: f32 = 0.8;
 const CAUGHT: f32 = 0.01;
+/// How far a hand that is laid on something is turned from how its pose has it, in radians.
+const TILT: f32 = 0.8;
 
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
 /// the last step: the next goes on from there.
@@ -213,6 +215,13 @@ impl Skin {
         }
     }
 
+    /// Turn a hand back to no further than `TILT` from how it was `meant` to be turned.
+    fn turn_near(&self, hand: usize, moves: &mut [Mat4], meant: Quat) {
+        let is = Quat::from_mat4(&moves[hand]);
+        let near = meant.slerp(is, (TILT / meant.angle_between(is).max(1e-6)).min(1.0));
+        self.swing(moves, hand, near * is.inverse());
+    }
+
     /// The way of an upper arm, from the shoulder, as near to `way` as a shoulder lets it: across the
     /// chest to half way past straight ahead, behind a hanging arm by 50 degrees and behind one held out
     /// by 25.
@@ -282,14 +291,16 @@ impl Skin {
     /// and fingers, `lies` of the way. It goes on from how the arm was `given` way at the last step, and
     /// no faster than an arm moves: of two ways round it takes the one it is on, and does not jump.
     pub fn lay_arm(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, lies: f32, given: &mut Given) {
-        let Some(HandBones { upper, .. }) = self.hand_bones(side) else { return };
+        let Some(HandBones { upper, hand, .. }) = self.hand_bones(side) else { return };
         let arm: Vec<usize> = (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)).collect();
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
+        let meant = Quat::from_mat4(&moves[hand]);
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
+            self.turn_near(hand, moves, meant);
             let deep = self.keep_arm_off(side, at, moves, other, give, false);
-            self.rest_hand(side, at, moves, other, lies);
+            self.rest_hand(side, at, moves, other, lies, meant);
             self.keep_arm_off(side, at, moves, other, give, lies > 0.99).max(deep)
         };
         let mut anew = moves.to_vec();
@@ -379,8 +390,9 @@ impl Skin {
 
     /// Lay a hand on `other`, `share` of the way: its palm turned to face the skin under it and brought
     /// on to it, however far off or in it was, and each finger and the thumb bent until they lie along it.
-    /// The wrist bends no further than a wrist does. Gives how its wrist is turned.
-    fn rest_hand(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, share: f32) -> Option<Wrist> {
+    /// The wrist bends no further than a wrist does, and the hand is turned as it was `meant` to be, near
+    /// enough. Gives how its wrist is turned.
+    fn rest_hand(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, share: f32, meant: Quat) -> Option<Wrist> {
         let HandBones { upper, fore, hand, fingers, along, across, palm } = self.hand_bones(side)?;
         if share <= 0.0 {
             return None;
@@ -402,6 +414,7 @@ impl Skin {
                 // (a hand that is on the way there is not turned over by what it goes past)
                 let (axis, angle) = by.to_axis_angle();
                 self.swing(moves, hand, Quat::from_axis_angle(axis, angle.min(0.6) * share));
+                self.turn_near(hand, moves, meant);
             }
             let field = self.field(hand, [along, across, palm], at, moves, other);
             let lift = self.palm_gap(side, &field);
@@ -529,7 +542,7 @@ mod tests {
             for (radius, off) in [(0.25, 0.02), (0.25, -0.02), (0.09, 0.01)] {
                 let felt = ball(radius, wrist + along * 0.07 + palm * (radius + 0.02 + off));
                 let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
-                skin.rest_hand(side, Mat4::IDENTITY, &mut moves, &felt, 1.0);
+                skin.rest_hand(side, Mat4::IDENTITY, &mut moves, &felt, 1.0, Quat::IDENTITY);
                 skin.pose(&mut world, &moves);
                 let middle = wrist + along * 0.07 + palm * (radius + 0.02 + off);
                 let gaps: Vec<f32> = world.mesh(skin.mesh).vertices.iter().map(|v| Vec3::from_array(v.pos).distance(middle) - radius).collect();

@@ -2651,7 +2651,11 @@ impl World {
                 let under = terrain.height_at(p.x, p.z) - p.y;
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     for &c in body.colliders() {
-                        note(ground, self.physics.colliders[c].user_data as usize, under);
+                        let id = self.physics.colliders[c].user_data as usize;
+                        // (one buried is meant to be there)
+                        if !self.allowed("sunk", self.name(id)) {
+                            note(ground, id, under);
+                        }
                     }
                 }
             }

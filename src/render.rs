@@ -1299,7 +1299,7 @@ impl Renderer {
         let mut shown = Vec::new();
         // what is mirrored stands over the water, and is solid
         let in_water = |look: Look, center: Vec3, radius: f32| {
-            !matches!(look, Look::Water | Look::Glass | Look::Grass | Look::Fish | Look::Smoke)
+            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke)
                 // small things and far ones are lost among the ripples
                 && center.distance(eye) - radius < MIRROR_REACH
                 && radius > MIRROR_LEAST
@@ -1321,7 +1321,7 @@ impl Renderer {
             Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !matches!(look, Look::Water | Look::Glass | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
+            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
@@ -1387,11 +1387,11 @@ impl Renderer {
                 let center = model.w_axis.truncate();
                 let pixels = big * near_pixels / center.distance(eye).max(0.01);
                 // panes and water are drawn in their turn, and the ground as ground
-                let apart = matches!(thing.look, Look::Glass | Look::Water | Look::Ground).then_some(i);
+                let apart = (thing.look.clear() || matches!(thing.look, Look::Water | Look::Ground)).then_some(i);
                 let mut keep = |list: usize, pixels: f32| {
                     sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
                 };
-                if thing.look != Look::Water && thing.look != Look::Glass {
+                if thing.look != Look::Water && !thing.look.clear() {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, side) in lit.iter().enumerate() {
@@ -1458,7 +1458,7 @@ impl Renderer {
             push(runs, mesh, look == Look::Ground && !painted, found);
             let run = runs.last_mut().expect("just pushed");
             run.skinned = !world.meshes[mesh].pulled.is_empty();
-            (run.glass, run.water) = (look == Look::Glass, look == Look::Water);
+            (run.glass, run.water) = (look.clear(), look == Look::Water);
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
@@ -1481,7 +1481,8 @@ impl Renderer {
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
-                        && !matches!(batch.look, Look::Glass | Look::Smoke)
+                        && !batch.look.clear()
+                        && batch.look != Look::Smoke
                         && casts(side, place, radius, k)
                         && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
                     {
@@ -1497,7 +1498,7 @@ impl Renderer {
                     continue;
                 }
                 push(&mut visible, mesh, false, found);
-                visible.last_mut().expect("just pushed").glass = batch.look == Look::Glass;
+                visible.last_mut().expect("just pushed").glass = batch.look.clear();
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
                 visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
             }

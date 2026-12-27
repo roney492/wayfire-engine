@@ -147,7 +147,7 @@ impl Watch {
         let mut found = Vec::new();
         for (i, thing) in world.things.iter().enumerate() {
             // (a car is many parts on one body: it is watched by the one that bears its name)
-            if matches!(thing.look, Look::Ground | Look::Water) || world.is_car_part(i) {
+            if matches!(thing.look, Look::Ground | Look::Water | Look::Falls) || world.is_car_part(i) {
                 continue;
             }
             there += 1;
@@ -177,7 +177,7 @@ impl Watch {
         let mut gone: HashSet<RigidBodyHandle> = HashSet::new();
         if self.notice.last.len() > there {
             gone.extend(self.notice.last.keys());
-            world.things.iter().filter(|t| !matches!(t.look, Look::Ground | Look::Water)).for_each(|t| {
+            world.things.iter().filter(|t| !matches!(t.look, Look::Ground | Look::Water | Look::Falls)).for_each(|t| {
                 gone.remove(&t.body);
             });
         }
@@ -207,7 +207,7 @@ impl Watch {
     fn around(&mut self, world: &World, low: Vec3, high: Vec3, but: Option<usize>) -> Vec<(usize, Mat4)> {
         let things = world.things.iter().enumerate().filter(|&(i, t)| {
             Some(i) != but
-                && !matches!(t.look, Look::Ground | Look::Water)
+                && !matches!(t.look, Look::Ground | Look::Water | Look::Falls)
                 && !world.is_person(t.body)
                 && world.meshes[t.mesh].parts.is_empty()
         });
@@ -262,7 +262,7 @@ impl Watch {
             if !(thing.moved || body.is_kinematic())
                 // it stands on its wheels, which are parts of it
                 || world.is_car(thing.body)
-                || matches!(thing.look, Look::Ground | Look::Water | Look::Glass | Look::Foliage)
+                || thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water | Look::Foliage)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()
             {

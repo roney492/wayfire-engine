@@ -302,6 +302,17 @@ pub enum Look {
     /// Smoke, dust or steam, for a batch of [`Mesh::sheet`]: each instance is a [`Batch::puff`], a soft
     /// ragged see-through sheet turned to the eye, in the mesh's colour. It casts no shadow.
     Smoke = 9,
+    /// Falling water, a sheet of it seen through between its strands: `uv` is metres across it and down
+    /// from its top, and the red of its colour how thick it falls there, 0 to 1. It casts no shadow, and
+    /// `look` sees past it.
+    Falls = 10,
+}
+
+impl Look {
+    /// Seen through, and drawn after all that is not.
+    pub(crate) fn clear(self) -> bool {
+        matches!(self, Look::Glass | Look::Falls)
+    }
 }
 
 /// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one

@@ -915,6 +915,8 @@ pub struct World {
     flung: Vec<tumble::Flung>,
     /// Those off their feet limb by limb.
     dolls: Vec<ragdoll::Doll>,
+    /// How people of each mesh are jointed, and the most each pose has asked past what a body does.
+    limits: ragdoll::Limits,
     /// The most bodies off their feet that the physics moves limb by limb at once, 24 as at the start:
     /// those nearest the camera. The rest play a fall and lie, which costs next to nothing, so a battle
     /// can fell hundreds. One who has come to rest is not counted.
@@ -3044,7 +3046,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
-            "ragdoll" | "lain" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
+            "ragdoll" | "lain" | "strained" | "apart" | "asked" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),

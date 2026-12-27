@@ -16,6 +16,7 @@ text script with no window and answers in text.
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/report.rs` the F8 bug report: what a player did, written down as a script
+- `src/render/bounce.rs`, `src/render/bounce.wgsl` light that comes off what it falls on: scenery as blocks, and probes that send rays through them
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text, rectangles and pictures; `src/font/` the font and its licence
 - `src/garment.rs` clothes over a character, cut from its own mesh

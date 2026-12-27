@@ -312,9 +312,12 @@ use wayfire_engine::{Front, run_with};
 
 // `icon(n)` gives n x n RGBA pixels; `wayfire_engine::logo` is the engine's own, and the default
 // `note` is the small line at the foot: "made with Wayfire Engine" unless you say otherwise, or empty for none
-let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into() };
+let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into(), ..Front::default() };
 run_with(front, || build_the_world());
 ```
+
+A game with its own lettering gives `wordmark: Some(include_bytes!("name.png"))`, a picture that is clear
+where nothing is drawn: the splash then shows it, still and alone, in place of the icon and the big words.
 
 So that no console window opens with the game on Windows, put
 `#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]` at the top of `main.rs`. What the game

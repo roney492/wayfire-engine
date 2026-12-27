@@ -3,19 +3,23 @@
 //! its working folder.
 
 #[cfg(target_os = "android")]
-pub use app::{APP, AndroidApp, run_android};
+pub use app::{APP, AndroidApp, run_android, run_android_with};
 #[cfg(target_os = "android")]
 pub(crate) use app::immerse;
 
 /// Write the entry point an Android app is started through, in a game's `src/lib.rs`.
-/// `build` makes the world: `wayfire_engine::android_main!(build);`. Elsewhere it writes nothing.
+/// `build` makes the world: `wayfire_engine::android_main!(build);`, or `android_main!(front, build)` for a
+/// game with a title, icon and splash of its own. Elsewhere it writes nothing.
 #[macro_export]
 macro_rules! android_main {
     ($build:expr) => {
+        $crate::android_main!($crate::Front::default(), $build);
+    };
+    ($front:expr, $build:expr) => {
         #[cfg(target_os = "android")]
         #[unsafe(no_mangle)]
         fn android_main(app: $crate::AndroidApp) {
-            $crate::run_android(app, $build)
+            $crate::run_android_with(app, $front, $build)
         }
     };
 }
@@ -67,6 +71,11 @@ mod app {
     /// `run` on Android. The packed files are in the working folder, so a game reads them by the
     /// paths they were packed under. `data_dir` is a folder beside it, which an update leaves be.
     pub fn run_android(app: AndroidApp, build: impl FnOnce() -> World + 'static) {
+        run_android_with(app, Front::default(), build)
+    }
+
+    /// `run_with` on Android: `run_android` with a game's own `Front`.
+    pub fn run_android_with(app: AndroidApp, front: Front, build: impl FnOnce() -> World + 'static) {
         let home = app.internal_data_path().expect("an app has a folder of its own");
         let files = home.join("game");
         if let Err(e) = unpack(&app, &files) {
@@ -78,7 +87,7 @@ mod app {
             eprintln!("cannot go to {}: {e}", files.display());
         }
         let _ = APP.set(app);
-        window::open(Front::default(), Box::new(build));
+        window::open(front, Box::new(build));
         // a process has one event loop: a game left and opened again starts anew
         std::process::exit(0);
     }

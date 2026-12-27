@@ -37,6 +37,7 @@ mod fire;
 mod struggle;
 mod touch;
 mod under;
+mod volley;
 mod watch;
 mod water;
 mod ways;
@@ -46,10 +47,10 @@ mod world;
 mod wrists;
 
 #[cfg(target_os = "android")]
-pub use android::{AndroidApp, run_android};
+pub use android::{AndroidApp, run_android, run_android_with};
 pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
-pub use front::{Front, logo, use_terminal};
+pub use front::{Front, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
 pub use image::RgbaImage;
@@ -70,6 +71,7 @@ pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
 pub use water::Splash;
+pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{

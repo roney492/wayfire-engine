@@ -16,6 +16,10 @@
 //! Without `--keystore` it is signed with the debug key of the SDK, which a store does not take.
 //! A key's password is never given on the command line: it is read from `--password-file`, or from
 //! `WAYFIRE_KEYSTORE_PASSWORD`.
+//!
+//! A store takes only libraries made for 16 KB pages, so with `--keystore` one that is not fails the
+//! build. NDK r28 and newer have them so; `WAYFIRE_LIBCXX` names a `libc++_shared.so` to pack in
+//! place of an older NDK's.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -242,6 +246,15 @@ fn added(abi: &str, library: &str, assets: &[String]) -> Vec<String> {
     libraries.into_iter().chain(assets).collect()
 }
 
+/// Whether a 64-bit library loads where memory pages are 16 KB: all of it that is loaded is aligned
+/// to that.
+fn aligned(library: &[u8]) -> bool {
+    let number = |at: usize, long: usize| library.get(at..at + long).map(|b| b.iter().rev().fold(0u64, |n, &b| n << 8 | u64::from(b)));
+    let (Some(first), Some(size), Some(count)) = (number(32, 8), number(54, 2), number(56, 2)) else { return false };
+    let mut headers = (0..count).map(|i| (first + i * size) as usize);
+    library.starts_with(b"\x7fELF") && headers.all(|at| number(at, 4) != Some(1) || number(at + 48, 8).is_some_and(|to| to >= 0x4000))
+}
+
 fn pack(asked: Asked) -> Result<(), String> {
     let game = game()?;
     let (triple, abi) = match asked.emulator {
@@ -285,8 +298,17 @@ fn pack(asked: Asked) -> Result<(), String> {
     let library = format!("lib{}.so", game.library);
     std::fs::copy(game.target.join(triple).join("release").join(&library), libs.join(&library)).map_err(fail)?;
     // the C++ the meshes' library is written in
-    std::fs::copy(llvm.join("sysroot/usr/lib").join(triple).join("libc++_shared.so"), libs.join("libc++_shared.so"))
-        .map_err(fail)?;
+    let cxx = var("WAYFIRE_LIBCXX").unwrap_or_else(|| llvm.join("sysroot/usr/lib").join(triple).join("libc++_shared.so"));
+    std::fs::copy(cxx, libs.join("libc++_shared.so")).map_err(fail)?;
+    for name in [library.as_str(), "libc++_shared.so"] {
+        if !aligned(&std::fs::read(libs.join(name)).map_err(fail)?) {
+            let said = format!("{name} is not made for 16 KB pages, which a store asks for: build with NDK r28 or newer (ANDROID_NDK_HOME), or name a libc++_shared.so that is in WAYFIRE_LIBCXX");
+            if asked.keystore.is_some() {
+                return Err(said);
+            }
+            eprintln!("warning: {said}");
+        }
+    }
 
     let assets = staging.join("assets");
     let mut list = Vec::new();
@@ -402,6 +424,21 @@ mod tests {
     fn everything_is_named_in_the_apk_with_forward_slashes() {
         let added = added("arm64-v8a", "libgame.so", &["models/a.glb".into()]);
         assert_eq!(added, ["lib/arm64-v8a/libgame.so", "lib/arm64-v8a/libc++_shared.so", "assets/models/a.glb", "assets/wayfire.files"]);
+    }
+
+    #[test]
+    fn a_library_for_4_kb_pages_is_told_from_one_for_16() {
+        // an ELF header and one program header after it, loaded and aligned as asked
+        let library = |to: u64| {
+            let mut bytes = vec![0; 64 + 56];
+            bytes[..4].copy_from_slice(b"\x7fELF");
+            // where the program headers are, how long each is, how many, and that it is one to load
+            (bytes[32], bytes[54], bytes[56], bytes[64]) = (64, 56, 1, 1);
+            bytes[64 + 48..64 + 56].copy_from_slice(&to.to_le_bytes());
+            bytes
+        };
+        assert!(aligned(&library(0x4000)) && !aligned(&library(0x1000)));
+        assert!(!aligned(b"not a library"));
     }
 
     #[test]

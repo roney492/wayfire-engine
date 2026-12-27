@@ -156,7 +156,9 @@ It needs the Android SDK with an NDK, a JDK, and `rustup target add aarch64-linu
 library says where it starts, `wayfire_engine::android_main!(build);`, and `Cargo.toml` what is
 packed; see the top of `cli/src/apk.rs`. A finger is the mouse, `touches()` gives all of them, and the
 back button is `Escape`. `--emulator` makes one for an x86_64 emulator instead. It makes an APK, not
-the bundle (`.aab`) that Google Play asks of a new app.
+the bundle (`.aab`) that Google Play asks of a new app. A store also takes only libraries made for 16 KB
+memory pages: with `--keystore` the build fails on one that is not. NDK r28 and newer have them so;
+`WAYFIRE_LIBCXX` names a `libc++_shared.so` to pack in place of an older NDK's.
 
 ## Tests that answer in text
 

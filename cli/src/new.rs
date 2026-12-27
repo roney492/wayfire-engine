@@ -81,8 +81,8 @@ fn files(folder: &Path, name: &str, engine: Option<&Path>, plugin: bool) -> Vec<
             .replace("(`.mcp.json`)", "(the plugin's)")
             .replace("See the `playtest` skill.", "See the `wayfire:playtest` skill.")
             .replace(
-                "Skills: `build-a-game`, `playtest`, `fix-a-report`.",
-                "Skills, from the plugin: `wayfire:build-a-game`, `wayfire:playtest`, `wayfire:fix-a-report`. Paths in\n\
+                "Skills: `build-a-game`, `playtest`, `make-a-model`, `fix-a-report`.",
+                "Skills, from the plugin: `wayfire:build-a-game`, `wayfire:playtest`, `wayfire:make-a-model`, `wayfire:fix-a-report`. Paths in\n\
                  them such as `src/world.rs` and `examples/valley` are the engine's; the game is run without `--example`.",
             );
         agents = "Read `CLAUDE.md`.\n";
@@ -217,7 +217,7 @@ mod tests {
         let game = new_game(&dir.join("herd"), None, true).expect("made");
         assert!(!game.join(".mcp.json").exists() && !game.join(".claude").exists());
         let notes = std::fs::read_to_string(game.join("CLAUDE.md")).expect("written");
-        assert!(notes.contains("wayfire:playtest") && !notes.contains(".mcp.json"), "{notes}");
+        assert!(notes.contains("wayfire:playtest") && notes.contains("wayfire:make-a-model") && !notes.contains(".mcp.json"), "{notes}");
         std::fs::remove_dir_all(dir).expect("removed");
     }
 

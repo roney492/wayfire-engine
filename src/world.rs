@@ -48,6 +48,7 @@ mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod vault;
+mod walls;
 pub use vault::{Over, Vault};
 mod wield;
 pub use mover::{Mover, Stride};
@@ -483,6 +484,8 @@ struct Walker {
     limbs: Vec<ColliderHandle>,
     /// What the game said leaves give way to, measured from the middle of the body.
     soft: Vec<(Vec3, Vec3, f32)>,
+    /// How far the two ends of each of those went when it was last told.
+    swung: Vec<(Vec3, Vec3)>,
     /// For one on hands and feet: the way the face under them faces.
     climbing: Option<Vec3>,
     /// Where their hands and feet are on it, while they are.
@@ -808,6 +811,12 @@ pub struct World {
     /// The most steps of 1/60 s the world moves for one picture: 15 as at the start. Time over that
     /// is let go, so a machine too slow to keep up runs slow and does not fall ever further behind.
     pub most_steps: u32,
+    /// How many times as fast as the clock a world with a window runs: 1 as at the start. 2 takes
+    /// two steps of 1/60 s where it took one, so `most_steps` wants doubling with it. A script's run
+    /// is not changed: it steps as its lines say.
+    pub speed: f32,
+    /// Seconds from one picture to the next, smoothed: 0 in a run with no window.
+    pub frame_seconds: f32,
     /// True fills the screen with the window.
     pub fullscreen: bool,
     pub(crate) closing: bool,
@@ -833,6 +842,8 @@ pub struct World {
     /// started: `F8`, which the game then does not get to read. Empty, there is none.
     pub bug_key: String,
     pub(crate) hud: Hud,
+    /// What a pad has picked of the buttons and sliders, and what the pointer drags: widgets.rs.
+    pub(crate) widgets: crate::widgets::Widgets,
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     pub(crate) keys_new: BTreeSet<String>,
@@ -946,6 +957,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.most_steps = 15;
+        world.speed = 1.0;
         world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
@@ -1150,8 +1162,9 @@ impl World {
         let Some(body) = self.walker(name).map(|w| w.body) else { return };
         let middle = self.physics.bodies[body].translation();
         if let Some(w) = self.walker_mut(name) {
-            w.soft.clear();
-            w.soft.extend(limbs.iter().map(|&(a, b, r)| (a - middle, b - middle, r)));
+            let was = std::mem::replace(&mut w.soft, limbs.iter().map(|&(a, b, r)| (a - middle, b - middle, r)).collect());
+            w.swung.clear();
+            w.swung.extend(w.soft.iter().zip(&was).map(|(now, was)| (now.0 - was.0, now.1 - was.1)));
         }
     }
 
@@ -1468,7 +1481,14 @@ impl World {
         }
     }
 
+    /// The ground, its solid and its mesh. A second one takes the first's place.
     pub fn set_terrain(&mut self, terrain: Terrain) {
+        // ponytail: the renderer keeps what it made of broken rock by place, so ground with crags is
+        // not to be replaced; painted ground has none
+        if let Some(at) = self.things.iter().position(|t| t.look == Look::Ground) {
+            let old = self.things.remove(at);
+            self.physics.remove_body(old.body);
+        }
         // its drawn mesh takes a third of the time a world is made in: it waits until something is drawn
         let mesh = if UNDRAWN.get() { Mesh::new(Vec::new(), Vec::new(), None) } else { terrain.mesh() };
         let mut solid = terrain.solid().into_iter();
@@ -1647,6 +1667,7 @@ impl World {
             light: false,
             limbs: Vec::new(),
             soft: Vec::new(),
+            swung: Vec::new(),
             climbing: None,
             climb: None,
             loose: (0.0, Vec3::ZERO),
@@ -2212,6 +2233,7 @@ impl World {
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
+        self.turn_widgets();
         if self.paused {
             // what was struck has been told, and is not struck again
             self.hits.clear();
@@ -2556,9 +2578,11 @@ impl World {
         if self.swim(i, &order) || self.climb_ladder(i, &order) || self.get_over(i, &order) {
             return;
         }
+        let walls = self.walls(&self.walkers[i], 1.0);
+        let clear = walls::keep_clear(&walls, Vec3::ZERO);
         let w = &mut self.walkers[i];
         let light = w.light;
-        let still = order.go == Vec3::ZERO && !order.jump && w.speed < 0.01;
+        let still = order.go == Vec3::ZERO && !order.jump && w.speed < 0.01 && clear == Vec3::ZERO;
         if light && still && w.grounded && w.fall <= 0.0 && w.loose.0 <= 0.0 && w.stagger.0 >= w.stagger.1 && w.climbing.is_none() {
             // stood with nowhere to go: at most to turn
             if let Some(to) = order.face {
@@ -2632,7 +2656,7 @@ impl World {
                 (controller.snap_to_ground, controller.autostep) = (None, None);
                 along
             }
-            None => step + ease + Vec3::Y * w.fall * DT,
+            None => walls::keep_clear(&walls, step + ease) + Vec3::Y * w.fall * DT,
         };
 
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
@@ -2650,7 +2674,8 @@ impl World {
             let rise = |x: f32, z: f32| g.height_at(feet.x + x, feet.z + z) - g.height_at(feet.x - x, feet.z - z);
             g.covers(feet.x, feet.z) && rise(0.4, 0.0).abs() < 0.12 && rise(0.0, 0.4).abs() < 0.12
         };
-        let flat = light && climbed.is_none() && depth <= 0.0 && !jump && self.terrain.as_ref().is_some_and(level);
+        // (one in the air comes down as anybody does: its height would put it back mid jump)
+        let flat = light && w.grounded && climbed.is_none() && depth <= 0.0 && !jump && self.terrain.as_ref().is_some_and(level);
         let ground = self.ground.filter(|_| climbed.is_some() || flat);
         let others = |c: ColliderHandle, collider: &Collider| {
             // one on hands and feet is held to the face by them, and not turned aside by its knobs
@@ -2746,7 +2771,9 @@ impl World {
                 next.y = floor + 0.9 + HOVER;
             }
         }
-        w.velocity = Vec3::new(went.x, 0.0, went.z) / DT;
+        // (put clear of a wall they lean into, they do not walk)
+        let walked = went - clear * if climbed.is_none() { 1.0 } else { 0.0 };
+        w.velocity = Vec3::new(walked.x, 0.0, walked.z) / DT;
         w.speed = w.velocity.length();
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
@@ -3183,6 +3210,16 @@ mod tests {
         run(&mut world, 120);
         let motion = world.walker_motion("one").expect("it");
         assert!(motion.feet == stood && motion.speed == 0.0 && (motion.facing - 1.0).abs() < 0.01, "{stood} {}", motion.feet);
+        // on the level it still leaves the ground when told to jump, and comes down again
+        world.add_walker("two", Vec3::new(-5.0, 0.0, 0.0), 0.0);
+        world.set_light("two");
+        run(&mut world, 60);
+        let height = |world: &World| world.walker_motion("two").expect("it").feet.y;
+        world.steer("two", Steer { jump: true, ..Default::default() });
+        run(&mut world, 20);
+        assert!(height(&world) > 0.5, "{}", height(&world));
+        run(&mut world, 120);
+        assert!(height(&world).abs() < 0.1, "{}", height(&world));
     }
 
     #[test]

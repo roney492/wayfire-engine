@@ -11,6 +11,8 @@ const SKIRT: [Vec3; 2] = [Vec3::new(-0.92, 0.16, -2.15), Vec3::new(0.92, 0.6, 2.
 const MOVES: f32 = 0.3;
 /// Times that one step looks again, as one put out of the bonnet may be in the cabin.
 const TRIES: usize = 6;
+/// How far from a door the middle of whoever stands by it is kept: as thick as they are, and the frame.
+const DOOR_ROOM: f32 = 0.3;
 
 /// What is alive, and what only that meets.
 pub(crate) const LIVING: Group = Group::GROUP_5;
@@ -181,6 +183,46 @@ impl World {
         }
     }
 
+    /// Whoever stands where a door is held open steps back before it. (One that opens for somebody who
+    /// gets in or out has them where they are to be already.)
+    pub(in crate::world) fn keep_off_doors(&mut self, i: usize) {
+        let car = &self.cars.list[i];
+        if !car.held_open.contains(&true) {
+            return;
+        }
+        let held = car.held_open;
+        let pose = *self.physics.bodies[car.body].position();
+        let doors = car.doors;
+        for one in self.living().into_iter().filter(|one| !one.over && !one.held && one.walker.is_some()) {
+            for (door, &open) in doors.iter().enumerate().filter(|(door, _)| held[*door]) {
+                let at = self.physics.bodies[one.body].translation();
+                let local = pose.inverse_transform_point(at);
+                if local.y.abs() > 1.2 {
+                    continue;
+                }
+                let hinge = model::hinge(door).with_y(local.y);
+                // along it as it is shut, from the hinge
+                let shut = model::DOORS.get(door).map_or(Vec3::X * 1.51, |&(_, front, back)| Vec3::NEG_Z * (front - back));
+                let along = Quat::from_rotation_y(-hinge.x.signum() * open * SWING) * shut;
+                let nearest = hinge + along * ((local - hinge).dot(along) / along.length_squared()).clamp(0.0, 1.0);
+                let off = local - nearest;
+                let deep = DOOR_ROOM - off.length();
+                if deep <= 0.0 {
+                    continue;
+                }
+                let way = pose.rotation * off;
+                let way = way.with_y(0.0).normalize_or_zero();
+                // a step back, and not a jump
+                let ends = at + way * self.free_way(&one, way, deep.min(4.0 * DT));
+                self.physics.bodies[one.body].set_translation(ends, true);
+                if let Some(k) = one.walker {
+                    let solid = self.walkers[k].collider;
+                    self.physics.colliders[solid].set_position(Pose::from_translation(ends));
+                }
+            }
+        }
+    }
+
     fn push_clear(&mut self, i: usize, one: &Living, deep: f32, way: Vec3, at: Vec3) {
         let car = self.cars.list[i].body;
         let pose = *self.physics.bodies[car].position();
@@ -271,6 +313,34 @@ mod tests {
             all.push(limb([0.2 * s, 1.4, 0.0], [0.38 * s, 0.85, 0.05], 0.045));
         }
         all
+    }
+
+    #[test]
+    fn a_door_that_swings_has_whoever_stands_by_it_step_back() {
+        for (door, x, z) in [("fl", 1.45, 0.1), ("fr", -1.45, 0.1), ("rl", 1.4, -0.9), ("back", 0.2, -2.7)] {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(64, 2.0, |_, _| 0.0));
+            world.add_car("car", Car::default(), Vec3::ZERO, 0.0);
+            world.add_walker("anna", Vec3::new(x, 0.0, z), 0.0);
+            for _ in 0..60 {
+                world.step(&Input::default());
+            }
+            let stood = world.walker_motion("anna").expect("anna").feet;
+            let (mut was, mut fastest) = (stood, 0.0f32);
+            for open in [true, false] {
+                world.open_door("car", door, open);
+                for _ in 0..60 {
+                    world.step(&Input::default());
+                    let now = world.walker_motion("anna").expect("anna").feet;
+                    fastest = fastest.max(now.distance(was));
+                    was = now;
+                }
+            }
+            let moved = was.distance(stood);
+            println!("{door}: {moved:.2} m back, {fastest:.3} m in a step");
+            assert!(moved > 0.05 && moved < 1.1, "{door}: {moved}");
+            assert!(fastest < 0.08, "{door}: {fastest}");
+        }
     }
 
     /// Run into anna at so many metres a second, with the car turned `slew` from the way it goes;

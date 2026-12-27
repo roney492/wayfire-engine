@@ -47,6 +47,7 @@ mod watch;
 mod water;
 mod ways;
 mod weather;
+mod widgets;
 mod window;
 mod world;
 mod wrists;
@@ -76,7 +77,7 @@ pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, V
 pub use handover::Handover;
 pub use lay::{Felt, Given};
 pub use struggle::{Struggle, Throes};
-pub use touch::{Limb, reach_round, rest_on};
+pub use touch::{Limb, Tops, reach_round, rest_on};
 pub use treads::{Build, Tread, Treads};
 pub use water::Splash;
 pub use world::shot::{Matter, Struck};

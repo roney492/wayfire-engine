@@ -20,14 +20,24 @@ pub struct HandPose {
     /// The thumb: turned across the palm and out from it, from where the model has it, and its
     /// middle and end joints bent from straight.
     pub thumb: [f32; 4],
+    /// How far the thumb is rolled about itself at its root, to face the fingers.
+    pub roll: f32,
+    /// How far the fingers are brought together, from 0, as the model has them spread, to side by side
+    /// at 1; a little over that and their tips touch.
+    pub together: f32,
 }
 
 impl HandPose {
-    pub const FLAT: HandPose = HandPose { bend: [[0.0; 3]; 4], thumb: [0.0; 4] };
+    pub const FLAT: HandPose = HandPose { bend: [[0.0; 3]; 4], thumb: [0.0; 4], roll: 0.0, together: 0.0 };
+    /// Open and flat, the fingers side by side and the thumb along them: to slap, to salute, to wave.
+    pub const PALM: HandPose =
+        HandPose { bend: [[4.0, 6.0, 4.0]; 4], thumb: [18.0, 0.0, 5.0, 5.0], roll: 0.0, together: 1.25 };
     /// As a hand hangs.
     pub const EASY: HandPose = HandPose {
         bend: [[12.0, 20.0, 12.0], [16.0, 26.0, 16.0], [20.0, 30.0, 18.0], [24.0, 34.0, 20.0]],
         thumb: [5.0, 5.0, 10.0, 10.0],
+        roll: 0.0,
+        together: 0.0,
     };
 }
 
@@ -36,10 +46,11 @@ impl HandPose {
 pub(crate) struct Grips {
     shapes: [OnceCell<Option<Shape>>; 2],
     closed: RefCell<BTreeMap<Asked, HandPose>>,
+    fists: [OnceCell<HandPose>; 2],
 }
 
 /// A hand, what it was to close round and how it was before, each rounded.
-type Asked = (usize, [i32; 4], [i32; 3], [u32; 16]);
+type Asked = (usize, [i32; 4], [i32; 3], [u32; 18]);
 
 /// What closing a hand needs to know of it, as the model stands. Places are from the wrist.
 struct Shape {
@@ -56,6 +67,8 @@ struct Shape {
     /// bent as the model stands, in radians.
     hinge: [Vec3; 5],
     bent: [[f32; 3]; 5],
+    /// How far about the palm's way each finger is turned from the middle one, in radians: they fan out.
+    fan: [f32; 5],
     /// What the thumb turns about to come across the palm and out from it.
     turns: [Vec3; 2],
     /// The palm's skin.
@@ -88,11 +101,11 @@ impl Shape {
         (self.chain(f, turns), turns)
     }
 
-    /// The same for the thumb, as `HandPose::thumb` has it.
-    fn thumb(&self, angle: [f32; 4]) -> ([Vec3; 4], [Quat; 3]) {
+    /// The same for the thumb, as `HandPose::thumb` and `roll` have it.
+    fn thumb(&self, angle: [f32; 4], roll: f32) -> ([Vec3; 4], [Quat; 3]) {
         let mut turn = Quat::IDENTITY;
         let turns = std::array::from_fn(|k| {
-            turn *= self.thumb_turn(k, angle);
+            turn *= self.thumb_turn(k, angle, roll);
             turn
         });
         (self.chain(0, turns), turns)
@@ -137,9 +150,14 @@ impl Shape {
         (near, deepest)
     }
 
-    fn thumb_turn(&self, k: usize, [across, out, middle, end]: [f32; 4]) -> Quat {
+    fn thumb_turn(&self, k: usize, [across, out, middle, end]: [f32; 4], roll: f32) -> Quat {
         match k {
-            0 => Quat::from_axis_angle(self.turns[0], across) * Quat::from_axis_angle(self.turns[1], out),
+            0 => {
+                let long = (self.joints[0][3] - self.joints[0][0]).normalize_or(self.along);
+                // (rolled the same way about on either hand)
+                let about = if self.across.cross(self.palm).dot(self.along) > 0.0 { long } else { -long };
+                Quat::from_axis_angle(self.turns[0], across) * Quat::from_axis_angle(self.turns[1], out) * Quat::from_axis_angle(about, roll)
+            }
             1 => Quat::from_axis_angle(self.hinge[0], middle - self.bent[0][1]),
             _ => Quat::from_axis_angle(self.hinge[0], end - self.bent[0][2]),
         }
@@ -317,6 +335,10 @@ impl Skin {
             let knuckle = if f == 0 { 0.0 } else { angle(hinge[f], j[0], bones[0]).clamp(-0.35, 0.35) };
             [knuckle, angle(hinge[f], bones[0], bones[1]), angle(hinge[f], bones[1], bones[2])]
         });
+        let fan = std::array::from_fn(|f| match f {
+            0 => 0.0,
+            _ => angle(palm, joints[2][3] - joints[2][0], joints[f][3] - joints[f][0]),
+        });
         let turns = [reach.cross(across).normalize_or(palm), reach.cross(palm).normalize_or(across)];
         let flesh = ours.iter().copied().filter(|&i| pulled(i, hand) >= 0.5).map(at).collect();
         let dots = std::array::from_fn(|f| {
@@ -355,7 +377,7 @@ impl Skin {
             facing.extend(found.into_values().map(|(_, dot)| dot));
             facing
         });
-        Some(Shape { along, across, palm, joints, thick, hinge, bent, turns, flesh, dots })
+        Some(Shape { along, across, palm, joints, thick, hinge, bent, fan, turns, flesh, dots })
     }
 
     /// Where the middle of a thing `radius` thick lies when this hand holds it across its palm,
@@ -383,8 +405,8 @@ impl Skin {
         // is worked out a few times only, and no finger is brought into it by the rounding
         let rounded = |v: f32| (v * 500.0).round() as i32;
         let along = along.map_or(Vec3::ZERO, Vec3::normalize_or_zero);
-        let mut bits = [0; 16];
-        for (bit, angle) in bits.iter_mut().zip(from.bend.as_flattened().iter().chain(&from.thumb)) {
+        let mut bits = [0; 18];
+        for (bit, angle) in bits.iter_mut().zip(from.bend.as_flattened().iter().chain(&from.thumb).chain([&from.roll, &from.together])) {
             *bit = angle.to_bits();
         }
         let [x, y, z] = at.to_array().map(rounded);
@@ -449,7 +471,7 @@ impl Skin {
         let handle = along != Vec3::ZERO && radius < 0.025;
         let [turn, lift] = if handle { [(-45.0, 60.0), (-45.0, 75.0)] } else { [(-30.0, 60.0), (-40.0, 50.0)] };
         let found = best([(turn.0, turn.1, 10.0), (lift.0, lift.1, 10.0), (0.0, 60.0, 10.0), (-10.0, 80.0, 10.0)], |a| {
-            let (p, turns) = shape.thumb(a.map(f32::to_radians));
+            let (p, turns) = shape.thumb(a.map(f32::to_radians), from.roll.to_radians());
             // round a handle it comes over from the other side: its end past the middle of the rod,
             // seen from the palm, not under it beside the first finger
             let past = |j: Vec3| (j - thing.at).dot(shape.palm);
@@ -520,9 +542,34 @@ impl Skin {
             }
             pose.bend[f - 1] = a;
         }
-        let clear = |angle: f32| shape.gaps(0, field, shape.thumb([0.0, angle, 8.0, 8.0].map(f32::to_radians)), &[]).1 > 0.0;
+        let clear = |angle: f32| shape.gaps(0, field, shape.thumb([0.0, angle, 8.0, 8.0].map(f32::to_radians), 0.0), &[]).1 > 0.0;
         pose.thumb = [0.0, furthest(-30.0, 25.0, &clear), 8.0, 8.0];
         pose
+    }
+
+    /// A closed fist, to hit with: the fingers rolled up into the palm and the thumb across the first two.
+    pub fn fist(&self, side: usize) -> HandPose {
+        *self.grips.fists[side].get_or_init(|| {
+            let bend = [[80.0, 100.0, 60.0], [83.0, 100.0, 60.0], [86.0, 100.0, 60.0], [89.0, 98.0, 60.0]];
+            let mut pose = HandPose { bend, thumb: [20.0, 0.0, 30.0, 40.0], roll: 0.0, together: 0.0 };
+            let Some(shape) = self.shape(side) else { return pose };
+            let fingers = [1, 2].map(|f| (shape.finger(f, bend[f - 1].map(f32::to_radians)).0, shape.thick[f]));
+            let thick = shape.thick[0];
+            // on the outside of their middle bones
+            let over = fingers.map(|(at, by)| at[1].lerp(at[2], 0.6) + shape.palm * (by[1] + thick[2]));
+            let found = best([(-40.0, 80.0, 20.0), (-20.0, 80.0, 20.0), (0.0, 60.0, 20.0), (0.0, 80.0, 20.0), (-80.0, 80.0, 20.0)], |[across, out, middle, end, roll]| {
+                let p = shape.thumb([across, out, middle, end].map(f32::to_radians), roll.to_radians()).0;
+                let own = [(p[1].lerp(p[2], 0.5), thick[1]), (p[2], thick[1]), (p[2].lerp(p[3], 0.5), thick[2]), (p[3], thick[2])];
+                let into = own.iter().any(|&(at, mine)| {
+                    fingers.iter().any(|(f, theirs)| (0..3).any(|k| from_segment(at, f[k], f[k + 1]) < mine + theirs[k] - 0.004))
+                });
+                (!into).then(|| p[2].distance(over[0]) + 1.5 * p[3].distance(over[1]) + 1e-5 * (middle + end + roll.abs()))
+            });
+            if let Some([thumb @ .., roll]) = found {
+                (pose.thumb, pose.roll) = (thumb, roll);
+            }
+            pose
+        })
     }
 
     /// The turns of a hand's fifteen joints for a pose, each from its parent's as the model stands:
@@ -530,8 +577,13 @@ impl Skin {
     pub fn hand_turns(&self, side: usize, pose: &HandPose) -> [Quat; 15] {
         let Some(shape) = self.shape(side) else { return [Quat::IDENTITY; 15] };
         std::array::from_fn(|i| match i {
-            0..12 => Quat::from_axis_angle(shape.hinge[i / 3 + 1], pose.bend[i / 3][i % 3].to_radians() - shape.bent[i / 3 + 1][i % 3]),
-            _ => shape.thumb_turn(i - 12, pose.thumb.map(f32::to_radians)),
+            0..12 => {
+                let (f, k) = (i / 3 + 1, i % 3);
+                let bend = Quat::from_axis_angle(shape.hinge[f], pose.bend[f - 1][k].to_radians() - shape.bent[f][k]);
+                // (as far as they are straight: closed, they lie side by side as it is)
+                if k == 0 { Quat::from_axis_angle(shape.palm, -shape.fan[f] * pose.together) * bend } else { bend }
+            }
+            _ => shape.thumb_turn(i - 12, pose.thumb.map(f32::to_radians), pose.roll.to_radians()),
         })
     }
 
@@ -600,6 +652,46 @@ mod tests {
             angles.sort_by(f32::total_cmp);
             let widest = angles.windows(2).map(|w| w[1] - w[0]).fold(360.0 - angles[angles.len() - 1] + angles[0], f32::max);
             assert!(widest <= 60.0, "side {side}: open over {widest} degrees, {pose:?}");
+        }
+    }
+
+    #[test]
+    fn a_fist_is_closed_with_the_thumb_over_the_fingers() {
+        for side in 0..2 {
+            let (_, skin) = crate::hands::built_in(side);
+            let HandBones { fingers, palm, across, .. } = skin.hand_bones(side).expect("a hand");
+            let pose = skin.fist(side);
+            let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
+            skin.shape_hand(&mut moves, side, &pose);
+            let at = fingers.map(|chain| chain.map(|b| moves[b].transform_point3(skin.bones[b].rest)));
+            for finger in &at[1..] {
+                let long: f32 = finger.windows(2).map(|w| w[0].distance(w[1])).sum();
+                assert!(finger[0].distance(finger[3]) < 0.45 * long, "side {side}: a finger {} of its length out", finger[0].distance(finger[3]) / long);
+            }
+            // outside the first finger's middle bone, and across it
+            let (end, first) = (at[0][3], at[1][1].lerp(at[1][2], 0.5));
+            assert!((end - first).dot(palm) > 0.0 && (end - first).dot(across) > -0.005, "side {side}: {end} by {first}, {pose:?}");
+        }
+    }
+
+    #[test]
+    fn a_flat_hand_has_its_fingers_side_by_side() {
+        for side in 0..2 {
+            let (_, skin) = crate::hands::built_in(side);
+            let HandBones { fingers, palm, .. } = skin.hand_bones(side).expect("a hand");
+            let ways = |pose: &HandPose| {
+                let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
+                skin.shape_hand(&mut moves, side, pose);
+                [1, 2, 3, 4].map(|f| {
+                    let [root, .., tip] = fingers[f].map(|b| moves[b].transform_point3(skin.bones[b].rest));
+                    (tip - root).normalize()
+                })
+            };
+            for way in ways(&HandPose::PALM) {
+                let apart = way.angle_between(ways(&HandPose::PALM)[1]).to_degrees();
+                assert!(apart < 6.0 && way.dot(palm).abs() < 0.25, "side {side}: {apart} degrees apart, {way}");
+            }
+            assert_ne!(ways(&HandPose::FLAT), ways(&HandPose::PALM));
         }
     }
 

@@ -12,7 +12,11 @@ const NEAR: f32 = 0.4;
 const STEP: f32 = 0.2;
 const STEPS: usize = 6;
 /// The paces tried, of the one asked for: less than nothing is backwards.
-const PACES: [f32; 5] = [1.0, 0.5, 0.2, 0.0, -0.5];
+const PACES: [f32; 6] = [1.0, 0.75, 0.5, 0.2, 0.0, -0.5];
+/// For one that gathers speed: the headings tried instead, in radians to either side of its goal.
+const ASIDE: [f32; 10] = [0.0, 0.3, -0.3, 0.65, -0.65, 1.1, -1.1, 1.7, -1.7, STRAIGHT];
+/// And straight on as it faces, for one with something against its flank, whose tail would swing into it.
+const STRAIGHT: f32 = 0.01;
 const TURNS: [f32; 7] = [0.0, 0.25, -0.25, 0.5, -0.5, 1.0, -1.0];
 /// Seconds it backs out for, once it has found no way forward.
 const BACK: f32 = 3.0;
@@ -36,7 +40,13 @@ pub struct Mover {
     /// The metres a second it wants to go, and the radians a second it can turn.
     pub pace: f32,
     pub turn: f32,
+    /// How fast it gets up to its pace, in metres a second each second; nothing for 5, and to turn all
+    /// at once. With this set its turns are eased into as well.
+    pub gather: f32,
+    /// Its goal is only on the way to another: it does not slow down for it.
+    pub passes: bool,
     speed: f32,
+    spin: f32,
     /// The pace and turn it holds to (of `pace` and of `turn`), and the seconds it holds them yet.
     pick: (f32, f32),
     hold: f32,
@@ -68,6 +78,13 @@ pub struct Stride {
     pub arrived: bool,
     /// Every way it tried came to nothing: give it somewhere else to go.
     pub given_up: bool,
+}
+
+impl Mover {
+    /// Stop it dead, as what it did not see coming does; it looks for its way anew.
+    pub fn halt(&mut self) {
+        (self.speed, self.spin, self.hold) = (0.0, 0.0, 0.0);
+    }
 }
 
 fn ahead(yaw: f32) -> Vec2 {
@@ -109,8 +126,11 @@ impl World {
         }
         m.goal = goal;
         let nose = at + ahead(yaw) * m.half;
-        if at.distance(goal) < NEAR || nose.distance(goal) < NEAR {
-            (m.speed, m.hold) = (0.0, 0.0);
+        let near = if m.passes { NEAR.max(m.speed * 0.2) } else { NEAR };
+        if at.distance(goal) < near || nose.distance(goal) < near {
+            if !m.passes {
+                (m.speed, m.spin, m.hold) = (0.0, 0.0, 0.0);
+            }
             stride.arrived = true;
             return stride;
         }
@@ -149,37 +169,83 @@ impl World {
         // walk at each other would creep right through)
         let (body, turn) = (Mover { half: m.half, wide: m.wide, low: m.low, high: m.high, along: m.along, ..Default::default() }, m.turn);
         let now = self.into_solid(id, &body, at, yaw, open);
-        let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now.max(0.001);
+        // (one that gathers speed may be touching: a flank against somebody does not hold it)
+        let touch = if m.gather > 0.0 { 0.02 } else { 0.001 };
+        let free = |p: Vec2, y: f32| self.into_solid(id, &body, p, y, open) <= now.max(touch);
         m.hold -= DT;
         m.back = (m.back - DT).max(0.0);
         let next = |pick: (f32, f32), from: Vec2, yaw: f32, dt: f32, speed: f32| {
             let yaw = yaw + pick.1 * turn * dt;
             (from + ahead(yaw) * speed * dt, yaw)
         };
-        let (soon, soon_yaw) = next(m.pick, at, yaw, STEP, m.pick.0 * m.pace);
-        if m.hold <= 0.0 || !free(soon, soon_yaw) {
+        let (gather, brake) = if m.gather > 0.0 { (m.gather, m.gather * 1.6) } else { (5.0, 8.0) };
+        // one that gathers speed does not run off the way it happens to face: it comes round first
+        let gathers = m.gather > 0.0;
+        let (pace, slow) = (m.pace, m.pace.min(1.2));
+        let paced = |f: f32, p: Vec2, y: f32| {
+            let facing = ahead(y).dot((to - p).normalize_or_zero()).max(0.0);
+            if !gathers {
+                f * pace
+            } else if f > 0.0 {
+                f * (slow + (pace - slow) * facing)
+            } else {
+                f * slow
+            }
+        };
+        // how hard it turns there: at once towards the heading it has picked, or all along
+        let steer = |pick: (f32, f32), p: Vec2, y: f32| {
+            if !gathers || pick.0 < 0.0 {
+                return pick.1;
+            }
+            if pick.1 == STRAIGHT {
+                return 0.0;
+            }
+            let way = to - p;
+            (around(way.x.atan2(way.y) + pick.1 - y) * 5.0 / turn.max(0.1)).clamp(-1.0, 1.0)
+        };
+        // `STEP` seconds on from there at that speed: where it is, or nothing if it is stopped on the way
+        let on = |pick: (f32, f32), from: Vec2, yaw: f32, speed: f32| {
+            let bits = if gathers { ((speed.abs() * STEP / 0.5).ceil() as usize).clamp(1, 6) } else { 1 };
+            let (mut p, mut y) = (from, yaw);
+            for _ in 0..bits {
+                (p, y) = next((pick.0, steer(pick, p, y)), p, y, STEP / bits as f32, speed);
+                if !free(p, y) {
+                    return (p, y, false);
+                }
+            }
+            (p, y, true)
+        };
+        let gathered = |f: f32, p: Vec2, y: f32, was: f32| {
+            let wanted = paced(f, p, y);
+            if gathers { was + (wanted - was).clamp(-brake * STEP, gather * STEP) } else { wanted }
+        };
+        if m.hold <= 0.0 || !on(m.pick, at, yaw, gathered(m.pick.0, at, yaw, m.speed)).2 {
             let mut best = (f32::MIN, (0.0, 0.0));
             for f in PACES {
-                if m.back > 0.0 && f >= 0.0 {
+                // (0.75 is only for one that gathers speed: the others keep to the paces they had)
+                if m.back > 0.0 && f >= 0.0 || f == 0.75 && m.gather == 0.0 {
                     continue;
                 }
-                for w in TURNS {
-                    if f == 0.0 && w == 0.0 {
+                for &w in if gathers && f >= 0.0 { &ASIDE[..] } else { &TURNS[..] } {
+                    // (facing the right way already, there is nothing to be had by standing)
+                    let idle = if gathers { ahead(yaw).dot((to - at).normalize_or_zero()) > 0.8 || w != 0.0 } else { w == 0.0 };
+                    if f == 0.0 && idle {
                         continue;
                     }
-                    let (mut p, mut y, mut reach) = (at, yaw, 0);
+                    let (mut p, mut y, mut reach, mut speed) = (at, yaw, 0, m.speed);
                     for _ in 0..STEPS {
-                        let (q, z) = next((f, w), p, y, STEP, f * m.pace);
+                        speed = gathered(f, p, y, speed);
+                        let (q, z, clear) = on((f, w), p, y, speed);
                         // there with its nose, as whoever is chased is reached and not run through
                         let there = (q + ahead(z) * m.half).distance(to) < NEAR + STEP * f * m.pace;
-                        if !free(q, z) {
+                        if !clear {
                             if there && f > 0.0 {
                                 reach = STEPS;
                             }
                             break;
                         }
                         (p, y, reach) = (q, z, reach + 1);
-                        if p.distance(to) < NEAR {
+                        if p.distance(to) < if gathers { NEAR.max(speed * 0.2) } else { NEAR } {
                             reach = STEPS;
                             break;
                         }
@@ -191,7 +257,12 @@ impl World {
                     }
                     // nearer and better faced, for as long as it is free; backwards only if it helps
                     let gained = (far - p.distance(to)) / (m.pace.max(0.1) * STEP * STEPS as f32);
-                    let shut = (STEPS - reach) as f32 / STEPS as f32;
+                    let mut shut = (STEPS - reach) as f32 / STEPS as f32;
+                    // what is further off than it takes to pull up need not slow it yet
+                    let gone = at.distance(p);
+                    if gathers && f > 0.0 && gone > speed * speed / (2.0 * brake) + 1.0 {
+                        shut *= 0.25;
+                    }
                     let mut score = if m.back > 0.0 {
                         // backing out: as far as it can, and round to where it is going
                         0.3 * faced - 2.0 * shut
@@ -217,10 +288,12 @@ impl World {
         }
 
         // the frame itself: gathering and losing pace, never faster than the way to stop in
-        let wanted = m.pick.0 * m.pace;
-        let wanted = if wanted > 0.0 { wanted.min(far * 3.0 + 0.3) } else { wanted };
-        m.speed += (wanted - m.speed).clamp(-8.0 * DT, 5.0 * DT);
-        let (step, turned) = next(m.pick, at, yaw, DT, m.speed);
+        let wanted = paced(m.pick.0, at, yaw);
+        let wanted = if wanted > 0.0 && !m.passes { wanted.min(far * if m.gather > 0.0 { 1.5 } else { 3.0 } + 0.3) } else { wanted };
+        m.speed += (wanted - m.speed).clamp(-brake * DT, gather * DT);
+        let eased = steer(m.pick, at, yaw) - m.spin;
+        m.spin += if m.gather > 0.0 { eased.clamp(-10.0 * DT, 10.0 * DT) } else { eased };
+        let (step, turned) = next((m.pick.0, m.spin), at, yaw, DT, m.speed);
         // both, or the turn alone, or the step alone
         let driven = at + ahead(yaw) * m.speed * DT;
         if free(step, turned) {
@@ -234,6 +307,12 @@ impl World {
         }
         stride.turned = around(stride.yaw - yaw);
         stride
+    }
+
+    /// How far the walker or thing `me`, built as `mover` says, would be into what is solid if it stood at
+    /// `at` facing `yaw`: 0 where it fits, and one more for each end of it that is not `open`.
+    pub fn crowds(&self, me: &str, mover: &Mover, at: Vec2, yaw: f32, open: &dyn Fn(Vec2) -> bool) -> f32 {
+        self.into_solid(self.names.iter().position(|n| n == me), mover, at, yaw, open)
     }
 
     /// Metres that one so built, standing so, is into what is solid, and one more for each of its
@@ -426,5 +505,32 @@ mod tests {
         world.move_thing("two", place(Vec2::new(8.0, 0.0), 0.0));
         (0..2).for_each(|_| world.step(&Input::default()));
         assert!((world.how_far_in("one") - 0.1).abs() < 0.02, "{}", world.how_far_in("one"));
+    }
+
+    /// One that gathers speed, facing away from where it is going, with posts in between: it comes round
+    /// before it runs, gets up to a good pace, and at no time is in a post or stops against one.
+    #[test]
+    fn a_fast_one_comes_round_first_and_dodges_what_is_in_its_way() {
+        let mut world = World::new();
+        world.set_terrain(crate::Terrain::from_fn(64, 2.0, |_, _| 0.0));
+        for (x, z) in [(0.2, 9.0), (-2.4, 16.0), (2.2, 17.0), (0.0, 25.0)] {
+            world.add_solid("post", SharedShape::cylinder(1.5, 0.3), Pose::from_translation(Vec3::new(x, 1.5, z)));
+        }
+        world.step(&crate::Input::default());
+        let mut deer = Mover { half: 0.8, wide: 0.25, low: 0.4, high: 1.4, pace: 9.0, turn: 5.0, gather: 7.0, ..Default::default() };
+        let (mut at, mut yaw, goal) = (Vec2::ZERO, std::f32::consts::PI, Vec2::new(0.0, 38.0));
+        let (mut fastest, mut back, mut frames) = (0.0f32, 0.0f32, 0);
+        loop {
+            let step = world.go("deer", &mut deer, at, yaw, goal, &|_| true);
+            (at, yaw) = (step.at, step.yaw);
+            assert!(world.crowds("deer", &deer, at, yaw, &|_| true) < 0.021, "in a post at {at}");
+            (fastest, back, frames) = (fastest.max(step.moved / DT), back.min(at.y), frames + 1);
+            assert!(!step.given_up && frames < 60 * 12, "at {at} after {frames} frames");
+            if step.arrived {
+                break;
+            }
+        }
+        assert!(fastest > 6.0, "only {fastest} m/s");
+        assert!(back > -1.0, "ran {back} m the wrong way");
     }
 }

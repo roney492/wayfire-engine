@@ -224,7 +224,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
-- The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
+- The font is Fira Sans Medium, with arrows and a drawn `♥` but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
   `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
   `expect image "coin"`.

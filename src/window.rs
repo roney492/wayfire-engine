@@ -35,6 +35,11 @@ const FADE: f32 = 0.3;
 /// Seconds a note of the engine's stays up.
 const NOTE: f32 = 4.0;
 
+/// The time the world still has to move after a picture that took `elapsed` more.
+fn owing(owed: f32, elapsed: f32, most: u32) -> f32 {
+    (owed + elapsed).min(most.max(1) as f32 * DT)
+}
+
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
 pub(crate) fn dead_zone(x: f32, y: f32) -> Vec2 {
     let length = x.hypot(y);
@@ -506,6 +511,7 @@ impl App {
                     EventType::Disconnected => {
                         self.diary.note(format_args!("controller gone"));
                         self.world.keys_down.retain(|k| !k.starts_with("Pad"));
+                        self.world.keys_dropped.retain(|k| !k.starts_with("Pad"));
                     }
                     _ => {}
                 }
@@ -517,7 +523,7 @@ impl App {
         // the world always moves in whole frames of 1/60 s, whatever the screen does; with no screen
         // it moves one to a picture
         self.owed = match screen.window {
-            Some(_) => (self.owed + self.last.elapsed().as_secs_f32()).min(0.25),
+            Some(_) => owing(self.owed, self.last.elapsed().as_secs_f32(), self.world.most_steps),
             None => DT,
         };
         let took = self.last.elapsed().as_secs_f32();
@@ -753,6 +759,7 @@ impl ApplicationHandler for App {
             self.diary.note(format_args!("a device dropped out; every key let go"));
             self.diary.held.clear();
             self.world.keys_down.clear();
+            self.world.keys_dropped.clear();
             if self.stop_after.is_none() {
                 let_go_in_windows();
             }
@@ -1147,5 +1154,12 @@ mod tests {
         assert_eq!(world.wheel(), 2.0);
         world.step(&Input::default());
         assert_eq!(world.wheel(), 0.0);
+    }
+
+    #[test]
+    fn a_slow_picture_owes_no_more_than_so_many_steps() {
+        assert_eq!(owing(0.0, 1.0, 4), 4.0 * DT);
+        assert_eq!(owing(0.0, 0.01, 4), 0.01);
+        assert_eq!(owing(DT, DT, 15), 2.0 * DT);
     }
 }

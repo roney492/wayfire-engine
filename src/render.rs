@@ -21,6 +21,8 @@ const BENDS: u32 = 16;
 const WORN: u32 = 32;
 /// And to that of one whose hair swings: a matrix just before its bones, after that, says how far.
 const HAIR: u32 = 64;
+/// Drawn lit, as something picked is.
+const PICKED: u32 = 128;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -1306,6 +1308,8 @@ impl Renderer {
         // casts in each of the squares, and what is mirrored
         const SHOWN: usize = 4;
         let mut sorted = Sorted::default();
+        // painted ground is lit as a plain mesh is, in its own colours
+        let painted = world.terrain.as_ref().is_some_and(|t| t.is_painted());
         for (i, thing) in world.things.iter().enumerate().filter(|(i, thing)| !thing.hidden && !world.hides(*i)) {
             let model = model_of(world, i);
             let skinned = !world.meshes[thing.mesh].pulled.is_empty();
@@ -1314,6 +1318,9 @@ impl Renderer {
             let bends = world.gives_way(&thing.name, thing.look)
                 && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
             let mut one = instance(model, i + 1, thing.look, bends);
+            if world.highlit.contains(&thing.name) {
+                one.look |= PICKED;
+            }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
@@ -1330,7 +1337,7 @@ impl Renderer {
                 one.bones = (UNMOVED + bones.len()) as u32;
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
             }
-            let ground = thing.look == Look::Ground;
+            let ground = thing.look == Look::Ground && !painted;
             let chunks = &world.meshes[thing.mesh].chunks;
             if chunks.is_empty() {
                 let mut big = radius;
@@ -1406,7 +1413,7 @@ impl Renderer {
                 SHOWN => &mut shown,
                 _ => &mut casters[list - 1],
             };
-            push(runs, mesh, look == Look::Ground, found);
+            push(runs, mesh, look == Look::Ground && !painted, found);
             let run = runs.last_mut().expect("just pushed");
             run.skinned = !world.meshes[mesh].pulled.is_empty();
             (run.glass, run.water) = (look == Look::Glass, look == Look::Water);
@@ -2206,7 +2213,8 @@ mod tests {
         let red = |f: &Frame, x: usize, y: usize| i32::from(f.rgba[4 * (y * 320 + x)]);
         let (before, after) = (red(&clear, 160, 90), red(&seen, 160, 90));
         assert!(after < before - 10 && after > before / 5, "greyed, not hidden: {before} {after}");
-        assert_eq!(red(&clear, 188, 62), red(&seen, 188, 62), "the sheet's corner shows");
+        // a card drawn in software may round one step of colour otherwise
+        assert!((red(&clear, 188, 62) - red(&seen, 188, 62)).abs() <= 1, "the sheet's corner shows");
     }
 
     #[test]

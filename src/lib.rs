@@ -23,6 +23,7 @@ mod quality;
 mod refine;
 mod render;
 mod report;
+mod roam;
 mod scenery;
 mod script;
 mod sculpt;
@@ -44,7 +45,7 @@ mod wrists;
 
 #[cfg(target_os = "android")]
 pub use android::{AndroidApp, run_android};
-pub use assets::{Part, load_model, load_parts, simplified};
+pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
 pub use front::{Front, logo, use_terminal};
 pub use hand_pose::HandPose;
@@ -54,6 +55,7 @@ pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use quality::{Quality, Shadows};
 pub use render::{Renderer, Stats};
+pub use roam::{Flight, Gait, Humour, Pace, Patience, Wander};
 pub use scenery::Solid;
 pub use script::run_script;
 pub use sculpt::{Clay, Pulls};
@@ -68,7 +70,7 @@ pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Leg, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
+    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vertex, World,
 };
 

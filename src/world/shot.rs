@@ -360,7 +360,7 @@ impl World {
     }
 
     /// Let go one of the kinds of bits a shot throws up: `chips`, `grit`, `soil`, `dust`, `sparks`,
-    /// `shards`, `crock`, `drops`, `leaves`, `twigs`, `fluff`, `smoke`, `flash` or `birds`, from `from`
+    /// `shards`, `crock`, `drops`, `leaves`, `twigs`, `fluff`, `smoke` or `flash`, from `from`
     /// and thrown `way` metres a second.
     pub fn scatter(&mut self, kind: &str, from: Vec3, way: Vec3) {
         let name = format!("shot_{kind}");
@@ -397,18 +397,6 @@ impl World {
                     let (mut mesh, look, spray) = bit([10.0, 4.5, 0.8], 5.0, 1.0, 9, 0.011, 1.2, 0.0, 0.08);
                     // tongues of flame, not sticks
                     taper(&mut mesh, |p| p.y > 0.0, |p| Vec3::new(p.x * 0.05, p.y, p.z * 0.05));
-                    (mesh, look, spray)
-                }
-                "birds" => {
-                    let (mut mesh, look, spray) = bit([0.04, 0.04, 0.05], 2.2, 0.5, 14, 0.035, 2.2, -0.5, 4.0);
-                    // a body to a point at both ends, and two wings to a point, swept back from it
-                    taper(&mut mesh, |_| true, |p| Vec3::new(p.x * if p.y > 0.0 { 0.15 } else { 0.4 }, p.y, p.z));
-                    for side in [-1.0, 1.0] {
-                        let mut wing = Mesh::cuboid(Vec3::new(2.4, 0.9, 0.1), [0.05, 0.05, 0.06]);
-                        taper(&mut wing, |p| p.x * side > 0.0, |p| Vec3::new(p.x, p.y * 0.08 - 0.5, p.z));
-                        let turned = Pose::from_parts(Vec3::new(side * 2.6, -0.7, 0.0), Quat::from_rotation_z(side * -0.45));
-                        mesh = mesh.with(wing, turned);
-                    }
                     (mesh, look, spray)
                 }
                 _ => return self.mistake(format!("scatter: there is no kind {kind}")),

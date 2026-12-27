@@ -358,7 +358,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
 | `aim()`, `camera.aside = 0.6`, `camera.zoom = 4.0` | where the camera is and looks; stand it over a shoulder, or look through a sight. A script line `aim anna.Head` turns it onto something |
 | `shoot("player", from, way, reach)`, `shot_lands(&hit, power)` | what a shot meets first (name, body part, point, material, water), then what that does: marks and holes by material, chips, sparks, splashes, sounds, a push |
-| `muzzle_flash(at, way)`, `scatter("sparks", from, way)` | a gun's flash and smoke, or one lot of chips, dust, leaves or birds |
+| `muzzle_flash(at, way)`, `scatter("sparks", from, way)` | a gun's flash and smoke, or one lot of chips, dust or leaves |
 | `set_matter(name, Matter::Metal)`, `set_tearable("door", Vec3::Y)` | what a thing is made of, and which may have ragged holes shot through them along the grain |
 | `damage_near(at, within)`, `mend(at, within)`, `damage_text()`, `restore_damage(&text)`, `clear_damage()` | the damage that lasts: find it, patch it, save it and load it |
 | `lamps.push(Lamp { at, color, reach, room, sky })` | a light that stays inside the box `room`, where only `sky` of the sky's light gets in; the 8 nearest are lit; no shadows of its own |

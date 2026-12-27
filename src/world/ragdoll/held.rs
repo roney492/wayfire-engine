@@ -15,6 +15,11 @@ pub struct Hold {
 /// Farther than this in one step is no carrying: they have been put somewhere else, all of them.
 const LEAPS: f32 = 0.5;
 
+/// Newtons for each metre a place is off the hand that has it, what slows it on the way there, and the
+/// most a hand pulls with, as a share of their weight. Arms and no winch: a limb that is caught under
+/// them, or the ground against their back, holds them up instead of wringing a joint.
+const PULLS: [f32; 3] = [20000.0, 900.0, 0.7];
+
 /// The hands on one who is limp.
 #[derive(Default)]
 pub(super) struct Held {
@@ -48,7 +53,11 @@ impl World {
                 let limb = bodies[doll.build.of[hold.bone]];
                 let on = self.physics.bodies[limb].position().inverse_transform_point(hold.at);
                 let hand = self.physics.insert_body(RigidBodyBuilder::kinematic_position_based().translation(hold.at));
-                let joint = GenericJointBuilder::new(JointAxesMask::LIN_AXES).local_anchor2(on).contacts_enabled(false);
+                let mut joint = GenericJointBuilder::new(JointAxesMask::empty()).local_anchor2(on).contacts_enabled(false);
+                for axis in [JointAxis::LinX, JointAxis::LinY, JointAxis::LinZ] {
+                    let most = PULLS[2] * doll.weight * 9.81;
+                    joint = joint.motor_model(axis, MotorModel::ForceBased).motor_position(axis, 0.0, PULLS[0], PULLS[1]).motor_max_force(axis, most);
+                }
                 self.physics.insert_impulse_joint(hand, limb, joint);
                 doll.held.hands.push(hand);
             }
@@ -146,6 +155,8 @@ mod tests {
                 most = most.max(went.iter().zip(&last).map(|(a, b)| a.length() - b.length()).fold(0.0, f32::max));
                 (was, last) = (now, went);
                 assert!(world.value("anna.apart").unwrap() < 0.05);
+                // (a hand whips round on its wrist as its arm slips off her)
+                assert!(world.value("anna.strained").unwrap() < 45.0);
             }
             assert!(most < 0.03, "a joint jumped {most}");
             // the hands have those places where they were told to be; the head and the shins hang

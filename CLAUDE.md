@@ -37,7 +37,7 @@ text script with no window and answers in text.
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `examples/rts` two sides of soldiers seen from above, to time a crowd in; `rts.txt` and `bench.txt` its scripts
 - `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with
-- `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
+- `bench/` memory measurement and the Godot comparison scene
 
 ## Commands
 

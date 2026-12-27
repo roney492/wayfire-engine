@@ -793,6 +793,10 @@ impl ApplicationHandler for App {
             }
             // a check run plays on whatever has the focus
             WindowEvent::Focused(has) => {
+                #[cfg(target_os = "android")]
+                if has {
+                    crate::android::immerse();
+                }
                 self.world.focus(has || self.stop_after.is_some());
                 if has && self.stop_after.is_none() {
                     self.shortcuts.quiet();
@@ -889,12 +893,15 @@ impl ApplicationHandler for App {
             self.away = away;
             events.set_control_flow(if away { ControlFlow::Wait } else { ControlFlow::Poll });
             if away {
+                // the screen may be taken before the focus is: the game is told it has gone either way
+                self.world.focus(false);
                 self.world.step(&Input::default());
                 self.audio = None;
                 if self.world.quitting {
                     events.exit();
                 }
             } else {
+                self.world.focus(true);
                 // loops start again from their beginning
                 self.audio = Output::open(loudness(self.stop_after));
                 self.last = Instant::now();

@@ -97,13 +97,16 @@ impl World {
         if bones[build.links[0].bone].determinant().abs() < 1e-9 || self.dolls.iter().any(|d| d.name == name && !matches!(d.act, Act::Gives(_) | Act::Eases { .. })) {
             return;
         }
+        // (a climber's legs are fitted to the holds: held back, the boot would come off the face)
+        let climbs = self.climbing(name).is_some();
         let (mut poses, keep) = build.read(bones, true);
         let was = poses.clone();
         let mut most = 0.0f32;
         for i in 1..poses.len() {
             let link = &build.links[i];
             let on = was[link.above].rotation.inverse() * was[i].rotation;
-            let to = build.within(i, on, posed(link.role));
+            let free = climbs && matches!(link.role, Role::Thigh | Role::Shin);
+            let to = build.within(i, on, if free { [f32::INFINITY; 3] } else { posed(link.role) });
             most = most.max(to.angle_between(on));
             // (each joint stays where it is on the part above)
             let hung = was[link.above].inverse_transform_point(was[i].translation);

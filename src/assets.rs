@@ -198,8 +198,13 @@ pub struct Part {
 }
 
 /// The parts of a model by name, so that a drawer or a door can be worked apart from the rest
-/// (`World::add_furniture`). A part of several materials is drawn with its first one.
+/// (`World::add_furniture`). A part of several materials is drawn with its first one. The file may be a
+/// `.shape`, a model written as text (docs/SHAPES.md): there a part of several materials comes as several
+/// parts of one name, and saved again while the game runs, it is made anew.
 pub fn load_parts(world: &mut World, path: &Path) -> Result<Vec<Part>, Box<dyn Error>> {
+    if crate::shape::is_shape(path) {
+        return Ok(world.add_shape(path)?);
+    }
     let (file, buffers) = open(path)?;
     let scene = file.default_scene().or_else(|| file.scenes().next()).ok_or("no scene")?;
     let mut parts = Vec::new();
@@ -245,9 +250,12 @@ fn read(buffers: &[Vec<u8>], primitive: &gltf::Primitive, place: Mat4) -> Option
     Some((vertices, indices.into_u32().collect()))
 }
 
-/// Every part of a model as a mesh of its own, placed as the file places it.
+/// Every part of a model as a mesh of its own, placed as the file places it. It may be a `.shape` too.
 /// Returns the new meshes' ids.
 pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn Error>> {
+    if crate::shape::is_shape(path) {
+        return Ok(world.add_shape_whole(path)?);
+    }
     let (file, buffers) = open(path)?;
     let mut materials = std::collections::BTreeMap::new();
     let mut meshes = Vec::new();

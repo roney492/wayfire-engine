@@ -838,6 +838,7 @@ pub struct World {
     /// Steps, ambience and music, which the engine plays by itself, and the volumes.
     pub audio: Audio,
     pub(crate) scenery: Scenery,
+    pub(crate) shapes: crate::shape::Shapes,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
@@ -2141,6 +2142,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);

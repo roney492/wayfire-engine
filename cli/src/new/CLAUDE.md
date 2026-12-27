@@ -26,4 +26,4 @@ cargo run --release                     # play (opens a window)
 With the `wayfire` MCP server (`.mcp.json`) the world stays live between calls: `play` some lines, edit,
 `build`, and see from which line the result differs.
 
-Skills: `build-a-game`, `playtest`, `fix-a-report`.
+Skills: `build-a-game`, `playtest`, `make-a-model`, `fix-a-report`.

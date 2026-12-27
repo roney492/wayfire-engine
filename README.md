@@ -39,6 +39,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, with hair that swings as they move from one line |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
+| 🪑 **Models as text** | A chair, an axe or a house written in a small text language (boxes, outlines, lathe, loft, cuts, bevels, mirrors, parts that turn), loaded as it is and made anew when the file is saved; `wayfire shape` checks it, draws it from four sides and writes a GLB ([docs/SHAPES.md](docs/SHAPES.md)) |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
@@ -67,6 +68,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/first-game` | go from nothing to a running game |
 | `/playtest` | script a run, read it, turn a bug into a failing script |
 | `/build-a-game` | make a world with the `World` API |
+| `/make-a-model` | make a prop as a text file, check it and look at it |
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/port-a-godot-game` | bring a Godot game over to Wayfire |
 | `/measure` | memory and frame cost against the scoreboard |
@@ -93,6 +95,7 @@ game of the folder Claude Code was started in, and these skills:
 - `/wayfire:first-game`: from nothing to a running game
 - `/wayfire:build-a-game`: make a world with the `World` API
 - `/wayfire:playtest`: script a run and read what happened
+- `/wayfire:make-a-model`: make a prop as a text file
 - `/wayfire:fix-a-report`: fix a bug a player saved with F8
 - `/wayfire:port-a-godot-game`: bring a Godot game over to Wayfire
 
@@ -106,6 +109,7 @@ game it is working on:
 | `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
 | `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
 | `rewind` | goes back to a frame |
+| `shape` | a model written as text: what is wrong with it, and a picture from four sides |
 | `soak` | random play that looks for bugs, and a short script for each one found |
 | `open_report` | brings back a bug report saved with F8: its picture, and the world played again to that moment |
 | `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |

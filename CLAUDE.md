@@ -25,6 +25,7 @@ text script with no window and answers in text.
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
+- `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
 - `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen
@@ -51,4 +52,4 @@ cargo run --release --example valley                                    # play (
 - Release builds only.
 - Report measured numbers only, including the ones where this engine loses.
 
-Skills: `playtest`, `build-a-game`, `fix-a-report`, `measure` (in `.claude/skills/`).
+Skills: `playtest`, `build-a-game`, `make-a-model`, `fix-a-report`, `measure` (in `.claude/skills/`).

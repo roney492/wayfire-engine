@@ -42,7 +42,7 @@ Godot has not been measured on this scene.
 | Sound and gamepad | named sounds placed left or right, loops, one gamepad | mixing buses, effects, 3D audio, many pads | Godot |
 | Menus, HUD and saving | text, rectangles and pictures; a game lays out its own menus and writes its own save | UI controls, themes, layout editor | Godot |
 | Editor | none | full | Godot |
-| Platforms | Windows only tested | desktop, mobile, web | Godot |
+| Platforms | Windows; Android tried on one phone; Linux only in automatic checks | desktop, mobile, web | Godot |
 
 **Unreal:** not installed here and not measured. It is far ahead on lighting, geometry detail, animation and tools.
 

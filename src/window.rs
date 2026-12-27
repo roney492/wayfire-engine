@@ -793,6 +793,10 @@ impl ApplicationHandler for App {
             }
             // a check run plays on whatever has the focus
             WindowEvent::Focused(has) => {
+                #[cfg(target_os = "android")]
+                if has {
+                    crate::android::immerse();
+                }
                 self.world.focus(has || self.stop_after.is_some());
                 if has && self.stop_after.is_none() {
                     self.shortcuts.quiet();
@@ -881,20 +885,25 @@ impl ApplicationHandler for App {
         let Some(window) = self.screen.as_ref().and_then(|s| s.window.clone()) else { return };
         // minimised or not in front, nothing is drawn or heard and the world stands still, after one
         // step in which the game can see that the focus has gone: a game drawing flat out behind other
-        // windows heats a laptop for nobody. A check run plays on whatever has the focus.
+        // windows heats a laptop for nobody. A check run plays on whatever has the focus. Not before the
+        // splash has given way to the game: else who looked elsewhere while it loaded is left with a
+        // stopped loading bar.
         let behind = self.stop_after.is_none() && !window.has_focus();
         let gone = self.screen.as_ref().is_some_and(|s| matches!(*s.target, Target::Gone));
-        let away = gone || self.build.is_none() && (window.is_minimized() == Some(true) || behind);
+        let away = gone || self.build.is_none() && self.fade.is_none() && (window.is_minimized() == Some(true) || behind);
         if away != self.away {
             self.away = away;
             events.set_control_flow(if away { ControlFlow::Wait } else { ControlFlow::Poll });
             if away {
+                // the screen may be taken before the focus is: the game is told it has gone either way
+                self.world.focus(false);
                 self.world.step(&Input::default());
                 self.audio = None;
                 if self.world.quitting {
                     events.exit();
                 }
             } else {
+                self.world.focus(true);
                 // loops start again from their beginning
                 self.audio = Output::open(loudness(self.stop_after));
                 self.last = Instant::now();

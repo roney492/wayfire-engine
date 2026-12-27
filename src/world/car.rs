@@ -205,6 +205,8 @@ struct Driven {
     struck_at: u64,
     /// 1 as new, 0 and it will not go.
     health: f32,
+    /// Seconds until a motor that has drunk water starts again, counted once it is out of it.
+    drowned: f32,
     /// The skins as they were before the first dent.
     unhurt: Vec<(usize, Vec<Vertex>)>,
     /// The change of its way that no engine or brake made this step, and which way it was.
@@ -312,6 +314,13 @@ fn beside(k: usize) -> Vec3 {
     let side = if k % 2 == 0 { 1.0 } else { -1.0 };
     Vec3::new(side * 1.6, 0.0, if k < 2 { -0.5 } else { -1.3 })
 }
+
+/// Where the motor breathes, behind the grille and as high as the bonnet, in the car's own terms; and
+/// seconds after it has been under water before it goes again.
+const INTAKE: Vec3 = Vec3::new(0.0, 1.1 - RIDE, 1.8);
+const DRIES: f32 = 3.0;
+/// How high over the ground under the car the mouth of one who sits in it is.
+const MOUTH: f32 = 1.62;
 
 /// The two solids of the car: the body with its bumpers cut up under, and the cabin on it.
 fn hulls() -> [Vec<Vec3>; 2] {
@@ -447,6 +456,7 @@ impl World {
             health: 1.0,
             unhurt: Vec::new(),
             blow: 0.0,
+            drowned: 0.0,
             push: Vec3::ZERO,
             parked: None,
             still: 0.0,
@@ -573,6 +583,20 @@ impl World {
             self.unpark(i);
         }
         true
+    }
+
+    /// Whether the motor has drunk water: it stops there, and starts again a while after it is out.
+    pub fn is_stalled(&self, car: &str) -> bool {
+        self.car_index(car).is_some_and(|i| self.cars.list[i].drowned > 0.0)
+    }
+
+    /// Whether the mouth of this walker is under water, swimming or sat in a car.
+    pub fn mouth_under(&self, walker: &str) -> bool {
+        if let Some((i, k)) = self.sat(walker) {
+            let mouth = self.physics.bodies[self.cars.list[i].body].position() * seat_at(k).with_y(MOUTH - RIDE);
+            return self.water_level().is_some_and(|level| mouth.y < level);
+        }
+        self.swimming(walker).is_some_and(|s| s.under)
     }
 
     /// The car this walker is in, at the wheel or not.
@@ -1340,8 +1364,11 @@ impl World {
         });
 
         let frame = self.frame;
+        let level = self.water_level();
         let car = &mut self.cars.list[i];
         car.drive = drive;
+        let intake = (self.physics.bodies[car.body].position() * INTAKE).y;
+        car.drowned = if level.is_some_and(|level| intake < level) { DRIES } else { (car.drowned - DT).max(0.0) };
         let body = &mut self.physics.bodies[car.body];
         let velocity = body.linvel();
         let speed = velocity.dot(*body.rotation() * Vec3::Z);
@@ -1370,7 +1397,7 @@ impl World {
         }
         let road = turns(car.gear);
         // the clutch slips at a walk, so the revs rise with the pedal; with nobody in it, it is off
-        let running = car.health > 0.0 && (car.seats[0].as_ref().is_some_and(|d| d.seated()) || car.asked != Drive::default());
+        let running = car.health > 0.0 && car.drowned == 0.0 && (car.seats[0].as_ref().is_some_and(|d| d.seated()) || car.asked != Drive::default());
         car.braking = braking > 0.0 || (drive.handbrake && running);
         let revs = if running { road.max(IDLE + power * 1600.0).min(REDLINE) } else { 0.0 };
         car.rpm += (revs - car.rpm) * 0.2;
@@ -1726,6 +1753,41 @@ mod tests {
         // both are out of its way, and it drove on
         assert!(get(&world, "anna.x") > 1.2 && get(&world, "car.z") > 40.0, "anna {} car {}", get(&world, "anna.x"), get(&world, "car.z"));
         assert!(world.clips.is_empty(), "{:?}", world.clips);
+    }
+
+    #[test]
+    fn a_car_driven_into_deep_water_stops_there_and_its_driver_has_no_air() {
+        let mut world = World::new();
+        // down a ramp into three metres of water
+        world.set_terrain(Terrain::from_fn(128, 2.0, |_, z| -(z - 20.0).clamp(0.0, 30.0) * 0.12));
+        world.add_water(-0.4, 200.0);
+        world.add_player(Vec3::new(2.0, 0.0, 0.0), 0.0);
+        world.add_car("car", Car::default(), Vec3::ZERO, 0.0);
+        play(&mut world, Input::default(), 90);
+        world.get_in("car", "player");
+        play(&mut world, Input::default(), 60);
+        assert!(!world.is_stalled("car") && !world.mouth_under("player"));
+        let gas = Input { forward: 1.0, ..Default::default() };
+        play(&mut world, gas, 120);
+        assert!(!world.is_stalled("car") && get(&world, "car.speed") > 1.0, "through the shallows it goes");
+        // two metres down
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, -1.5, 39.0)));
+        play(&mut world, gas, 90);
+        assert!(world.is_stalled("car") && get(&world, "car.rpm") < 1.0, "it stops: {}", get(&world, "car.rpm"));
+        let there = get(&world, "car.z");
+        play(&mut world, gas, 300);
+        assert!((get(&world, "car.z") - there).abs() < 1.0, "and does not go on: {there} {}", get(&world, "car.z"));
+        // further down it is over their head; out on the road again they breathe, and it goes once dry
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, -2.9, 46.0)));
+        play(&mut world, Input::default(), 30);
+        assert!(world.mouth_under("player"));
+        world.move_thing("car", Pose::from_translation(Vec3::new(0.0, 0.8, 0.0)));
+        play(&mut world, Input::default(), 60);
+        assert!(!world.mouth_under("player") && world.is_stalled("car"));
+        play(&mut world, Input::default(), 180);
+        assert!(!world.is_stalled("car"));
+        play(&mut world, gas, 120);
+        assert!(get(&world, "car.speed") > 1.0);
     }
 
     #[test]

@@ -156,7 +156,9 @@ It needs the Android SDK with an NDK, a JDK, and `rustup target add aarch64-linu
 library says where it starts, `wayfire_engine::android_main!(build);`, and `Cargo.toml` what is
 packed; see the top of `cli/src/apk.rs`. A finger is the mouse, `touches()` gives all of them, and the
 back button is `Escape`. `--emulator` makes one for an x86_64 emulator instead. It makes an APK, not
-the bundle (`.aab`) that Google Play asks of a new app.
+the bundle (`.aab`) that Google Play asks of a new app. A store also takes only libraries made for 16 KB
+memory pages: with `--keystore` the build fails on one that is not. NDK r28 and newer have them so;
+`WAYFIRE_LIBCXX` names a `libc++_shared.so` to pack in place of an older NDK's.
 
 ## Tests that answer in text
 
@@ -312,9 +314,12 @@ use wayfire_engine::{Front, run_with};
 
 // `icon(n)` gives n x n RGBA pixels; `wayfire_engine::logo` is the engine's own, and the default
 // `note` is the small line at the foot: "made with Wayfire Engine" unless you say otherwise, or empty for none
-let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into() };
+let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into(), ..Front::default() };
 run_with(front, || build_the_world());
 ```
+
+A game with its own lettering gives `wordmark: Some(include_bytes!("name.png"))`, a picture that is clear
+where nothing is drawn: the splash then shows it, still and alone, in place of the icon and the big words.
 
 So that no console window opens with the game on Windows, put
 `#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]` at the top of `main.rs`. What the game

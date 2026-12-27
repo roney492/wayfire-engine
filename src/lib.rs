@@ -40,6 +40,7 @@ mod touch;
 mod treads;
 mod under;
 mod volley;
+mod solids;
 mod watch;
 mod water;
 mod ways;

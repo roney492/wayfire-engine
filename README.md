@@ -71,7 +71,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/make-a-model` | make a prop as a text file, check it and look at it |
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/port-a-godot-game` | bring a Godot game over to Wayfire |
-| `/measure` | memory and frame cost against the scoreboard |
+| `/measure` | memory and frame cost of a release build |
 | `/hunt-bugs` | look for bugs nobody has reported, by random play that a watcher follows |
 
 ## As a Claude Code plugin

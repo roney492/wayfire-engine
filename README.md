@@ -43,7 +43,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; buttons, toggles and sliders for mouse and gamepad; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, light that comes off what it falls on (into a room by its door and windows, off its floor and walls, up under a porch), glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
@@ -407,6 +407,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
+| `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
@@ -442,26 +443,39 @@ moved or removed. Its edge is a wall to walkers; one put past it falls.
 Draw again in every step: what is not drawn is gone. Places and sizes are on a screen **720 units high**, from
 its left top corner, and as wide as the window's shape makes it (`screen()`, 1280 in a script), so a layout
 holds at any window size. Colours are red, green, blue and how solid, 0 to 1. Later calls draw on top. A text's
-`size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own. There are no widgets: a button is a rectangle, a text
-and a test of where the pointer is.
+`size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own.
+
+There are three widgets: a button, a toggle and a slider (from 0 to 1). Call them in each step, as you draw, and say
+where each goes: there is no layout. A click or a tap works them. While `free_mouse` is true a gamepad does too: the
+d-pad or left stick moves the pick in the order they are drawn, `PadSouth` chooses, and left and right move a slider
+(the arrow keys and `Enter` do the same). The press that chose one is not held afterwards, so closing a menu with
+`PadSouth` does not jump. There are no text fields or scrolling lists.
 
 ```rust
 world.keeps_escape = true;
-let (mut paused, health) = (false, 73.0);
+let (mut open, mut music, mut volume, health) = (false, true, 1.0, 73.0);
 world.on_step(move |world| {
     if world.pressed("Escape") || world.pressed("PadStart") {
-        paused = !paused;
-        (world.free_mouse, world.paused) = (paused, paused);
+        open = !open;
+        (world.free_mouse, world.paused) = (open, open);
     }
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(300.0, 14.0), [0.0, 0.0, 0.0, 0.5]);
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(3.0 * health, 14.0), [0.9, 0.3, 0.25, 1.0]);
-    if paused {
-        let size = world.text_size("Quit", 32.0);
+    if open {
+        let size = Vec2::new(360.0, 48.0);
         let at = (world.screen() - size) * 0.5;
-        let over = world.mouse().is_some_and(|m| m.cmpge(at).all() && m.cmplt(at + size).all());
-        let color = if over { [1.0, 0.7, 0.3, 1.0] } else { [1.0; 4] };
-        world.draw_text("Quit", at, 32.0, color);
-        if over && world.pressed("MouseLeft") || world.pressed("PadSouth") {
+        let below = |n: f32| at + Vec2::new(0.0, 60.0 * n);
+        if world.button("Resume", below(0.0), size) {
+            open = false;
+            (world.free_mouse, world.paused) = (false, false);
+        }
+        if world.toggle("Music", &mut music, below(1.0), size) {
+            world.audio.volumes.music = if music { 1.0 } else { 0.0 };
+        }
+        if world.slider("Volume", &mut volume, below(2.0), size) {
+            world.audio.volumes.all = volume;
+        }
+        if world.button("Quit", below(3.0), size) {
             world.quit();
         }
     }
@@ -500,7 +514,7 @@ audio.music = Some(Music::new("tunes", 0.4)); // first after a minute, then with
 | `cues.reach(world, t, at, volume)` | `Cues::new([(0.4, "chop")])` plays its sounds as an animation comes to their moments |
 | `play_varied("chop", at, volume)` | never the same file twice running, and a little different in pitch and loudness each time |
 
-None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV files.
+None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV, Ogg Vorbis or MP3 files.
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows, and a ♥ drawn for it. A character it
 lacks shows as a box.
@@ -559,7 +573,9 @@ It is a young engine. The valley above, on a GTX 1650:
 - [x] Doors on hinges, lamps indoors and glass
 - [x] Day and night, routes round walls, and many posed characters on the graphics card
 - [x] Light that comes off what it falls on
-- [ ] Ragdolls and other joints
+- [x] Buttons, toggles and sliders, by mouse and gamepad
+- [x] Ragdolls
+- [ ] Other joints for a game to make, such as a rope or a chain
 
 ## License
 

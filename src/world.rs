@@ -833,6 +833,8 @@ pub struct World {
     /// started: `F8`, which the game then does not get to read. Empty, there is none.
     pub bug_key: String,
     pub(crate) hud: Hud,
+    /// What a pad has picked of the buttons and sliders, and what the pointer drags: widgets.rs.
+    pub(crate) widgets: crate::widgets::Widgets,
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     pub(crate) keys_new: BTreeSet<String>,
@@ -2212,6 +2214,7 @@ impl World {
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
+        self.turn_widgets();
         if self.paused {
             // what was struck has been told, and is not struck again
             self.hits.clear();

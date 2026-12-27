@@ -225,7 +225,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   `draw_border(at, size, radius, width, color)`, `draw_text(text, at, size, color)`: over the picture, later on
   top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
-  `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
+  `\n` starts a new line; nothing wraps on its own. Menus: `button`, `toggle` and `slider` (0 to 1), called each step, worked by mouse or pad.
 - The font is Fira Sans Medium, with arrows and a drawn `♥` but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
   `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
@@ -248,7 +248,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 
 ## Sound
 
-- `add_sound(name, files)` (WAV only), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
+- `add_sound(name, files)` (WAV, Ogg Vorbis or MP3), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
   and over `play_varied`, which never takes the same file twice running and varies pitch and loudness.
 - `world.audio` holds what the engine plays by itself; the README's part on sound has the lines to start from, and
   `examples/valley/sounds.rs` a whole game's. `footsteps`: a closure from a point to `Underfoot::outdoors(sound)` or

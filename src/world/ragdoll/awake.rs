@@ -346,13 +346,12 @@ mod tests {
 
     #[test]
     fn one_who_is_awake_spares_their_head() {
-        for way in [Vec3::Z, Vec3::NEG_Z, Vec3::X] {
+        // (on to the side the shoulder has it out cold too)
+        for (way, share) in [(Vec3::Z, 0.6), (Vec3::NEG_Z, 0.6), (Vec3::X, 1.0)] {
             // (one fall more or less is chance)
             let mean = |awake: bool| [1.6, 2.2, 2.8, 3.4].map(|v| head_strikes(way * v + Vec3::Y * 0.3, awake)).iter().sum::<f32>() / 4.0;
             let (awake, out) = (mean(true), mean(false));
-            // (on to the side the shoulder and a neck that bends no further have it out cold as well)
-            let most = if way == Vec3::X { 4.0 } else { 0.6 * out };
-            assert!(awake < most, "{way}: the head comes down at {awake} m/s, and at {out} out cold");
+            assert!(awake < share * out, "{way}: the head comes down at {awake} m/s, and at {out} out cold");
         }
     }
 

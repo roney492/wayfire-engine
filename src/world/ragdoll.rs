@@ -12,8 +12,6 @@ use crate::handover::Handover;
 mod awake;
 mod beasts;
 mod held;
-mod limits;
-pub(super) use limits::Limits;
 pub use held::Hold;
 
 /// Set in the `user_data` of the solids and the bodies of whoever is limp. A name's number is below it.
@@ -247,8 +245,6 @@ impl Build {
                 (to - link.joint).normalize_or(Vec3::Y)
             })
             .collect();
-        let of = |roles: &[Role]| self.links.iter().skip(1).filter(|l| roles.contains(&l.role)).count().max(1) as f32;
-        let (backs, necks) = (of(&[Role::Trunk]), of(&[Role::Neck, Role::Head]));
         for i in 1..self.links.len() {
             let (d, role) = (along[i], self.links[i].role);
             let toward = match role {
@@ -267,9 +263,8 @@ impl Build {
             let lift = d.y.clamp(-1.0, 1.0).asin().to_degrees();
             // twisted, to the side and bent
             let mut turns: [[f32; 2]; 3] = match role {
-                // (what a whole back does, and a whole neck, whatever number of joints a rig has in it)
-                Role::Trunk if self.upright => [[-35.0, 35.0], [-30.0, 30.0], [-25.0, 65.0]].map(|t| t.map(|t| t / backs)),
-                Role::Neck | Role::Head if self.upright => [[-65.0, 65.0], [-38.0, 38.0], [-45.0, 45.0]].map(|t| t.map(|t| t / necks)),
+                Role::Trunk if self.upright => [[-20.0, 20.0], [-20.0, 20.0], [-18.0, 42.0]],
+                Role::Neck | Role::Head if self.upright => [[-55.0, 55.0], [-32.0, 32.0], [-32.0, 38.0]],
                 Role::Arm => [[-80.0, 80.0], [-88.0 - lift, 80.0 - lift], [-55.0, 115.0]],
                 Role::Forearm => [[-4.0, 4.0], [-4.0, 4.0], [0.0, 142.0]],
                 Role::Hand => [[-70.0, 70.0], [-25.0, 25.0], [-60.0, 60.0]],
@@ -323,8 +318,7 @@ impl Build {
 
     /// Where each link is as the thing is drawn, `drawn[i]` taking bone `i` from the mesh at rest into
     /// the world, and each bone as it stays on its link.
-    /// `posed` for a pose that a game twists the limbs of as it likes: only the elbow and the knee tell there.
-    fn read(&self, drawn: &[Mat4], posed: bool) -> (Vec<Pose>, Vec<Mat4>) {
+    fn read(&self, drawn: &[Mat4]) -> (Vec<Pose>, Vec<Mat4>) {
         let mut poses: Vec<Pose> = self
             .links
             .iter()
@@ -350,8 +344,7 @@ impl Build {
                 let turn = carried([upper.normalize(), hinge * Vec3::Z], [on, across.normalize()]);
                 // (`carried` keeps the second as near as may be, which is the axis itself here)
                 let off = poses[up].rotation.angle_between(turn);
-                // (half a turn off, a knee is bent the wrong way)
-                if off < 1.75 || posed && (off < 2.6 || self.links[low].role == Role::Forearm) {
+                if off < 1.75 {
                     poses[up].rotation = turn;
                 }
             }
@@ -451,9 +444,6 @@ pub(super) struct Doll {
     /// They lie there, and are not a wall to whoever walks into them.
     lies: bool,
     held: held::Held,
-    /// How far past what it turns each joint was as they came off their feet, twisted, to the side and
-    /// bent, and still may be: it comes back in a moment, and not at once.
-    slack: Vec<[f32; 3]>,
     /// They do what they can about how they fall.
     awake: bool,
 }
@@ -471,15 +461,6 @@ impl Doll {
 
     fn turned(&self) -> Vec<Quat> {
         (0..self.poses.len()).map(|i| self.poses[self.build.links[i].above].rotation.inverse() * self.poses[i].rotation).collect()
-    }
-
-    /// How far the back is bent from the hips to the chest, in radians, forward over zero.
-    fn back_bent(&self) -> f32 {
-        let links = &self.build.links;
-        let Some(chest) = links.iter().position(|l| l.role == Role::Arm).map(|i| links[i].above) else { return 0.0 };
-        let on = self.build.front.inverse() * self.poses[0].rotation.inverse() * self.poses[chest].rotation * self.build.front;
-        let up = on * Vec3::Y;
-        up.z.atan2(up.y)
     }
 
     fn capsules<'a>(&'a self, poses: &'a [Pose]) -> impl Iterator<Item = (Vec3, Vec3, f32)> + 'a {
@@ -590,7 +571,7 @@ impl World {
         if drawn[build.links[0].bone].determinant().abs() < 1e-9 {
             return None;
         }
-        let (poses, keep) = build.read(&drawn, false);
+        let (poses, keep) = build.read(&drawn);
         let joints = build.links.iter().zip(&poses).map(|(l, p)| poses[l.above].inverse_transform_point(p.translation)).collect();
         let flesh = build.links.iter().map(|l| {
             let of = l.flesh.iter().map(|&(bone, a, b, r)| (keep[bone].transform_point3(a), keep[bone].transform_point3(b), r * keep[bone].x_axis.truncate().length()));
@@ -602,8 +583,7 @@ impl World {
         let tall = build.tall * keep[build.links[0].bone].x_axis.truncate().length();
         let weight = if walks { tumble::WEIGHT * (tall / 1.75).powi(2).clamp(0.2, 1.6) } else { self.physics.bodies[owner].mass().max(1.0) };
         let (act, now) = (Act::Lies, Tumble::default());
-        let slack = build.slack(&poses);
-        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: (0.0, 0), lies: false, held: Default::default(), slack, awake: true })
+        Some(Doll { name: name.into(), owner, build, poses, joints, keep, flesh, seat: Pose::IDENTITY, act, now, weight, lost: (0.0, 0), lies: false, held: Default::default(), awake: true })
     }
 
     /// How the thing of this name is drawn while the engine has its limbs, off its feet or getting up:
@@ -958,7 +938,6 @@ impl World {
             doll.now.velocity = Vec3::ZERO;
             return;
         }
-        self.keep_in_joint(doll);
         self.keep_whole(doll);
         let (mut going, mut fastest) = (Vec3::ZERO, 0.0f32);
         let mut touches = false;
@@ -1035,9 +1014,7 @@ impl World {
         let part = ((play.t - from) / (to - from)).clamp(0.0, 1.0);
         // one who falls goes faster and faster; one who gets up starts and ends gently
         let part = if rises { part * part * (3.0 - 2.0 * part) } else { part * part };
-        doll.slacken();
-        let turned = on.iter().zip(on_to).enumerate().map(|(i, (a, b))| doll.build.within(i, a.slerp(*b, part), doll.slack[i]));
-        let turned: Vec<Quat> = turned.collect();
+        let turned: Vec<Quat> = on.iter().zip(on_to).map(|(a, b)| a.slerp(*b, part)).collect();
         // (who falls comes to lie along the ground, be it a slope)
         let slope = if rises { Quat::IDENTITY } else { Quat::from_rotation_arc(Vec3::Y, self.lying_on(doll.poses[0].translation).1) };
         let hips = turn.slerp(slope * *turn_to, part);
@@ -1191,8 +1168,7 @@ impl World {
 
     /// What a script reads of one who is limp: `ragdoll` (1 by the physics, 2 a fall that is played, 3
     /// getting up, 4 on their feet and giving to a blow), `still` (seconds at rest), `strained` (the most a joint is past what it turns, in
-    /// degrees), `apart` (the most one has come out of itself, in metres), `asked` (the most degrees a
-    /// pose the game has given them so far was past what a body does, which is not how it is drawn).
+    /// degrees), `apart` (the most one has come out of itself, in metres).
     pub(super) fn limp_value(&self, name: &str, of: &str) -> Option<f32> {
         let doll = self.dolls.iter().find(|d| d.name == name);
         match of {
@@ -1204,7 +1180,6 @@ impl World {
                 Act::Gives(_) => 4.0,
             })),
             "lain" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.now.still)),
-            "asked" => Some(self.limits.asked(name)),
             "strained" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.build.strained(&d.poses).to_degrees())),
             "apart" => Some(doll.map_or(0.0, |d| {
                 let off = |i: usize| (d.poses[d.build.links[i].above] * d.joints[i]).distance(d.poses[i].translation);

@@ -511,6 +511,7 @@ impl App {
                     EventType::Disconnected => {
                         self.diary.note(format_args!("controller gone"));
                         self.world.keys_down.retain(|k| !k.starts_with("Pad"));
+                        self.world.keys_dropped.retain(|k| !k.starts_with("Pad"));
                     }
                     _ => {}
                 }
@@ -758,6 +759,7 @@ impl ApplicationHandler for App {
             self.diary.note(format_args!("a device dropped out; every key let go"));
             self.diary.held.clear();
             self.world.keys_down.clear();
+            self.world.keys_dropped.clear();
             if self.stop_after.is_none() {
                 let_go_in_windows();
             }

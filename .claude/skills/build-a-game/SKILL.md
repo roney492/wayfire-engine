@@ -66,6 +66,10 @@ Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 
 is room. `swimming("anna")` is `Some(Swim { going, fast, out, under, low, rise })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
+Ground of 40° to 79° is climbed on hands and feet, 0.4 m/s and less the steeper. `climb("anna")` is `Some(Climb { at, out,
+limbs })` meanwhile: put palms and soles on `limbs` (left hand, right hand, left foot, right foot) and the hips over `at`; what holds
+stays where it is, and the body goes only while one of them is `moving`. `ways()` gives up the face and to the right.
+
 They dive with `controls.dive` (`Steer::dive`) held, rise with jump and drift up at 0.15 m/s left alone; the camera goes
 under with the player. `under` says the mouth is under water: there is no limit to how long, so air is the game's to
 count. A diver lies up to 0.6 m (`low`) lower over `feet` than on the surface, and `rise` is metres a second upwards.
@@ -222,7 +226,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
   top. `at` is the left top corner on a screen 720 units high and `screen().x` wide (1280 in a script and in a
   16:9 window). Anchor to the right or middle from `screen()`, and centre text with `text_size(text, size)`.
   `\n` starts a new line; nothing wraps on its own. No widgets: a button is a rectangle, a text and a test of `mouse()`.
-- The font is Fira Sans Medium, with arrows but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
+- The font is Fira Sans Medium, with arrows and a drawn `♥` but no `▶` or `≡`; what it lacks shows as a box, so look at a `shot`.
 - Pictures: `add_image("coin", path)` or `add_image_pixels("dot", w, h, rgba)` once, then
   `draw_image("coin", at, size, [1.0; 4])` each step; `image_size` keeps its shape. A script checks with
   `expect image "coin"`.

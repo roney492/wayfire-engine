@@ -1,0 +1,10 @@
+rogue.glb is made from Rogue_Hooded.glb in "KayKit: Adventurers Character Pack (1.0)",
+created and distributed by Kay Lousberg (www.kaylousberg.com).
+
+Source:  https://github.com/KayKit-Game-Assets/KayKit-Character-Pack-Adventures-1.0
+Licence: CC0 1.0 Universal (public domain), http://creativecommons.org/publicdomain/zero/1.0/
+         as given in the pack's LICENSE.txt, read on 27 December 2026.
+
+Changed: the six body parts joined into one mesh, the cape and weapons left out, the head made
+smaller (0.6) and the legs longer (1.9), and of its clips only Idle, Walking_A, Running_B and
+Jump_Idle kept. Made by examples/valley/rogue.py.

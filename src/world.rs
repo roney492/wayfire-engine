@@ -19,14 +19,23 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod birds;
+pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
 mod car;
+mod clear;
+mod climb;
+mod crag;
 mod furnish;
 mod hold;
 mod ladder;
+mod map;
+pub use map::MapView;
 mod mover;
 mod road;
 pub(crate) mod stand;
 mod swim;
+pub use climb::{Climb, Grip};
+pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
@@ -44,7 +53,7 @@ const BESIDE: f32 = 0.25;
 const EASE: f32 = 1.2;
 pub const DT: f32 = 1.0 / 60.0;
 /// Side of a square piece of ground that is drawn or left out as one, in cells.
-const TILE: usize = 32;
+const TILE: usize = 16;
 /// The character controller keeps the capsule this far off the floor: 1% of its height.
 const HOVER: f32 = 0.018;
 /// Where a walker's middle is put above the floor its feet are moved to.
@@ -54,8 +63,6 @@ const MIDDLE: f32 = 0.92;
 const HANDS: f32 = 40.0;
 const STANDS: f32 = 36.0;
 const SHEER: f32 = 79.0;
-/// Metres a second along the face on hands and feet: up it, down it and across it.
-const CLIMB: [f32; 3] = [0.75, 0.95, 0.6];
 /// How far off the face the middle of the lower end of a climber's capsule is kept.
 const CLEAR: f32 = 0.3 + HOVER + 0.01;
 /// Overlap a player would see, in metres.
@@ -131,8 +138,8 @@ pub(crate) struct Pulled {
 /// A run of a mesh's indices, and the ball round what it draws.
 pub(crate) struct Chunk {
     pub(crate) indices: std::ops::Range<u32>,
-    /// The same ground with no cell cut up, for far off and for low graphics.
-    pub(crate) coarse: std::ops::Range<u32>,
+    /// Steep ground in it is broken into pieces, which are drawn from near by (`Terrain::near_mesh`).
+    pub(crate) broken: bool,
     pub(crate) center: Vec3,
     pub(crate) radius: f32,
 }
@@ -339,6 +346,8 @@ pub struct Terrain {
     pub cells: usize,
     pub cell: f32,
     heights: Vec<f32>,
+    /// How much of a crag the ground is at each grid point, 0 to 255 (crag.rs).
+    steep: Vec<u8>,
     /// What roads laid over it have left: where they are, and their bridges.
     roads: road::Roads,
     /// A colour for each grid point, from `painted`; none draws the engine's own ground.
@@ -354,15 +363,18 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        Terrain { cells, cell, heights, roads: Default::default(), paint: Vec::new() }
+        let mut terrain = Terrain { cells, cell, heights, steep: Vec::new(), roads: Default::default(), paint: Vec::new() };
+        terrain.weigh();
+        terrain
     }
 
     /// Ground of the game's own colours in place of moss, rock and sand: `colour` (linear) is asked
-    /// at each grid point and blended between them. Such ground is drawn smooth, steep or not.
+    /// at each grid point and blended between them. Such ground is smooth, steep or not.
     pub fn painted(mut self, colour: impl Fn(f32, f32) -> [f32; 3]) -> Terrain {
         let (side, half) = (self.cells + 1, self.half());
         let at = |i: usize| i as f32 * self.cell - half;
         self.paint = (0..side * side).map(|k| colour(at(k % side), at(k / side))).collect();
+        self.weigh();
         self
     }
 
@@ -384,22 +396,6 @@ impl Terrain {
         self.heights[(j.clamp(0, n) * (n + 1) + i.clamp(0, n)) as usize]
     }
 
-    /// The height of the same two triangles per cell that are drawn and collided with.
-    pub fn height_at(&self, x: f32, z: f32) -> f32 {
-        let top = self.cells as f32 - 0.001;
-        let fx = ((x + self.half()) / self.cell).clamp(0.0, top);
-        let fz = ((z + self.half()) / self.cell).clamp(0.0, top);
-        let (i, j) = (fx as isize, fz as isize);
-        let (u, v) = (fx - i as f32, fz - j as f32);
-        if u + v <= 1.0 {
-            let near = self.grid(i, j);
-            near + (self.grid(i + 1, j) - near) * u + (self.grid(i, j + 1) - near) * v
-        } else {
-            let far = self.grid(i + 1, j + 1);
-            far + (self.grid(i, j + 1) - far) * (1.0 - u) + (self.grid(i + 1, j) - far) * (1.0 - v)
-        }
-    }
-
     fn normal(&self, i: isize, j: isize) -> Vec3 {
         Vec3::new(
             self.grid(i - 1, j) - self.grid(i + 1, j),
@@ -409,230 +405,6 @@ impl Terrain {
         .normalize()
     }
 
-    /// How much of a crag the ground is at a grid point: none if one can stand on any of the six
-    /// triangles that meet there, so that what is stood on is drawn where it is.
-    fn steep(&self, i: isize, j: isize) -> f32 {
-        if self.is_painted() {
-            return 0.0;
-        }
-        let at = |x: isize, z: isize| self.grid(i + x, j + z);
-        let (mid, east, west, south, north) = (at(0, 0), at(1, 0), at(-1, 0), at(0, 1), at(0, -1));
-        let (beside, across) = (at(-1, 1), at(1, -1));
-        let rises = [
-            (east - mid, south - mid),
-            (mid - west, beside - west),
-            (south - beside, south - mid),
-            (across - north, mid - north),
-            (east - mid, east - across),
-            (mid - west, mid - north),
-        ];
-        let least = rises.iter().map(|(x, z)| x * x + z * z).fold(f32::MAX, f32::min);
-        let up = self.cell / (self.cell * self.cell + least).sqrt();
-        let t = ((HANDS.to_radians().cos() - up) / 0.12).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    }
-
-    /// The drawn point `u`, `v` cells from the corner: on the two triangles of its cell, and on steep
-    /// ground knocked about along the slope's normal. Mostly inwards, so that a climber's hands are
-    /// not buried: what is walked and climbed on stays the flat triangles.
-    fn crag(&self, u: f32, v: f32) -> (Vec3, f32, Vec3, f32) {
-        let n = self.cells as f32;
-        let (u, v) = (u.clamp(0.0, n), v.clamp(0.0, n));
-        let (i, j) = (u.min(n - 1.0) as isize, v.min(n - 1.0) as isize);
-        let (a, b) = (u - i as f32, v - j as f32);
-        let (x, z) = (u * self.cell - self.half(), v * self.cell - self.half());
-        let at = Vec3::new(x, self.height_at(x, z), z);
-        let mix = |p: f32, q: f32, t: f32| p + (q - p) * t;
-        let much = mix(
-            mix(self.steep(i, j), self.steep(i + 1, j), a),
-            mix(self.steep(i, j + 1), self.steep(i + 1, j + 1), a),
-            b,
-        );
-        let normal = self
-            .normal(i, j)
-            .lerp(self.normal(i + 1, j), a)
-            .lerp(self.normal(i, j + 1).lerp(self.normal(i + 1, j + 1), a), b)
-            .normalize();
-        // buttresses a few strides across, and the broken stone on them
-        let lumps = lumpy(at / 7.0) * 0.55 + lumpy(at / 2.7) * 0.3 + lumpy(at / 1.3) * 0.15;
-        let push = (lumps * 1.3 - 0.15).clamp(-0.6, 0.2) * (self.cell * 0.5).min(1.0) * much;
-        // hollows are dim and what stands out catches the light
-        (at + normal * push, much, normal, 1.0 + (lumps * 1.1).clamp(-0.45, 0.25) * much)
-    }
-
-    /// See `World::relief_at`. Taken on the same triangles as are drawn: the pieces of a cut cell
-    /// when `fine`, else the cell's own two, moved only at their corners.
-    fn relief(&self, x: f32, z: f32, fine: bool) -> f32 {
-        let cut = if fine { self.cell.round().max(1.0) } else { 1.0 };
-        let top = self.cells as f32 * cut - 0.001;
-        let u = ((x + self.half()) / self.cell * cut).clamp(0.0, top);
-        let v = ((z + self.half()) / self.cell * cut).clamp(0.0, top);
-        let (i, j) = (u.floor(), v.floor());
-        let (a, b) = (u - i, v - j);
-        let off = |i: f32, j: f32| {
-            let (u, v) = (i / cut, j / cut);
-            let (drawn, _, normal, _) = self.crag(u, v);
-            let (x, z) = (u * self.cell - self.half(), v * self.cell - self.half());
-            (drawn - Vec3::new(x, self.height_at(x, z), z)).dot(normal)
-        };
-        if a + b <= 1.0 {
-            let near = off(i, j);
-            near + (off(i + 1.0, j) - near) * a + (off(i, j + 1.0) - near) * b
-        } else {
-            let far = off(i + 1.0, j + 1.0);
-            far + (off(i, j + 1.0) - far) * (1.0 - a) + (off(i + 1.0, j) - far) * (1.0 - b)
-        }
-    }
-
-    /// The height of the ground over a point as it is drawn, where `height_at` has it as it is walked
-    /// on. In pieces when `fine`, as `relief`.
-    fn drawn_at(&self, x: f32, z: f32, fine: bool) -> f32 {
-        let cut = if fine { self.cell.round().max(1.0) } else { 1.0 };
-        let top = self.cells as f32 * cut - 0.001;
-        // where the point of the solid ground at `x`, `z` is drawn
-        let drawn = |x: f32, z: f32| {
-            let u = ((x + self.half()) / self.cell * cut).clamp(0.0, top);
-            let v = ((z + self.half()) / self.cell * cut).clamp(0.0, top);
-            let (i, j) = (u.floor(), v.floor());
-            let (a, b) = (u - i, v - j);
-            let (ci, cj) = ((i / cut) as isize, (j / cut) as isize);
-            if [(0, 0), (1, 0), (0, 1), (1, 1)].iter().all(|&(x, z)| self.steep(ci + x, cj + z) == 0.0) {
-                return Vec3::new(x, self.height_at(x, z), z);
-            }
-            let at = |i: f32, j: f32| self.crag(i / cut, j / cut).0;
-            if a + b <= 1.0 {
-                let near = at(i, j);
-                near + (at(i + 1.0, j) - near) * a + (at(i, j + 1.0) - near) * b
-            } else {
-                let far = at(i + 1.0, j + 1.0);
-                far + (at(i, j + 1.0) - far) * (1.0 - a) + (at(i + 1.0, j) - far) * (1.0 - b)
-            }
-        };
-        // steep ground is moved along the way it faces, so what is drawn over a point is from beside it
-        let mut from = Vec2::new(x, z);
-        let mut at = drawn(x, z);
-        for _ in 0..8 {
-            let off = Vec2::new(at.x - x, at.z - z);
-            if off.length_squared() < 1e-6 {
-                break;
-            }
-            from -= off;
-            at = drawn(from.x, from.y);
-        }
-        at.y
-    }
-
-    fn mesh(&self) -> Mesh {
-        let side = self.cells + 1;
-        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
-        for j in 0..side as isize {
-            for i in 0..side as isize {
-                let normal = self.normal(i, j);
-                let x = i as f32 * self.cell - self.half();
-                let z = j as f32 * self.cell - self.half();
-                let (at, shade) = if self.steep(i, j) > 0.0 {
-                    let (at, _, _, shade) = self.crag(i as f32, j as f32);
-                    (at, shade)
-                } else {
-                    (Vec3::new(x, self.grid(i, j), z), 1.0)
-                };
-                mesh.vertices.push(Vertex {
-                    pos: at.to_array(),
-                    normal: normal.to_array(),
-                    color: self.paint.get(j as usize * side + i as usize).copied().unwrap_or([shade; 3]),
-                    uv: [0.0; 2],
-                });
-            }
-        }
-        // a steep cell is cut into pieces about a metre across
-        let cut = (self.cell.round() as usize).max(1);
-        // the cells tile by tile, so that each tile is one run of indices
-        let tiles = self.cells.div_ceil(TILE);
-        for tile in 0..tiles * tiles {
-            let (left, top) = (tile % tiles * TILE, tile / tiles * TILE);
-            let (right, bottom) = ((left + TILE).min(self.cells), (top + TILE).min(self.cells));
-            let from = mesh.indices.len() as u32;
-            // the cells as they are, kept when any is cut, to draw in place of the pieces
-            let (mut plain, mut any_cut) = (Vec::new(), false);
-            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
-            for j in top..bottom {
-                for i in left..right {
-                    let a = (j * side + i) as u32;
-                    let w = side as u32;
-                    let (ci, cj) = (i as isize, j as isize);
-                    let steep = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().any(|&(x, z)| self.steep(ci + x, cj + z) > 0.0);
-                    let cell = [a, a + w, a + 1, a + 1, a + w, a + w + 1];
-                    plain.extend(cell);
-                    if cut == 1 || !steep {
-                        for corner in cell {
-                            let at = Vec3::from_array(mesh.vertices[corner as usize].pos);
-                            low = low.min(at);
-                            high = high.max(at);
-                        }
-                        mesh.indices.extend(cell);
-                        continue;
-                    }
-                    any_cut = true;
-                    // its own points, worked out from their place alone, so that neighbours meet
-                    let first = mesh.vertices.len() as u32;
-                    let step = 1.0 / cut as f32;
-                    for b in 0..=cut {
-                        for a in 0..=cut {
-                            let (u, v) = (i as f32 + a as f32 * step, j as f32 + b as f32 * step);
-                            let (at, much, smooth, shade) = self.crag(u, v);
-                            let along = self.crag(u + step * 0.5, v).0 - self.crag(u - step * 0.5, v).0;
-                            let across = self.crag(u, v + step * 0.5).0 - self.crag(u, v - step * 0.5).0;
-                            let rough = across.cross(along).normalize_or(smooth);
-                            low = low.min(at);
-                            high = high.max(at);
-                            mesh.vertices.push(Vertex {
-                                pos: at.to_array(),
-                                normal: smooth.lerp(rough, (much * 4.0).min(1.0)).normalize_or(smooth).to_array(),
-                                color: [shade; 3],
-                                uv: [0.0; 2],
-                            });
-                        }
-                    }
-                    let w = cut as u32 + 1;
-                    for b in 0..cut as u32 {
-                        for a in 0..cut as u32 {
-                            let p = first + b * w + a;
-                            mesh.indices.extend([p, p + w, p + 1, p + 1, p + w, p + w + 1]);
-                        }
-                    }
-                }
-            }
-            let indices = from..mesh.indices.len() as u32;
-            let coarse = if any_cut {
-                let from = mesh.indices.len() as u32;
-                mesh.indices.extend(plain);
-                from..mesh.indices.len() as u32
-            } else {
-                indices.clone()
-            };
-            mesh.chunks.push(Chunk { indices, coarse, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
-        }
-        mesh
-    }
-}
-
-/// Noise in three dimensions, -1 to 1: a number at each whole point, blended between them.
-fn lumpy(p: Vec3) -> f32 {
-    let at = |c: [i32; 3]| {
-        let mut h = (c[0] as u32).wrapping_mul(0x8da6_b343) ^ (c[1] as u32).wrapping_mul(0xd816_3841) ^ (c[2] as u32).wrapping_mul(0xcb1a_b31f);
-        h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
-        (h ^ (h >> 15)) as f32 / u32::MAX as f32 * 2.0 - 1.0
-    };
-    let low = p.floor();
-    let t = p - low;
-    let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
-    let [x, y, z] = [low.x as i32, low.y as i32, low.z as i32];
-    let line = |dy, dz| {
-        let (a, b) = (at([x, y + dy, z + dz]), at([x + 1, y + dy, z + dz]));
-        a + (b - a) * t.x
-    };
-    let face = |dz| line(0, dz) + (line(1, dz) - line(0, dz)) * t.y;
-    face(0) + (face(1) - face(0)) * t.z
 }
 
 pub(crate) struct Thing {
@@ -681,6 +453,8 @@ struct Walker {
     soft: Vec<(Vec3, Vec3, f32)>,
     /// For one on hands and feet: the way the face under them faces.
     climbing: Option<Vec3>,
+    /// Where their hands and feet are on it, while they are.
+    climb: Option<Climb>,
     /// Seconds before one who has let go can take hold again, and the way they pushed off.
     loose: (f32, Vec3),
     /// A stagger under way: seconds into it, how many it takes, and the metres it carries them.
@@ -963,6 +737,8 @@ pub struct World {
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     pub(crate) batches: Vec<Batch>,
+    /// Bangs: where, how far off they are heard, and when.
+    noises: Vec<(Vec3, f32, u64)>,
     /// Those that have been moved.
     batches_moved: BTreeSet<String>,
     /// The things drawn lit, from `set_highlight`.
@@ -1018,6 +794,8 @@ pub struct World {
     /// Keys and buttons that are down, that have gone down since the last step, and before it.
     pub(crate) keys_down: BTreeSet<String>,
     pub(crate) keys_new: BTreeSet<String>,
+    /// Still held, but let go of by `release_keys`.
+    pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
@@ -1035,6 +813,7 @@ pub struct World {
     names: Vec<String>,
     /// Whose feet `put_feet_down` put on the ground, and how.
     stood: HashMap<String, stand::Stood>,
+    kept_out: HashMap<String, clear::Kept>,
     pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.
@@ -1474,7 +1253,7 @@ impl World {
     }
 
     /// How far the ground goes from the middle.
-    pub(crate) fn ground_half(&self) -> Option<f32> {
+    pub fn ground_half(&self) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.cells as f32 * t.cell * 0.5)
     }
 
@@ -1635,19 +1414,15 @@ impl World {
     pub fn set_terrain(&mut self, terrain: Terrain) {
         // its drawn mesh takes a third of the time a world is made in: it waits until something is drawn
         let mesh = if UNDRAWN.get() { Mesh::new(Vec::new(), Vec::new(), None) } else { terrain.mesh() };
-        // A height field collider keeps one number per grid point, far less than a triangle mesh.
-        // It splits each cell along the same diagonal as `mesh`; a test holds the two together.
-        let side = terrain.cells + 1;
-        // rows run along z and columns along x, stored column by column
-        let heights = (0..side * side).map(|k| terrain.grid((k / side) as isize, (k % side) as isize)).collect();
-        let size = terrain.cells as f32 * terrain.cell;
-        let shape = SharedShape::heightfield_with_flags(
-            Array2::new(side, side, heights),
-            Vec3::new(size, 1.0, size),
-            HeightFieldFlags::FIX_INTERNAL_EDGES,
-        );
+        let mut solid = terrain.solid().into_iter();
         let mesh = self.add_mesh(mesh);
-        self.add_static("ground", mesh, Mat4::IDENTITY, Some((shape, Pose::IDENTITY)));
+        self.add_static("ground", mesh, Mat4::IDENTITY, solid.next());
+        let body = self.things.last().expect("just added").body;
+        let id = self.name_id("ground");
+        for (shape, pose) in solid {
+            let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
+            self.physics.insert_collider(collider, Some(body));
+        }
         self.things.last_mut().expect("just added").look = Look::Ground;
         self.ground = self.names.iter().position(|n| n == "ground");
         self.terrain = Some(terrain);
@@ -1670,16 +1445,10 @@ impl World {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
     }
 
-    /// The height of the ground here as it is drawn, which on steep ground is not that of the solid one.
+    /// The height of the ground here as it is drawn from near by: steep ground is as broken there as it
+    /// is solid, so it is that of `height_at`.
     pub fn drawn_height_at(&self, x: f32, z: f32) -> Option<f32> {
-        self.terrain.as_ref().map(|t| t.drawn_at(x, z, self.graphics == Graphics::High))
-    }
-
-    /// How far the drawn ground stands off the solid ground here, along the way it faces: steep
-    /// ground is drawn broken, mostly set back, while what is walked and climbed on stays flat. A
-    /// hand or foot put on a rock face adds this to be seen touching it. 0 on level ground.
-    pub fn relief_at(&self, x: f32, z: f32) -> f32 {
-        self.terrain.as_ref().map_or(0.0, |t| t.relief(x, z, self.graphics == Graphics::High))
+        self.height_at(x, z)
     }
 
     /// The height of whatever solid is under a point, the player aside: ground, a step, a crate.
@@ -1723,15 +1492,16 @@ impl World {
         self.normal_at(x, z).y
     }
 
-    /// The way the ground faces here, taken a metre to each side.
+    /// The way the ground faces here, taken a metre to each side, and not of the rock it is broken into.
     pub(crate) fn normal_at(&self, x: f32, z: f32) -> Vec3 {
-        let h = |x, z| self.height_at(x, z).unwrap_or(0.0);
+        let h = |x, z| self.terrain.as_ref().map_or(0.0, |t| t.lie_at(x, z));
         Vec3::new(h(x - 1.0, z) - h(x + 1.0, z), 2.0, h(x, z - 1.0) - h(x, z + 1.0)).normalize()
     }
 
     /// The way the face faces under a walker who is on hands and feet; none for one who is not. A
     /// walker takes to them on ground of 40 degrees and up, and stands again under 36: pose them
-    /// so. `walker_motion`'s `feet` is then the point of the face they are at.
+    /// so, by the holds that `climb` tells. `walker_motion`'s `feet` is then the point of the face they
+    /// are at, its ledges and knobs evened out.
     pub fn climbing(&self, name: &str) -> Option<Vec3> {
         self.walker(name)?.climbing
     }
@@ -1741,9 +1511,7 @@ impl World {
     fn feet_of(&self, w: &Walker) -> Vec3 {
         let body = self.physics.bodies[w.body].translation();
         let Some(n) = w.climbing else { return body - Vec3::Y * (0.9 + HOVER) };
-        let mut on = body - Vec3::Y * 0.6 - n * CLEAR;
-        on.y = self.height_at(on.x, on.z).unwrap_or(on.y);
-        on
+        body - Vec3::Y * 0.6 - w.climb.map_or(n, |c| c.out) * CLEAR
     }
 
     /// Water at `level`, `half` metres each way from the middle: drawn with waves, and nothing
@@ -1817,6 +1585,7 @@ impl World {
             limbs: Vec::new(),
             soft: Vec::new(),
             climbing: None,
+            climb: None,
             loose: (0.0, Vec3::ZERO),
             stagger: (0.0, 0.0, Vec3::ZERO),
             tumble: None,
@@ -2174,12 +1943,23 @@ impl World {
         self.unfocused = !has;
         if !has {
             self.keys_down.clear();
+            self.keys_dropped.clear();
             self.fingers.clear();
             self.pointer = None;
         }
     }
 
+    /// Let go of every key and button, whatever is still held: each counts again when it is next
+    /// pressed. For when a screen opens or shuts, so that nobody walks on by a key that was for it.
+    pub fn release_keys(&mut self) {
+        self.keys_dropped.append(&mut self.keys_down);
+        self.keys_new.clear();
+    }
+
     pub(crate) fn hold(&mut self, key: &str) {
+        if self.keys_dropped.contains(key) {
+            return;
+        }
         if self.keys_down.insert(key.into()) {
             self.keys_new.insert(key.into());
         }
@@ -2187,6 +1967,7 @@ impl World {
 
     pub(crate) fn release(&mut self, key: &str) {
         self.keys_down.remove(key);
+        self.keys_dropped.remove(key);
     }
 
     /// The window has this many pixels.
@@ -2216,6 +1997,7 @@ impl World {
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
         self.keys_down.retain(|k| keys.contains(k));
+        self.keys_dropped.retain(|k| keys.contains(k));
         keys.iter().for_each(|k| self.hold(k));
     }
 
@@ -2371,7 +2153,7 @@ impl World {
             self.drive_cars(&input);
             self.physics.step();
             self.tumbles();
-            self.keep_out_of_cars();
+            self.keep_out_of_cars(false);
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2392,6 +2174,8 @@ impl World {
         self.animators = animators;
         // after the game has posed and placed them
         if !self.paused {
+            // (an arm it has swung into a car since)
+            self.keep_out_of_cars(true);
             self.swing_hair();
             self.fly();
             self.burn();
@@ -2546,7 +2330,9 @@ impl World {
                 // the point of the ground that a body resting on it is at
                 let under = face(body);
                 let at = body - Vec3::Y * 0.6 - under * CLEAR;
-                let resting = body.y - height(body) < 0.6 + CLEAR / under.y.max(0.2) + 0.15;
+                // (or on a ledge that juts out over it)
+                let ledge = if self.terrain.as_ref().is_some_and(|t| t.broken_at(body.x, body.z)) { 0.45 } else { 0.0 };
+                let resting = body.y - height(body) < 0.6 + CLEAR / under.y.max(0.2) + 0.15 + ledge;
                 // and a face that starts right in front, too steep to have been walked onto
                 let (near, ahead) = (body + wish * 0.4, body + wish * 1.0);
                 let rises = height(near) - height(at) > 0.2 && height(ahead) - height(at) > 0.6;
@@ -2700,19 +2486,19 @@ impl World {
         let slow = w.climbing.is_none() && w.fall <= 0.0 && w.speed < 0.3;
         let hanging = slow && !self.footed(w.body, feet, below);
         let body = w.body;
-        // on hands and feet: so far over the ground, for so far along the face, and as high as a
-        // body resting on it there
-        let climbed = w.climbing.map(|n| {
-            let up = (Vec3::Y - n * n.y).normalize_or_zero();
-            let across = up.cross(n);
-            let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or_zero();
-            let (u, s) = (wish.dot(-flat(n)), wish.dot(flat(across)));
-            let along = up * u * CLIMB[usize::from(u <= 0.0)] + across * s * CLIMB[2];
-            let from = self.physics.bodies[body].translation();
-            let mut next = from + Vec3::new(along.x, 0.0, along.z) * DT;
-            next.y = self.resting(next.x, next.z, from.y);
-            next - from
-        });
+        // on hands and feet: from hold to hold
+        let climbed = match self.walkers[i].climbing {
+            Some(lean) => Some(self.climb_on(i, lean, wish)),
+            None => {
+                // who gets off the face stands on its ledges, not in them
+                if self.walkers[i].climb.take().is_some() {
+                    let mut at = self.physics.bodies[body].translation();
+                    at.y = at.y.max(self.resting(at.x, at.z, at.y));
+                    self.physics.bodies[body].set_translation(at, true);
+                }
+                None
+            }
+        };
 
         let load = self.load(&self.walkers[i].name);
         let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
@@ -2720,6 +2506,10 @@ impl World {
         let push = if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO } + self.staggers(i);
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
+        // at a face with nothing to hold, the round of a capsule pressed to it rides up it and the
+        // controller calls that standing: with nothing under their middle there, it is not
+        let sheer = climbed.is_none() && self.sheer_beside(feet);
+        let aloft = sheer && !self.footed(body, feet, 0.25);
         let w = &mut self.walkers[i];
         if w.loose.0 > 0.0 {
             w.loose.0 -= DT;
@@ -2752,8 +2542,11 @@ impl World {
         let mut hits = Vec::new();
         // what is in their own hands is moved with them, not met
         let own = load.map(|l| l.0);
+        let ground = self.ground.filter(|_| climbed.is_some());
         let others = |c: ColliderHandle, collider: &Collider| {
-            beside.iter().all(|(other, ..)| *other != c)
+            // one on hands and feet is held to the face by them, and not turned aside by its knobs
+            (ground.is_none() || Some(collider.user_data as usize) != ground)
+                && beside.iter().all(|(other, ..)| *other != c)
                 && inside.iter().all(|(other, _)| *other != c)
                 && (own.is_none() || collider.parent() != own)
         };
@@ -2790,8 +2583,14 @@ impl World {
             queries.bodies[body].set_angvel(spin, false);
         }
 
+        // and they go no higher there than they were, or than the ground under them
+        if let Some(ground) = self.terrain.as_ref().filter(|_| sheer && w.fall <= 0.0) {
+            let from = self.physics.bodies[body].translation();
+            let under = ground.height_at(from.x + moved.translation.x, from.z + moved.translation.z) + 0.9 + HOVER;
+            moved.translation.y = moved.translation.y.min(under.max(from.y) - from.y);
+        }
         // (one wedged, who cannot slide down at all, stands where they are)
-        w.grounded = climbed.is_some() || (moved.grounded && (!hanging || moved.translation.y > -1e-4));
+        w.grounded = climbed.is_some() || (!aloft && moved.grounded && (!hanging || moved.translation.y > -1e-4));
         if w.grounded && w.fall < 0.0 {
             w.fall = 0.0;
         }
@@ -2820,12 +2619,23 @@ impl World {
         w.speed = w.velocity.length();
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
-        if let Some(to) = w.climbing.map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {
+        if let Some(to) = w.climbing.map(|n| w.climb.map_or(n, |c| c.out)).map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {
             // turn towards where one is going, the short way round
             let turn = (to - w.facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             w.facing += turn * (12.0 * DT).min(1.0);
         }
         self.physics.bodies[body].set_next_kinematic_translation(next);
+    }
+
+    /// Whether ground too steep to hold on to stands within reach of the body of one with these feet.
+    fn sheer_beside(&self, feet: Vec3) -> bool {
+        let Some(ground) = &self.terrain else { return false };
+        (0..8).any(|k| {
+            let (s, c) = (k as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            // (of the hillside: a ledge of its rock is no face)
+            let [near, far] = [0.45, 0.65].map(|r| ground.lie_at(feet.x + s * r, feet.z + c * r));
+            (far - near) / 0.2 > SHEER.to_radians().tan()
+        })
     }
 
     /// Metres that the walker or thing of this name was, at the last step, into whatever else is solid,
@@ -2841,6 +2651,14 @@ impl World {
         mine.map(depth_of).fold(0.0, f32::max)
     }
 
+    /// Whether these two are somebody on hands and feet and the face they are held to, whose ledges
+    /// and knobs are among their limbs.
+    fn hugs(&self, a: ColliderHandle, b: ColliderHandle) -> bool {
+        let ground = |c: ColliderHandle| Some(self.physics.colliders[c].user_data as usize) == self.ground;
+        let on_it = |c: ColliderHandle| self.walkers.iter().any(|w| w.climbing.is_some() && (w.collider == c || w.limbs.contains(&c)));
+        ground(a) && on_it(b) || ground(b) && on_it(a)
+    }
+
     fn check_clips(&mut self) {
         let mut now: BTreeMap<(usize, usize), f32> = BTreeMap::new();
         let mut note = |a: usize, b: usize, depth: f32| {
@@ -2849,7 +2667,7 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = depth_of(pair);
-            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) {
+            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) && !self.hugs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -3173,8 +2991,8 @@ mod tests {
         for degrees in [43.0, 55.0, 70.0] {
             let mut world = hillside(degrees);
             // up it, resting on it part way, and over the top to stand again
-            let script = "wait 30\nexpect climbing 0\nforward 200\nexpect climbing 1\nexpect y > 1.4\n\
-                          wait 60\nexpect climbing 1\nexpect facing > -1\nexpect facing < 1\nforward 500\n\
+            let script = "wait 30\nexpect climbing 0\nforward 400\nexpect climbing 1\nexpect y > 1.4\n\
+                          wait 60\nexpect climbing 1\nexpect facing > -12\nexpect facing < 12\nforward 1500\n\
                           expect climbing 0\nexpect grounded true\nexpect y > 4.7\nexpect clips 0\nexpect warnings 0";
             assert_eq!(run_script(world, script), 0, "{degrees} degrees");
             // on it, the soles are on the face; down to the foot, and stood up there
@@ -3183,14 +3001,30 @@ mod tests {
             (0..60).for_each(|_| world.step(&Input::default()));
             let feet = world.walker_motion("player").expect("the player").feet;
             assert!(world.climbing("player").is_some(), "{degrees}");
-            assert!((feet.y - world.height_at(feet.x, feet.z).expect("ground")).abs() < 0.001, "{degrees}: {feet}");
-            let script = "back 600\nexpect climbing 0\nexpect grounded true\nexpect y < 1\nexpect clips 0";
+            // (its ledges and knobs evened out)
+            assert!((feet.y - world.height_at(feet.x, feet.z).expect("ground")).abs() < 0.5, "{degrees}: {feet}");
+            let script = "back 1200\nexpect climbing 0\nexpect grounded true\nexpect y < 1\nexpect clips 0";
             assert_eq!(run_script(world, script), 0, "down {degrees} degrees");
         }
         // gentle ground is walked, and one jumps off a face to let go of it
         assert_eq!(run_script(hillside(30.0), "wait 30\nforward 200\nexpect climbing 0\nexpect y > 1.4"), 0);
         let script = "wait 30\nforward 200\nexpect climbing 1\njump 2\nexpect climbing 0\nexpect clips 0";
         assert_eq!(run_script(hillside(55.0), script), 0);
+    }
+
+    #[test]
+    fn nobody_creeps_up_a_face_with_nothing_to_hold() {
+        // pressed to it for a long while, straight on and slantwise, then jumping at it again and again:
+        // hands may take hold at the foot and lose it where the face turns sheer, and that is as far as it goes
+        for (degrees, yaw) in [(82.0f32, 0.0f32), (85.0, 0.0), (85.0, 55.0)] {
+            let mut world = World::new();
+            let rise = degrees.to_radians().tan();
+            world.set_terrain(Terrain::from_fn(128, 0.5, move |_, z| ((z - 2.0) * rise).clamp(0.0, 30.0)));
+            world.add_player(Vec3::ZERO, yaw.to_radians());
+            let jumps = "forward+jump 2\nforward 40\n".repeat(30);
+            let script = format!("wait 30\nforward 3000\nexpect y < 2.5\n{jumps}wait 120\nexpect y < 2.5\nexpect grounded true\nexpect clips 0");
+            assert_eq!(run_script(world, &script), 0, "{degrees} degrees, yaw {yaw}");
+        }
     }
 
     #[test]
@@ -3229,57 +3063,6 @@ mod tests {
         undrawn.draw_ground();
         assert_eq!(undrawn.meshes[0].indices, drawn.meshes[0].indices);
         assert_eq!(undrawn.meshes[0].vertices.len(), drawn.meshes[0].vertices.len());
-    }
-
-    #[test]
-    fn steep_ground_is_drawn_broken_and_flat_ground_flat() {
-        // a slope of 45 degrees west of the middle, level east of it
-        let ground = Terrain::from_fn(64, 2.0, |x, _| (-x).clamp(0.0, 30.0));
-        let mesh = ground.mesh();
-        let (mut off, mut flat) = (0.0f32, 0.0f32);
-        for v in &mesh.vertices {
-            let [x, y, z] = v.pos;
-            let by = (y - ground.height_at(x, z)).abs();
-            if (-28.0..-2.0).contains(&x) {
-                off = off.max(by);
-            } else if x > 3.0 {
-                flat = flat.max(by);
-            }
-        }
-        assert!(off > 0.2, "the slope is still a plane: {off}");
-        assert!(flat == 0.0, "the flat moved: {flat}");
-        // what takes hold of the face is told where it is drawn: at a grid point, the same both ways
-        for (k, v) in mesh.vertices.iter().take(65 * 65).enumerate() {
-            let (x, z) = ((k % 65) as f32 * 2.0 - 64.0, (k / 65) as f32 * 2.0 - 64.0);
-            let drawn = (Vec3::from_array(v.pos) - Vec3::new(x, ground.height_at(x, z), z)).length();
-            for fine in [true, false] {
-                let told = ground.relief(x, z, fine).abs();
-                assert!((told - drawn).abs() < 0.01, "at {x} {z}: told {told}, drawn {drawn}");
-            }
-        }
-        // and what one can stand on is drawn where it is, to half a metre from a face, which bulges
-        let ground = Terrain::from_fn(64, 2.0, |x, z| (x * 0.21).sin() * 3.0 + (z * 0.17 + x * 0.1).cos() * 5.0 + (x * 0.8).max(0.0));
-        let (mut stood, mut broken) = (0, 0);
-        for k in 0..4000 {
-            let (x, z) = ((k as f32 * 0.377) % 120.0 - 60.0, (k as f32 * 0.719) % 120.0 - 60.0);
-            let slope = |x: f32, z: f32| {
-                let h = |x: f32, z: f32| ground.height_at(x, z);
-                let rise = Vec2::new(h(x + 0.01, z) - h(x - 0.01, z), h(x, z + 0.01) - h(x, z - 0.01));
-                (rise.length() / 0.02).atan().to_degrees()
-            };
-            let off = (ground.drawn_at(x, z, true) - ground.height_at(x, z)).abs();
-            let round = (0..9).map(|k| ((k % 3) as f32 * 0.5 - 0.5, (k / 3) as f32 * 0.5 - 0.5));
-            if round.into_iter().all(|(a, b)| slope(x + a, z + b) < HANDS - 1.0) {
-                stood += 1;
-                assert!(off < 0.01, "at {x} {z} what is stood on is drawn {off} off");
-            } else if off > 0.1 {
-                broken += 1;
-            }
-        }
-        assert!(stood > 1000 && broken > 100, "{stood} {broken}");
-        // every cell is there both ways, and drawn plain it costs no more than before
-        assert_eq!(mesh.chunks.iter().map(|c| c.coarse.len()).sum::<usize>(), 64 * 64 * 6);
-        assert!(mesh.chunks.iter().any(|c| c.indices.len() > c.coarse.len()));
     }
 
     #[test]

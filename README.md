@@ -6,6 +6,8 @@
 
 <p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>
 
+<p align="center">Made with ♥ by Roney Dsilva</p>
+
 <p align="center">
   <a href="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust&logoColor=white">
@@ -22,11 +24,18 @@
 
 <p align="center"><sub>Every frame here was made by a text script, with no window open.</sub></p>
 
+## Download
+
+To try the valley with nothing to install, get the Windows zip from the
+[latest release](https://github.com/roney492/wayfire-engine/releases/latest), unzip it and run `valley.exe`.
+If Windows SmartScreen stops it, choose "More info", then "Run anyway". The zip also
+has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs).
+
 ## What it does today
 
 | | |
 |---|---|
-| 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles |
+| 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles; ground too steep to walk on is broken rock with ledges and knobs, in what is drawn, what is solid and `height_at` alike |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, with hair that swings as they move from one line |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
@@ -61,6 +70,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/port-a-godot-game` | bring a Godot game over to Wayfire |
 | `/measure` | memory and frame cost against the scoreboard |
+| `/hunt-bugs` | look for bugs nobody has reported, by random play that a watcher follows |
 
 ## As a Claude Code plugin
 
@@ -224,8 +234,8 @@ checked against heights printed by Godot at 90 points. Its boots follow slopes a
 what is underfoot. The textures, models and sound recordings are CC0; the wind and rain are generated. Where the
 newer sounds are from is in [SOURCES.md](examples/valley/assets/sounds/SOURCES.md).
 
-The hiker and the recorded walk belong to *Farpost* and are not in this repo: without them the player is a
-capsule, and everything else is the same.
+The hiker and the recorded walk belong to *Farpost* and are not in this repo: without them the player is
+KayKit's hooded rogue ([CC0](examples/valley/assets/rogue/CC0.txt)), and everything else is the same.
 
 ## Try it
 
@@ -296,7 +306,8 @@ thread of its own and then fades into the game.
 use wayfire_engine::{Front, run_with};
 
 // `icon(n)` gives n x n RGBA pixels; `wayfire_engine::logo` is the engine's own, and the default
-let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "made with Wayfire Engine".into() };
+// `note` is the small line at the foot: "made with Wayfire Engine" unless you say otherwise, or empty for none
+let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into() };
 run_with(front, || build_the_world());
 ```
 
@@ -320,6 +331,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
+| `climb("anna")` | how they hold it: `limbs`, two hands and two feet, each at a ledge or a knob that stays where it is while the body is hauled past, one on its way at a time |
+| `keep_out_of_ground("anna", &flesh, at, &mut moves)` | whatever the pose, no head, hand, shin or foot of theirs is in a steep slope: the back and the head bend from it, elbows and knees swing clear, hands turn about what they hold. Done to a pose after `put_feet_down`, with one `Flesh::of(&skin, [hips, neck], &[arms and legs])` for each model |
 | `swimming("anna")` | in 1.35 m of water and more a walker swims, slowly or with run fast, and climbs out at a bank; this is whether they stroke along or tread water, and whether they are under it: the game poses them |
 | `bubbles(at, count, spread)` | let bubbles go at a point under water: they wobble up to the surface |
 | `move_batch("minnows", transforms)` | put the copies of a batch without shadows somewhere else, every step if need be |
@@ -461,7 +474,8 @@ audio.music = Some(Music::new("tunes", 0.4)); // first after a minute, then with
 
 None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV files.
 
-The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows. A character it lacks shows as a box.
+The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows, and a ♥ drawn for it. A character it
+lacks shows as a box.
 
 A picture is named once, before or during play, and drawn in each step like the rest:
 `world.add_image("coin", "coin.png")`, then `world.draw_image("coin", at, Vec2::splat(48.0), [1.0; 4])`.
@@ -504,14 +518,14 @@ The valley above, on a GTX 1650:
 |---|---|
 | Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
 | Drawn at the start | about 1.2 million triangles, 13-17 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
-| Physics test, nothing drawn | 94 MB committed |
+| Physics test, nothing drawn | 140 MB committed (27 December) |
 
 Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:
 
 | Committed memory | Wayfire | Godot |
 |---|---|---|
-| Physics test, no window | 28 MB | 343 MB |
-| Game in a window | 424 MB | 883 MB or more |
+| Physics test, no window (27 December) | 90 MB | 363 MB |
+| Game in a window (25 December) | 424 MB | 883 MB or more |
 
 Godot has not been measured on the full valley, so the first table is not a comparison. The whole list,
 losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
@@ -537,3 +551,5 @@ and so is the hand built into the engine, from MPFB2's base mesh ([where from](s
 
 The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
 Apache. If you give a game to others, give them that file with it.
+
+<p align="center">Made with ♥ by Roney Dsilva</p>

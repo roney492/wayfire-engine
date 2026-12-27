@@ -1,0 +1,2 @@
+# run by bash on a Windows runner, which checks text out with CRLF
+.github/package.sh text eol=lf

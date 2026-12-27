@@ -24,7 +24,7 @@ pub struct Front {
 
 impl Default for Front {
     fn default() -> Front {
-        Front { title: "Wayfire Engine".into(), icon: logo, name: "Wayfire Engine".into(), note: String::new() }
+        Front { title: "Wayfire Engine".into(), icon: logo, name: "Wayfire Engine".into(), note: "made with Wayfire Engine".into() }
     }
 }
 
@@ -415,7 +415,7 @@ mod tests {
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
     fn the_splash_shows_the_mark_the_name_and_the_note_and_moves() {
-        let front = Front { note: "made with Wayfire Engine".into(), ..Front::default() };
+        let front = Front::default();
         let mut renderer = Renderer::offscreen();
         let moments = [(0.0, 0.05, 0), (0.7, 0.3, 0), (1.1, 0.55, 0), (2.0, 0.8, 1)];
         let pictures = moments.map(|(t, done, stage)| {

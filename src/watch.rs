@@ -793,6 +793,13 @@ mod tests {
             }
         });
         assert_eq!(run_script(snapped, "wait 200\nexpect warnings.snap > 0\nexpect warnings.slide 0"), 0);
+        // carried the same but all of it up in the air, as between the steps of a run: nothing is planted
+        let mut aloft = rigs(&[("anna", 0.0, 0.0, 0.0)]);
+        aloft.on_step(|w| {
+            w.move_thing("anna", rapier3d::prelude::Pose::from_translation(Vec3::X * w.frame as f32 * 0.02));
+            w.set_bones("anna", vec![Mat4::from_translation(Vec3::Y * 0.3); 5]);
+        });
+        assert_eq!(run_script(aloft, "wait 200\nexpect warnings.slide 0"), 0);
     }
 
     #[test]

@@ -23,6 +23,7 @@ mod quality;
 mod refine;
 mod render;
 mod report;
+mod roam;
 mod scenery;
 mod script;
 mod sculpt;
@@ -55,6 +56,7 @@ pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use quality::{Quality, Shadows};
 pub use render::{Renderer, Stats};
+pub use roam::{Flight, Gait, Humour, Pace, Patience, Wander};
 pub use scenery::Solid;
 pub use script::run_script;
 pub use sculpt::{Clay, Pulls};
@@ -70,7 +72,7 @@ pub use water::Splash;
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Camera, Car, CarHit, CarState, Controls, DT, Drive, Graphics, Grass, Hit, Input, Lamp, Leg, Look, Mesh, Motion, Mover, Road, Rungs, Seat, Sent, Steer, Stride, Surface,
+    Batch, Bird, Birds, Camera, Car, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vertex, World,
 };
 

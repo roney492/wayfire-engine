@@ -7,6 +7,7 @@ use rapier3d::glamx::{Quat, Vec3};
 
 use super::{Warning, Watch, posed};
 use crate::render::model_of;
+use crate::world::stand::{LIFTED, STEP};
 use crate::{DT, World};
 
 /// A bone that turns more than this in a frame has snapped, in degrees. A punch or a sprint stays
@@ -20,6 +21,13 @@ const OVER: f32 = 1.5;
 const STILL: f32 = 0.3;
 /// An end whose rest lies this near the lowest end's, as a share of the model's height, is a foot.
 const LOW: f32 = 0.15;
+
+/// Where a foot stands: the middle of one that lies flat. A hoof is under a shin that leans as it
+/// is walked over: where it stands is its end.
+fn stands(a: Vec3, b: Vec3) -> Vec3 {
+    let upright = (a.y - b.y).abs() > 0.7 * a.distance(b);
+    if !upright { a.midpoint(b) } else if a.y < b.y { a } else { b }
+}
 
 /// What is remembered of one character from the frame before.
 #[derive(Default)]
@@ -50,7 +58,8 @@ impl Watch {
             let thing = &world.things[body.thing];
             let turns: Vec<Quat> =
                 body.parts.iter().map(|p| thing.bones.get(p.bone).map_or(Quat::IDENTITY, |m| m.to_scale_rotation_translation().1)).collect();
-            let (_, stood, at) = model_of(world, body.thing).to_scale_rotation_translation();
+            let model = model_of(world, body.thing);
+            let (_, stood, at) = model.to_scale_rotation_translation();
             let was = self.gaits.remove(body.name).filter(|g| g.turns.len() == turns.len() && g.at.distance(at) < 0.4);
             let fresh = was.is_none();
             let mut gait = was.unwrap_or_default();
@@ -79,22 +88,23 @@ impl Watch {
             let foot = ends
                 .iter()
                 .filter(|&&i| low(i) < bottom + LOW * (top - bottom))
-                // a hoof is under a shin that leans as it is walked over: where it stands is its end
-                .filter_map(|&i| {
-                    let (a, b, _) = body.at[i]?;
-                    let upright = (a.y - b.y).abs() > 0.7 * a.distance(b);
-                    Some((i, if !upright { a.midpoint(b) } else if a.y < b.y { a } else { b }))
-                })
+                .filter_map(|&i| body.at[i].map(|(a, b, _)| (i, stands(a, b))))
                 .min_by(|a, b| a.1.y.total_cmp(&b.1.y));
             if let (false, Some((i, here)), Some((before, there))) = (fresh, foot, gait.foot)
                 && i == before
                 // (one off their feet slides, and is meant to)
                 && world.tumbling(body.name).is_none()
                 && (here.y - there.y).abs() < STILL * DT
+                // and only a foot that is down: in a run both are in the air for a time, and the lower
+                // one hangs still there as it swings. Down is as high as it is made to stand, over the
+                // floor the body is on or a step under the foot
+                && here.y - world.floor_below(here + Vec3::Y * STEP).map_or(at.y, |y| y.max(at.y))
+                    < stands(model.transform_point3(body.parts[i].a), model.transform_point3(body.parts[i].b)).y - at.y + LIFTED
             {
                 let went = Vec3::new(at.x - gait.at.x, 0.0, at.z - gait.at.z).length();
                 // only what goes somewhere: a shifting of the weight is no walk
-                if went > 0.2 * DT {
+                // and no climber, whose lowest foot may be the one that reaches
+                if went > 0.2 * DT && world.climbing(body.name).is_none() {
                     gait.went += went;
                     gait.slid += Vec3::new(here.x - there.x, 0.0, here.z - there.z).length();
                 }

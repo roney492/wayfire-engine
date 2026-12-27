@@ -18,13 +18,23 @@ pub struct Front {
     pub icon: fn(u32) -> Vec<u8>,
     /// The big words under the icon on the splash.
     pub name: String,
+    /// A picture of the game's name, as the bytes of a PNG that is clear where nothing is drawn
+    /// (`Some(include_bytes!("name.png"))`): the splash shows it, still and alone, in place of the icon,
+    /// the big words and the stars, glow and ring that go with them.
+    pub wordmark: Option<&'static [u8]>,
     /// The small words at its foot, beside the engine's mark; empty for neither.
     pub note: String,
 }
 
 impl Default for Front {
     fn default() -> Front {
-        Front { title: "Wayfire Engine".into(), icon: logo, name: "Wayfire Engine".into(), note: "made with Wayfire Engine".into() }
+        Front {
+            title: "Wayfire Engine".into(),
+            icon: logo,
+            name: "Wayfire Engine".into(),
+            wordmark: None,
+            note: "made with Wayfire Engine".into(),
+        }
     }
 }
 
@@ -143,6 +153,8 @@ const GROUND: [f32; 4] = [0.039, 0.055, 0.09, 1.0];
 /// Sides of the icon and of the engine's mark at the foot, in units of a screen 720 high.
 const ICON: f32 = 200.0;
 const MARK: f32 = 26.0;
+/// What a game's own picture of its name is fitted into.
+const WORDMARK: Vec2 = Vec2::new(640.0, 320.0);
 
 /// What the splash says is being done, and how far along the bar that work can bring it.
 pub(crate) const STAGES: [(&str, f32); 2] = [("Building the world", 0.7), ("Getting the picture ready", 0.97)];
@@ -169,6 +181,7 @@ pub(crate) struct Moment {
 /// The splash's pictures, made once for a window `height` pixels high and then only moved.
 pub(crate) struct Art {
     icon: Arc<RgbaImage>,
+    wordmark: Option<Arc<RgbaImage>>,
     /// The engine's own icon with its cursor out, so that the cursor can blink.
     unlit: Option<Arc<RgbaImage>>,
     mark: Option<Arc<RgbaImage>>,
@@ -205,7 +218,13 @@ impl Art {
         let own = (front.icon)(64) == logo(64);
         let (side, corner) = outline(&icon);
         let units = ICON / n as f32;
+        // one that cannot be read leaves the icon and the words
+        let wordmark = front.wordmark.and_then(|file| {
+            let picture = image::load_from_memory(file).inspect_err(|e| eprintln!("wordmark: {e}"));
+            picture.ok().map(|p| Arc::new(p.into_rgba8()))
+        });
         Art {
+            wordmark,
             accent: accent(&icon),
             side: side * units,
             corner: corner * units,
@@ -274,6 +293,23 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
         world.draw_rect(Vec2::new(0.0, 500.0 + 10.0 * i as f32), Vec2::new(screen.x, 10.0), [r, g, b, 0.11 * share * share]);
     }
 
+    match &art.wordmark {
+        Some(picture) => {
+            let own = Vec2::new(picture.width() as f32, picture.height() as f32);
+            let size = own * (WORDMARK.x / own.x).min(WORDMARK.y / own.y);
+            world.draw_picture(picture.clone(), Vec2::new(middle, 310.0) - size * 0.5, size);
+        }
+        None => emblem(world, front, art, at),
+    }
+    progress_and_note(world, front, art, at);
+    world.hud.fade(at.solid);
+}
+
+/// The splash of a game with no picture of its name: its icon among stars, and the name in letters.
+fn emblem(world: &mut World, front: &Front, art: &Art, at: Moment) {
+    let screen = world.screen();
+    let middle = screen.x * 0.5;
+    let [r, g, b] = art.accent;
     // the icon settles into place, and then rides gently
     let come = 1.0 - (1.0 - (at.t / 0.45).clamp(0.0, 1.0)).powi(3);
     let centre = Vec2::new(middle, 250.0 + 3.0 * (at.t * 1.6).sin());
@@ -331,7 +367,12 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
     spaced(world, &front.name, Vec2::new(from, 404.0), 70.0, 9.0, [0.0, 0.0, 0.0, 0.5]);
     spaced(world, &front.name, Vec2::new(from, 400.0), 70.0, 9.0, [1.0; 4]);
     world.draw_round_rect(Vec2::new(middle - 26.0, 496.0), Vec2::new(52.0, 3.0), 1.5, [r, g, b, 0.9]);
+}
 
+/// The foot of the splash: the bar, what is being done, and the note beside the engine's mark.
+fn progress_and_note(world: &mut World, front: &Front, art: &Art, at: Moment) {
+    let middle = world.screen().x * 0.5;
+    let [r, g, b] = art.accent;
     // the bar: a soft glint runs along what is filled, and its head shines
     let (left, long, high) = (middle - 180.0, 360.0, 6.0);
     let filled = (long * at.done.clamp(0.0, 1.0)).max(high);
@@ -370,7 +411,6 @@ pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
         let from = Vec2::new(left + MARK + 10.0, 646.0 + (MARK - taken.y) * 0.5);
         world.draw_text(&front.note, from, 22.0, [0.7, 0.74, 0.84, 1.0]);
     }
-    world.hud.fade(at.solid);
 }
 
 impl Front {
@@ -460,6 +500,35 @@ mod tests {
                 picture.save(folder.join(format!("splash-{t}.png"))).expect("the splash");
             }
             half.save(folder.join("splash-fade.png")).expect("the splash");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_games_own_picture_of_its_name_stands_still_and_alone() {
+        // a white oblong for a name: 3 by 1, so fitted to 640 wide
+        let mut file = std::io::Cursor::new(Vec::new());
+        RgbaImage::from_pixel(300, 100, image::Rgba([255; 4])).write_to(&mut file, image::ImageFormat::Png).expect("a PNG");
+        let front = Front { wordmark: Some(file.into_inner().leak()), ..Front::default() };
+        let mut renderer = Renderer::offscreen();
+        // a screen 720 high, so that a unit is a pixel
+        let [first, later] = [0.5, 2.0].map(|t| {
+            let mut picture = RgbaImage::new(1280, 720);
+            front.splash_over(&mut renderer, &mut picture, Moment { t, done: 0.5, doing: STAGES[0].0, solid: 1.0 });
+            picture
+        });
+        // round (640, 310), down to the bar
+        let (across, down) = (320..960, 204..416);
+        for y in 0..520 {
+            for x in 0..1280 {
+                let pixel = first.get_pixel(x, y);
+                assert_eq!(pixel, later.get_pixel(x, y), "it stands still at {x} {y}");
+                if across.contains(&x) && down.contains(&y) {
+                    assert_eq!(pixel.0, [255; 4], "the name at {x} {y}");
+                } else if !(319..961).contains(&x) || !(203..417).contains(&y) {
+                    assert_eq!(pixel, first.get_pixel(3, y), "nothing round it at {x} {y}");
+                }
+            }
         }
     }
 

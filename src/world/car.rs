@@ -645,7 +645,9 @@ impl World {
         let near = self.cars.list.iter().filter(|c| c.seats[0].is_none()).filter_map(|c| {
             let at = self.physics.bodies[c.body].position().inverse_transform_point(feet);
             let off = Vec2::new((at.x.abs() - 0.96).max(0.0), (at.z.abs() - 2.2).max(0.0)).length();
-            (off < 1.1 && at.y.abs() < 2.2).then_some((c, off))
+            // (a door that stands open has them stand further off)
+            let reach = if c.held_open.contains(&true) { 1.5 } else { 1.1 };
+            (off < reach && at.y.abs() < 2.2).then_some((c, off))
         });
         near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(c, _)| c.name.as_str())
     }
@@ -659,8 +661,11 @@ impl World {
             let at = self.physics.bodies[c.body].position().inverse_transform_point(feet);
             (0..5).filter(move |_| at.y.abs() < 2.2).map(move |d| {
                 let middle = match model::DOORS.get(d) {
-                    // by its handle, near its back edge
-                    Some(&(side, _, back)) => Vec2::new(side * model::HALF, back + 0.14),
+                    // by its handle, near its back edge, wherever it has swung to
+                    Some(&(side, front, back)) => {
+                        let handle = model::hinge(d) + Quat::from_rotation_y(-side * c.doors[d] * SWING) * Vec3::Z * (back + 0.14 - front);
+                        Vec2::new(handle.x, handle.z)
+                    }
                     None => Vec2::new(0.0, -2.3),
                 };
                 (c, d, Vec2::new(at.x, at.z).distance(middle))
@@ -1534,6 +1539,7 @@ impl World {
         }
         for i in 0..self.cars.list.len() {
             self.doors_and_lights(i);
+            self.keep_off_doors(i);
             self.car_harm(i);
             self.crashed(i);
             self.car_sounds(i);

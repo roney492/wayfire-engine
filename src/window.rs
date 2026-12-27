@@ -36,8 +36,8 @@ const FADE: f32 = 0.3;
 const NOTE: f32 = 4.0;
 
 /// The time the world still has to move after a picture that took `elapsed` more.
-fn owing(owed: f32, elapsed: f32, most: u32) -> f32 {
-    (owed + elapsed).min(most.max(1) as f32 * DT)
+fn owing(owed: f32, elapsed: f32, speed: f32, most: u32) -> f32 {
+    (owed + elapsed * speed.max(0.0)).min(most.max(1) as f32 * DT)
 }
 
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
@@ -523,12 +523,15 @@ impl App {
         // the world always moves in whole frames of 1/60 s, whatever the screen does; with no screen
         // it moves one to a picture
         self.owed = match screen.window {
-            Some(_) => owing(self.owed, self.last.elapsed().as_secs_f32(), self.world.most_steps),
+            Some(_) => owing(self.owed, self.last.elapsed().as_secs_f32(), self.world.speed, self.world.most_steps),
             None => DT,
         };
         let took = self.last.elapsed().as_secs_f32();
         self.pace += (took - self.pace) * if self.drawn < 20 { 0.5 } else { 0.05 };
         self.last = Instant::now();
+        if screen.window.is_some() {
+            self.world.frame_seconds = self.pace;
+        }
         while self.owed >= DT && !self.world.quitting {
             self.world.step(&Input::default());
             self.owed -= DT;
@@ -1171,8 +1174,11 @@ mod tests {
 
     #[test]
     fn a_slow_picture_owes_no_more_than_so_many_steps() {
-        assert_eq!(owing(0.0, 1.0, 4), 4.0 * DT);
-        assert_eq!(owing(0.0, 0.01, 4), 0.01);
-        assert_eq!(owing(DT, DT, 15), 2.0 * DT);
+        assert_eq!(owing(0.0, 1.0, 1.0, 4), 4.0 * DT);
+        assert_eq!(owing(0.0, 0.01, 1.0, 4), 0.01);
+        assert_eq!(owing(DT, DT, 1.0, 15), 2.0 * DT);
+        // a world at twice the speed owes twice the steps, and no more than it may
+        assert_eq!(owing(0.0, DT, 2.0, 15), 2.0 * DT);
+        assert_eq!(owing(0.0, 1.0, 2.0, 4), 4.0 * DT);
     }
 }

@@ -153,6 +153,23 @@ impl World {
         }
     }
 
+    /// Take out for good the batch `add_batch` gave this number and every one added after it, as a
+    /// game does with a whole map's to lay another. Their numbers are given again. What was solid of
+    /// them is the game's to take, with `remove_solid`; the meshes stay, to be drawn again.
+    pub fn drop_batches_from(&mut self, first: usize) {
+        if first >= self.batches.len() {
+            return;
+        }
+        self.batches.truncate(first);
+        // the fires' batches come at the first burn: if they went too, the next burn makes them anew
+        self.fires.drawn &= self.batches.iter().any(|b| b.name == crate::fire::BATCHES[0]);
+        self.scenery.changed.retain(|&(batch, _), _| batch < first);
+        self.scenery.swayed.retain(|&(batch, _)| batch < first);
+        // as many batches may come again: who files them by place is to do it anew
+        self.scenery.version += 1;
+        self.still += 1;
+    }
+
     /// Take away for good what `add_solid` gave.
     pub fn remove_solid(&mut self, solid: Solid) {
         self.wake_against(solid.0);
@@ -338,6 +355,31 @@ mod tests {
 
     fn steps(world: &mut World, count: usize) {
         (0..count).for_each(|_| world.step(&Input::default()));
+    }
+
+    #[test]
+    fn a_maps_batches_and_ground_make_way_for_anothers() {
+        let mut world = flat();
+        let (first, _) = posts(&mut world);
+        let (batch, solids) = posts(&mut world);
+        world.set_instance(batch, 0, Mat4::ZERO);
+        // a fire's batches come after the map's, and go with them
+        let burn = |world: &mut World| world.set_fire("camp", crate::Fire::at(Vec3::ZERO, 1.0, 1.0));
+        burn(&mut world);
+        let (grounds, colliders) = (world.things.len(), world.physics.colliders.len());
+        world.drop_batches_from(batch);
+        burn(&mut world);
+        assert!(world.batches.iter().any(|b| b.name == crate::fire::BATCHES[0]), "it burns again");
+        world.drop_batches_from(batch);
+        solids.into_iter().for_each(|solid| world.remove_solid(solid));
+        world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 3.0));
+        assert!(world.instance(batch, 0).is_none() && world.instance(first, 0).is_some());
+        assert!(world.scenery.changed.is_empty());
+        assert_eq!((world.things.len(), world.physics.colliders.len()), (grounds, colliders - 2));
+        assert_eq!(world.height_at(0.0, 0.0), Some(3.0));
+        // the numbers are given again
+        assert_eq!(posts(&mut world).0, batch);
+        steps(&mut world, 2);
     }
 
     #[test]

@@ -43,7 +43,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; buttons, toggles and sliders for mouse and gamepad; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, light that comes off what it falls on (into a room by its door and windows, off its floor and walls, up under a porch), glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
@@ -71,7 +71,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/make-a-model` | make a prop as a text file, check it and look at it |
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/port-a-godot-game` | bring a Godot game over to Wayfire |
-| `/measure` | memory and frame cost against the scoreboard |
+| `/measure` | memory and frame cost of a release build |
 | `/hunt-bugs` | look for bugs nobody has reported, by random play that a watcher follows |
 
 ## As a Claude Code plugin
@@ -156,7 +156,9 @@ It needs the Android SDK with an NDK, a JDK, and `rustup target add aarch64-linu
 library says where it starts, `wayfire_engine::android_main!(build);`, and `Cargo.toml` what is
 packed; see the top of `cli/src/apk.rs`. A finger is the mouse, `touches()` gives all of them, and the
 back button is `Escape`. `--emulator` makes one for an x86_64 emulator instead. It makes an APK, not
-the bundle (`.aab`) that Google Play asks of a new app.
+the bundle (`.aab`) that Google Play asks of a new app. A store also takes only libraries made for 16 KB
+memory pages: with `--keystore` the build fails on one that is not. NDK r28 and newer have them so;
+`WAYFIRE_LIBCXX` names a `libc++_shared.so` to pack in place of an older NDK's.
 
 ## Tests that answer in text
 
@@ -312,9 +314,12 @@ use wayfire_engine::{Front, run_with};
 
 // `icon(n)` gives n x n RGBA pixels; `wayfire_engine::logo` is the engine's own, and the default
 // `note` is the small line at the foot: "made with Wayfire Engine" unless you say otherwise, or empty for none
-let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into() };
+let front = Front { title: "My game".into(), icon: my_icon, name: "MY GAME".into(), note: "a game by me".into(), ..Front::default() };
 run_with(front, || build_the_world());
 ```
+
+A game with its own lettering gives `wordmark: Some(include_bytes!("name.png"))`, a picture that is clear
+where nothing is drawn: the splash then shows it, still and alone, in place of the icon and the big words.
 
 So that no console window opens with the game on Windows, put
 `#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]` at the top of `main.rs`. What the game
@@ -363,6 +368,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
 | `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
 | `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |
+| `hit_stop(&["player", "anna"], seconds)`, `stopped("anna")`, `nudge_camera(way)` | a blow lands: both stop where they met for a few frames, a knock waits until then, and the camera gives with it |
 | `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
 | `aim()`, `camera.aside = 0.6`, `camera.zoom = 4.0` | where the camera is and looks; stand it over a shoulder, or look through a sight. A script line `aim anna.Head` turns it onto something |
 | `shoot("player", from, way, reach)`, `shot_lands(&hit, power)` | what a shot meets first (name, body part, point, material, water), then what that does: marks and holes by material, chips, sparks, splashes, sounds, a push |
@@ -383,6 +389,11 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive, with its own model (`src/world/car/car.glb`, remade by `gen.mjs` beside it) and your paint: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck; `tumble(&hit.what, hit.throw)` throws one it met at speed (`tumble_from` one who was lying); nobody is ever left inside a moving car |
+| `tumble("anna", velocity)`, `tumble_struck("anna", velocity, at)`, `tumbling("anna")` | off their feet, thrown at that speed or struck at a point: whoever has a skeleton falls limb by limb, bent no further than people's and animals' joints bend, against the ground, walls, trees, cars and each other. How the limbs lie is `skin.limp(&world, "anna")` for the game to draw. Nothing to set up: the bones' names tell what each part is |
+| `get_up("anna", to, seconds)`, `rising("anna")` | up again from however they lie, with no jump, into the pose the game gives next |
+| `flinch("anna", velocity, at)`, `faint("anna")` | one on their feet gives to a blow and comes back; one off their feet stops bracing |
+| `hold_limp("anna", &holds)` | hands on one who is limp: those places go where the hands go and all the rest hangs; called each step until they are let go |
+| `ragdolls = 24` | the most bodies the physics moves limb by limb at once, nearest the camera first; the rest play a fall and lie |
 | `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
 | `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
 | `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
@@ -401,6 +412,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
+| `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
 | `fullscreen = true` | fill the screen with the window |
@@ -436,26 +448,39 @@ moved or removed. Its edge is a wall to walkers; one put past it falls.
 Draw again in every step: what is not drawn is gone. Places and sizes are on a screen **720 units high**, from
 its left top corner, and as wide as the window's shape makes it (`screen()`, 1280 in a script), so a layout
 holds at any window size. Colours are red, green, blue and how solid, 0 to 1. Later calls draw on top. A text's
-`size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own. There are no widgets: a button is a rectangle, a text
-and a test of where the pointer is.
+`size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own.
+
+There are three widgets: a button, a toggle and a slider (from 0 to 1). Call them in each step, as you draw, and say
+where each goes: there is no layout. A click or a tap works them. While `free_mouse` is true a gamepad does too: the
+d-pad or left stick moves the pick in the order they are drawn, `PadSouth` chooses, and left and right move a slider
+(the arrow keys and `Enter` do the same). The press that chose one is not held afterwards, so closing a menu with
+`PadSouth` does not jump. There are no text fields or scrolling lists.
 
 ```rust
 world.keeps_escape = true;
-let (mut paused, health) = (false, 73.0);
+let (mut open, mut music, mut volume, health) = (false, true, 1.0, 73.0);
 world.on_step(move |world| {
     if world.pressed("Escape") || world.pressed("PadStart") {
-        paused = !paused;
-        (world.free_mouse, world.paused) = (paused, paused);
+        open = !open;
+        (world.free_mouse, world.paused) = (open, open);
     }
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(300.0, 14.0), [0.0, 0.0, 0.0, 0.5]);
     world.draw_rect(Vec2::new(24.0, 24.0), Vec2::new(3.0 * health, 14.0), [0.9, 0.3, 0.25, 1.0]);
-    if paused {
-        let size = world.text_size("Quit", 32.0);
+    if open {
+        let size = Vec2::new(360.0, 48.0);
         let at = (world.screen() - size) * 0.5;
-        let over = world.mouse().is_some_and(|m| m.cmpge(at).all() && m.cmplt(at + size).all());
-        let color = if over { [1.0, 0.7, 0.3, 1.0] } else { [1.0; 4] };
-        world.draw_text("Quit", at, 32.0, color);
-        if over && world.pressed("MouseLeft") || world.pressed("PadSouth") {
+        let below = |n: f32| at + Vec2::new(0.0, 60.0 * n);
+        if world.button("Resume", below(0.0), size) {
+            open = false;
+            (world.free_mouse, world.paused) = (false, false);
+        }
+        if world.toggle("Music", &mut music, below(1.0), size) {
+            world.audio.volumes.music = if music { 1.0 } else { 0.0 };
+        }
+        if world.slider("Volume", &mut volume, below(2.0), size) {
+            world.audio.volumes.all = volume;
+        }
+        if world.button("Quit", below(3.0), size) {
             world.quit();
         }
     }
@@ -494,7 +519,7 @@ audio.music = Some(Music::new("tunes", 0.4)); // first after a minute, then with
 | `cues.reach(world, t, at, volume)` | `Cues::new([(0.4, "chop")])` plays its sounds as an animation comes to their moments |
 | `play_varied("chop", at, volume)` | never the same file twice running, and a little different in pitch and loudness each time |
 
-None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV files.
+None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV, Ogg Vorbis or MP3 files.
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows, and a ♥ drawn for it. A character it
 lacks shows as a box.
@@ -527,30 +552,18 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 
-The goal is to match and then beat Godot and Unreal, one measured row at a time. It is still a young engine:
-behind both on lighting, animation, menus, editor and platforms.
-
-The valley above, on a GTX 1650:
+It is a young engine. The valley above, on a GTX 1650:
 
 | | |
 |---|---|
 | Game in a window, 1280x720 | 60 frames a second (the screen's limit), about 900 MB committed |
 | Drawn at the start | about 1.2 million triangles, 13-17 ms a frame at 1280x720 (`stats`, 4 samples a pixel) |
 | Physics test, nothing drawn | 140 MB committed (27 December) |
-
-Against Godot 4.6.3 on the engine's first, plain scene (ground, six crates, one sun), before the scenery:
-
-| Committed memory | Wayfire | Godot |
-|---|---|---|
-| Physics test, no window (27 December) | 90 MB | 363 MB |
-| Game in a window (25 December) | 424 MB | 883 MB or more |
-
-Godot has not been measured on the full valley, so the first table is not a comparison. The whole list,
-losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 
 ## Next
 
@@ -565,7 +578,9 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Doors on hinges, lamps indoors and glass
 - [x] Day and night, routes round walls, and many posed characters on the graphics card
 - [x] Light that comes off what it falls on
-- [ ] Ragdolls and other joints
+- [x] Buttons, toggles and sliders, by mouse and gamepad
+- [x] Ragdolls
+- [ ] Other joints for a game to make, such as a rope or a chain
 
 ## License
 

@@ -11,6 +11,7 @@ text script with no window and answers in text.
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet
+- `src/world/impact.rs` a blow between two bodies: both stop for a moment and the camera is nudged
 - `src/world/stand.rs` soles put on what is under them, in any pose
 - `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
@@ -36,7 +37,7 @@ text script with no window and answers in text.
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `examples/rts` two sides of soldiers seen from above, to time a crowd in; `rts.txt` and `bench.txt` its scripts
 - `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with
-- `bench/` memory measurement and the Godot comparison scene; `SCOREBOARD.md` the results
+- `bench/` memory measurement and the Godot comparison scene
 
 ## Commands
 

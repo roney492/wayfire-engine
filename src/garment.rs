@@ -63,12 +63,14 @@ impl Mesh {
         for v in &self.vertices {
             *normals.entry(place(v)).or_default() += Vec3::from_array(v.normal);
         }
+        // looked up once, and not again for every layer
+        let normals: Vec<[f32; 3]> =
+            self.vertices.iter().map(|v| normals[&place(v)].normalize_or(Vec3::from_array(v.normal)).to_array()).collect();
         let mut made = Mesh::new(Vec::new(), Vec::new(), None);
         for layer in layers {
             let mut at = vec![None; self.vertices.len()];
-            for ((v, pulled), at) in self.vertices.iter().zip(&self.pulled).zip(&mut at) {
+            for (((v, &normal), pulled), at) in self.vertices.iter().zip(&normals).zip(&self.pulled).zip(&mut at) {
                 let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);
-                let normal = normals[&place(v)].normalize_or(Vec3::from_array(v.normal)).to_array();
                 // every vertex is asked after, but none is cut from loose hair, and clothes do not swing
                 if let Some(worn) = layer(Vertex { normal, ..*v }, pulled.bones[most] as usize)
                     && pulled.hair <= 0.25

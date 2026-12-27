@@ -833,8 +833,9 @@ impl World {
             let mut at = *self.physics.bodies[bodies[i]].position();
             let mut push = Vec3::ZERO;
             for &(a, b, r) in &doll.flesh[i] {
-                let still = |_: ColliderHandle, c: &Collider| {
-                    Some(c.user_data as usize) != self.ground && c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed())
+                // (nor is somebody who stands there a wall)
+                let still = |h: ColliderHandle, c: &Collider| {
+                    Some(c.user_data as usize) != self.ground && !self.is_walker(h) && c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed())
                 };
                 let filter = QueryFilter::default().groups(car::keep::living_groups()).exclude_sensors().predicate(&still);
                 // along the bone, from the side that the link above is on

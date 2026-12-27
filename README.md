@@ -379,6 +379,11 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive, with its own model (`src/world/car/car.glb`, remade by `gen.mjs` beside it) and your paint: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck; `tumble(&hit.what, hit.throw)` throws one it met at speed (`tumble_from` one who was lying); nobody is ever left inside a moving car |
+| `tumble("anna", velocity)`, `tumble_struck("anna", velocity, at)`, `tumbling("anna")` | off their feet, thrown at that speed or struck at a point: whoever has a skeleton falls limb by limb, bent no further than people's and animals' joints bend, against the ground, walls, trees, cars and each other. How the limbs lie is `skin.limp(&world, "anna")` for the game to draw. Nothing to set up: the bones' names tell what each part is |
+| `get_up("anna", to, seconds)`, `rising("anna")` | up again from however they lie, with no jump, into the pose the game gives next |
+| `flinch("anna", velocity, at)`, `faint("anna")` | one on their feet gives to a blow and comes back; one off their feet stops bracing |
+| `hold_limp("anna", &holds)` | hands on one who is limp: those places go where the hands go and all the rest hangs; called each step until they are let go |
+| `ragdolls = 24` | the most bodies the physics moves limb by limb at once, nearest the camera first; the rest play a fall and lie |
 | `car_near("player")`, `get_in("car", "player")`, `get_out("player")`, `seat("player")` | a way in of the game's own, and where to draw the driver |
 | `ride("car", "anna")`, `riders("car")` | put others in the free seats; `seat("anna")` says where each sits |
 | `open_door("car", "fl", true)`, `door_near("player")` | hold a door (`fl`, `fr`, `rl`, `rr`, `back`) open or let it shut, and which one somebody stands by |
@@ -523,7 +528,8 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.ragdoll` 1 while limp, `anna.still` seconds at rest, `anna.apart` metres the joints are off, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 ## Where it stands
 

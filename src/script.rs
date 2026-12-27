@@ -50,6 +50,9 @@ pub(crate) enum Step {
     Expect { line: usize, name: String, op: String, value: f32 },
     /// A thing put somewhere, turned so; and that turn as a yaw, for the player's camera.
     Put { line: usize, name: String, at: Vec3, turned: Quat, yaw: f32 },
+    /// Somebody stood so far from another and facing them, so far round from the way that one faces, or
+    /// from where the head is of one who lies.
+    PutBy { line: usize, name: String, by: String, round: f32, far: f32 },
     /// The hour of the day, from now on.
     Hour(f32),
     /// Something for the game to know at its next step, by name.
@@ -216,6 +219,9 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["wheel", notches] => {
                 steps.push(Step::Wheel(number(notches)?));
                 Step::Play(Input::default(), Vec::new(), 1)
+            }
+            ["put", name, "by", by, round, far] => {
+                Step::PutBy { line: line_number, name: name.to_string(), by: by.to_string(), round: number(round)?.to_radians(), far: number(far)? }
             }
             ["put", name, x, y, z, turn @ ..] if turn.len() <= 1 => {
                 let at = Vec3::new(number(x)?, number(y)?, number(z)?);
@@ -460,6 +466,12 @@ mod tests {
         assert_eq!(super::run_script(world, script), 0);
         assert!(super::parse("put a 1 2").is_err() && super::parse("put a 1 2 3 4 5").is_err());
         assert_eq!(super::run_script(World::new(), "put nobody 0 0 0"), 2);
+        // and beside somebody, facing them: on the right of one who faces +Z is -X
+        let mut two = World::new();
+        two.add_player(Vec3::ZERO, 0.0);
+        two.add_walker("anna", Vec3::new(3.0, 0.0, 1.0), 0.0);
+        assert_eq!(super::run_script(two, "put player by anna -90 2\nexpect x 1\nexpect z 1\nprint"), 0);
+        assert_eq!(super::run_script(World::new(), "put player by nobody 0 1"), 2);
     }
 
     /// A menu as a game would write one, worked by keys, pad, stick, wheel and mouse.
@@ -801,6 +813,26 @@ fn play_noting(
                 // the camera goes round with the player, so that `forward` is the way they face
                 if name == "player" {
                     world.camera.yaw = *yaw;
+                }
+            }
+            Step::PutBy { line, name, by, round, far } => {
+                let lies = world.tumbling(by).map(|t| (t.at.translation, t.at.rotation * Vec3::Y));
+                let there = lies.or_else(|| world.walker_motion(by).map(|m| (m.feet, Quat::from_rotation_y(m.facing) * Vec3::Z)));
+                let Some((middle, ahead)) = there else {
+                    complain!("line {line}: nobody named {by} to put {name} by");
+                    return 2;
+                };
+                let way = Quat::from_rotation_y(*round) * ahead.with_y(0.0).normalize_or(Vec3::Z);
+                let at = middle + way * *far;
+                let at = at.with_y(world.floor_below(at + Vec3::Y * 0.7).unwrap_or(middle.y));
+                let yaw = (-way.x).atan2(-way.z);
+                if !world.move_thing(name, Pose::from_parts(at, Quat::from_rotation_y(yaw))) {
+                    complain!("line {line}: nothing to move named {name}");
+                    return 2;
+                }
+                watch.jumped();
+                if name == "player" {
+                    world.camera.yaw = yaw;
                 }
             }
             Step::Hour(hour) => world.hour = Some(*hour),

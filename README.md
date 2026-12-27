@@ -405,7 +405,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `terrain.lay_road(&Road::dirt(points), water)`, `Road::gravel(points)` | before `set_terrain`: a road levelled into the ground so a car runs smoothly, painted as ruts or gravel, bridged over water, free of grass; a car grips it better |
 | `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
-| `pin`, `set_solid`, `place_thing`, `room_at` | hold a loose thing, let things through one, move only what is drawn, ask if someone fits |
+| `pin`, `set_solid`, `place_thing`, `set_hidden`, `room_at` | hold a loose thing, let things through one, move only what is drawn, stop drawing one that keeps its pose, ask if someone fits |
 | `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |

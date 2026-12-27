@@ -113,7 +113,7 @@ impl Watch {
     /// The middle of a thing as drawn; none if it is put away.
     fn middle(&mut self, world: &World, thing: usize) -> Option<(Vec3, Vec3)> {
         let model = model_of(world, thing);
-        let thin = [model.x_axis, model.y_axis, model.z_axis].iter().any(|a| a.truncate().length() < 1e-4);
+        let thin = world.things[thing].hidden || [model.x_axis, model.y_axis, model.z_axis].iter().any(|a| a.truncate().length() < 1e-4);
         (!thin).then(|| {
             let (low, high) = self.solids.takes_up(world, world.things[thing].mesh, model);
             ((low + high) * 0.5, high - low)
@@ -210,6 +210,7 @@ impl Watch {
                 && !matches!(t.look, Look::Ground | Look::Water | Look::Falls)
                 && !world.is_person(t.body)
                 && world.meshes[t.mesh].parts.is_empty()
+                && !super::elsewhere(world, t)
         });
         let mut near: Vec<(usize, Mat4)> = things.map(|(i, t)| (t.mesh, model_of(world, i))).collect();
         let (from, to) = (low - UNDER, high + UNDER);
@@ -265,6 +266,7 @@ impl Watch {
                 || thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water | Look::Foliage)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()
+                || super::elsewhere(world, thing)
             {
                 continue;
             }

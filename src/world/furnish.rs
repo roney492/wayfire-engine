@@ -72,7 +72,7 @@ impl World {
         let (middle, size) = ((low + high) * 0.5, (high - low) * 0.5);
         let shape = ColliderBuilder::cuboid(size.x, size.y, size.z).translation(middle);
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(fixed_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
         let travel = OUT * (to.z - from.z);
         self.stores.push(Store { name: name.into(), shut: at, drawer: Some(body), travel, out: 0.0, open: false, moving: false, floor, half, kept: Vec::new() });
     }

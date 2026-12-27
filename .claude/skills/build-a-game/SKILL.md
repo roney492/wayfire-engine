@@ -141,6 +141,8 @@ world.on_step(|w| {
 `world.mesh(skin.mesh).garment(&[&|vertex, bone| ...])` cuts a mesh from a character's own: say where each vertex
 is in the garment (moved out along its normal, coloured), or `None`. Add it with `add_static`, and each step `skin.bend(world,
 "anna_coat", &moves)` and `place_thing` it as the body is. A scale of zero takes it off.
+To draw somebody as something else for a while (out of their coat), `set_hidden` their own thing rather than
+scaling it to nothing: its pose is kept, so the checks on their hands and rays at them still find them.
 
 ## Hair
 

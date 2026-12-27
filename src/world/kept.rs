@@ -353,6 +353,7 @@ impl World {
                 || self.gives_way(&thing.name, thing.look)
                 || self.is_person(thing.body)
                 || !self.meshes[thing.mesh].parts.is_empty()
+                || thing.hidden
                 || !thing.bones.is_empty()
                 || self.kept.who.contains_key(&thing.name)
                 || thing.name == "birds"

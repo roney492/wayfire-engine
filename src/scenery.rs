@@ -126,8 +126,13 @@ impl World {
         }
         let old = &self.meshes[id];
         let (revision, made) = (old.revision + 1, old.made + 1);
+        // ground in pieces is in the far maps however it moves; a thing only while it stays put
+        let cut_up = !old.chunks.is_empty() || !mesh.chunks.is_empty();
         self.meshes[id] = Mesh { revision, made, ..mesh };
-        self.still += 1;
+        let stays = |t: &Thing| t.mesh == id && (cut_up || !t.moved && self.physics.bodies[t.body].is_fixed());
+        if self.things.iter().any(stays) || self.batches.iter().any(|b| b.levels.iter().any(|&(mesh, _)| mesh == id)) {
+            self.still += 1;
+        }
     }
 
     /// The same for a batch's mesh at one level of detail, the nearest being 0.
@@ -224,7 +229,7 @@ impl World {
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
         let mesh = self.add_mesh(Mesh::new(Vec::new(), Vec::new(), None));
         let (name, look, local) = (name.into(), Look::Plain, Mat4::IDENTITY);
-        self.things.push(Thing { name, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
+        self.things.push(Thing { name, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
     }
 
     fn loose_body(&self, name: &str) -> Option<RigidBodyHandle> {
@@ -544,6 +549,22 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_mesh_made_anew_redraws_the_far_maps_only_if_something_that_stays_put_wears_it() {
+        let mut world = World::new();
+        let cube = || Mesh::cuboid(Vec3::ONE, [1.0; 3]);
+        let [spare, worn, fixed, copied] = [(); 4].map(|_| world.add_mesh(cube()));
+        world.add_static("coat", worn, Mat4::IDENTITY, None);
+        world.add_static("wall", fixed, Mat4::IDENTITY, None);
+        world.add_batch(Batch { name: "posts".into(), levels: vec![(copied, 100.0)], instances: vec![Mat4::IDENTITY], look: Look::Plain, shadows: true });
+        world.place_thing("coat", Mat4::from_translation(Vec3::X));
+        for (mesh, redrawn) in [(spare, 0), (worn, 0), (fixed, 1), (copied, 1)] {
+            let still = world.still;
+            world.set_mesh(mesh, cube());
+            assert_eq!(world.still - still, redrawn, "mesh {mesh}");
+        }
+    }
+
+    #[test]
     fn a_mesh_made_anew_may_have_more_corners_or_none() {
         let mut world = World::new();
         let mesh = world.add_mesh(Mesh::new(Vec::new(), Vec::new(), None));
@@ -556,6 +577,10 @@ mod tests {
         let small = seen(&world);
         world.set_mesh(mesh, Mesh::capsule(0.8, 0.8, [1.0; 3]));
         assert!(small > 100 && seen(&world) > small);
+        world.set_hidden("lump", true);
+        assert_eq!(seen(&world), 0, "a hidden thing is not drawn");
+        world.set_hidden("lump", false);
+        assert!(seen(&world) > small);
         world.set_mesh(mesh, Mesh::new(Vec::new(), Vec::new(), None));
         assert_eq!(seen(&world), 0);
     }

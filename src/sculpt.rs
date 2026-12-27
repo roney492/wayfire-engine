@@ -52,7 +52,7 @@ impl Mesh {
     /// by the bones of the pieces it lies on; give both to `Skin::new` for it to be posed.
     pub fn sculpted(pieces: &[Clay], blend: f32, cell: f32, color: impl Fn(Vec3) -> [f32; 3]) -> (Mesh, Pulls) {
         let (mut vertices, mut indices, mut pulls) = (Vec::new(), Vec::new(), Pulls::new());
-        if pieces.is_empty() || !(cell > 0.0) {
+        if pieces.is_empty() || cell.is_nan() || cell <= 0.0 {
             return (Mesh::new(vertices, indices, None), pulls);
         }
         let blend = blend.max(1e-4);

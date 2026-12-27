@@ -33,6 +33,22 @@ impl Mesh {
         what
     }
 
+    /// Where each vertex lies with the bones moved by `bones`, each by its share of those that pull
+    /// it: what is fitted to a skin must fit it as it is drawn, which by its strongest bone alone it
+    /// is not. What no bones pull lies where it is.
+    pub fn bent(&self, bones: &[Mat4]) -> Vec<Vec3> {
+        let by = |b: u16| bones.get(b as usize).copied().unwrap_or(Mat4::IDENTITY);
+        (self.vertices.iter().enumerate())
+            .map(|(i, v)| {
+                let at = Vec3::from_array(v.pos);
+                match self.pulled.get(i) {
+                    Some(p) => (0..4).map(|k| by(p.bones[k]).transform_point3(at) * p.weights[k]).sum(),
+                    None => at,
+                }
+            })
+            .collect()
+    }
+
     /// Something to wear over this mesh, as a coat over a body: add it as a thing of its own and bend
     /// it with the moves of the body (`Skin::bend`). Each of `layers` is given every vertex, as the
     /// mesh was made and with the one normal that all vertices at its place share, and the bone that
@@ -114,6 +130,16 @@ mod tests {
         // and only as the bones that are let through pull
         let on = body.lies_on(badge(), Mat4::from_translation(Vec3::ONE), &|b| b == 1);
         assert!(on.pulled.iter().all(|p| p.bones[0] == 1));
+    }
+
+    #[test]
+    fn a_bent_vertex_goes_with_every_bone_that_pulls_it() {
+        let mut body = Mesh::cuboid(Vec3::ONE, [0.5; 3]);
+        let still = body.bent(&[]);
+        assert!(body.vertices.iter().zip(&still).all(|(v, at)| at.to_array() == v.pos));
+        body.pulled = body.vertices.iter().map(|_| Pulled { bones: [0, 1, 0, 0], weights: [0.25, 0.75, 0.0, 0.0], hair: 0.0 }).collect();
+        let moved = body.bent(&[Mat4::IDENTITY, Mat4::from_translation(Vec3::X)]);
+        assert!(still.iter().zip(&moved).all(|(a, b)| b.distance(*a + Vec3::X * 0.75) < 1e-5));
     }
 
     #[test]

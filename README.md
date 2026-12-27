@@ -514,7 +514,7 @@ audio.music = Some(Music::new("tunes", 0.4)); // first after a minute, then with
 | `cues.reach(world, t, at, volume)` | `Cues::new([(0.4, "chop")])` plays its sounds as an animation comes to their moments |
 | `play_varied("chop", at, volume)` | never the same file twice running, and a little different in pitch and loudness each time |
 
-None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV files.
+None of that is in a script's `state=`, and nothing in the world can depend on it. Clips are WAV, Ogg Vorbis or MP3 files.
 
 The font is Fira Sans Medium: Latin, Greek, Cyrillic and arrows, and a ♥ drawn for it. A character it
 lacks shows as a box.

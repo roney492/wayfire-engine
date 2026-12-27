@@ -23,14 +23,14 @@ only when they say it is still their game without that.
 |---|---|
 | 2D: `Node2D`, tile maps, 2D physics | 3D only: stop |
 | Multiplayer: `@rpc`, `MultiplayerAPI`, peers | no networking |
-| Web, mobile, console or macOS builds | no export step; played only on Windows, CI builds Linux too, the rest untried |
+| Web, iOS, console or macOS builds | none. Android builds with `wayfire apk`, tried on one phone; played only on Windows, CI builds Linux too |
 | People who build levels in the editor | no editor: placing is numbers in code, each change a rebuild |
-| Ragdolls, `Joint3D`, `VehicleBody3D`, `SoftBody3D` | none; only upright hinges and `tether` (tips about a line) |
+| Ragdolls, `Joint3D`, `VehicleBody3D`, `SoftBody3D` | walkers with a skeleton fall limb by limb (`tumble`, `faint`) and `add_car` drives; no free joints (hinges and `tether` only) or soft bodies |
 | `.gdshader`, `ShaderMaterial` | no custom shaders or screen effects |
 | `AnimationTree`, blending, IK, root motion, blend shapes | none |
 | Animals or people of other sizes that walk | walkers are 1.8 m people only: move others yourself (`move_thing`, `place_thing`) |
 | `GPUParticles3D`, `Decal`, `Label3D`, `SubViewport`, `SpotLight3D` | none |
-| Glow, global illumination, reflections, graphics quality settings | none; frame rate on integrated graphics is untested |
+| Glow, reflections | none. Light does come off what it falls on, and `world.quality` sets MSAA, shadows, scale and that bounced light; frame rate on integrated graphics is untested |
 
 While Godot still runs, take references to check against:
 
@@ -113,8 +113,7 @@ Godot's physics and Rapier differ: tune weights, friction and pushes here rather
 | `.tscn` with meshes | not read: in Godot, Scene > Export As > glTF 2.0 Scene (`ShaderMaterial`s are lost). A scene built by code: port the code, or export the running tree with `GLTFDocument` |
 | PNG, JPEG, `.hdr` | load; pictures on meshes are shrunk to 1024 pixels a side |
 | WebP, EXR, TGA, SVG | convert |
-| `.wav` | loads |
-| `.ogg`, `.mp3` | convert to WAV, which is bigger |
+| `.wav`, `.ogg` (Vorbis), `.mp3` | load |
 | `.import`, `.godot/`, `.uid` | ignored: take source files, and redo scale, levels of detail and loop settings |
 
 - A character in several meshes or materials shows only one part: join them into one mesh with one picture first.

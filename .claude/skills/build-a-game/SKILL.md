@@ -248,7 +248,7 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 
 ## Sound
 
-- `add_sound(name, files)` (WAV only), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
+- `add_sound(name, files)` (WAV, Ogg Vorbis or MP3), `play(name, at, volume)`, `set_loop(name, at, volume)`; for what is heard over
   and over `play_varied`, which never takes the same file twice running and varies pitch and loudness.
 - `world.audio` holds what the engine plays by itself; the README's part on sound has the lines to start from, and
   `examples/valley/sounds.rs` a whole game's. `footsteps`: a closure from a point to `Underfoot::outdoors(sound)` or

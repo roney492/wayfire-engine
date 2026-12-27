@@ -17,6 +17,7 @@ impl Mesh {
         let mut made = Mesh::new(vertices, self.indices.clone(), self.material);
         made.pulled.clone_from(&self.pulled);
         made.parts.clone_from(&self.parts);
+        made.skeleton.clone_from(&self.skeleton);
         made.hair = self.hair;
         made
     }
@@ -34,9 +35,11 @@ mod tests {
         let mut cloth = Mesh::cuboid(Vec3::ONE, [1.0; 3]);
         let pull = |bone| Pulled { bones: [0, bone, 0, 0], weights: [0.25, 0.75, 0.0, 0.0], ..Pulled::zeroed() };
         cloth.pulled = (0..cloth.vertices.len()).map(|i| pull(u16::from(i % 2 == 0) + 1)).collect();
+        cloth.skeleton = vec![(None, Vec3::ZERO), (Some(0), Vec3::Y)];
         let red = cloth.dyed(|v, bone| if bone == 2 { [1.0, 0.0, 0.0] } else { v.color });
         assert_eq!(red.indices, cloth.indices);
         assert_eq!(red.pulled.len(), cloth.pulled.len());
+        assert_eq!(red.skeleton, cloth.skeleton, "and falls as limply");
         for (i, (now, was)) in red.vertices.iter().zip(&cloth.vertices).enumerate() {
             assert_eq!((now.pos, now.normal, now.uv), (was.pos, was.normal, was.uv));
             assert_eq!(now.color, if i % 2 == 0 { [1.0, 0.0, 0.0] } else { [1.0; 3] });

@@ -37,10 +37,12 @@ pub(crate) mod shot;
 pub(crate) mod stand;
 mod swim;
 pub use climb::{Climb, Grip};
+pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
+mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod wield;
@@ -75,6 +77,8 @@ const WAKE: u64 = 72;
 const POSED_LIMBS: usize = 14;
 /// A hard landing may overlap for a frame or two; only what lasts is reported.
 const CLIP_FRAMES: u32 = 3;
+/// The most a walker's feet push each limb of one who is limp by, newtons.
+const NUDGE: f32 = 200.0;
 /// A loose thing whose contact pushes this much harder than a frame ago, over its mass, was struck.
 /// Things put down a few centimetres up, as a stack is, settle at about 1.1.
 const HIT_SPEED: f32 = 1.3;
@@ -120,6 +124,8 @@ pub struct Mesh {
     pub(crate) pulled: Vec<Pulled>,
     /// A skinned mesh's body, a capsule to a bone, for the script watcher.
     pub(crate) parts: Vec<crate::body::Part>,
+    /// And its skeleton: the bone above each, and where its joint is at rest, in the mesh's own space.
+    pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
     /// How its hair swings, from `Skin::grow_hair`.
     pub(crate) hair: Option<crate::hair::Hair>,
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
@@ -148,7 +154,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None, lighter: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -475,6 +481,8 @@ struct Walker {
     stagger: (f32, f32, Vec3),
     /// Off their feet: `body` is a loose one meanwhile.
     tumble: Option<Tumble>,
+    /// How far under `body` the lowest of them is, while the engine has their limbs.
+    low: Option<f32>,
     /// For one out of their depth, how they are swimming.
     water: swim::Afloat,
 }
@@ -876,6 +884,12 @@ pub struct World {
     harm: damage::Harm,
     /// Things the game moves by hand that are off their feet for now.
     flung: Vec<tumble::Flung>,
+    /// Those off their feet limb by limb.
+    dolls: Vec<ragdoll::Doll>,
+    /// The most bodies off their feet that the physics moves limb by limb at once, 24 as at the start:
+    /// those nearest the camera. The rest play a fall and lie, which costs next to nothing, so a battle
+    /// can fell hundreds. One who has come to rest is not counted.
+    pub ragdolls: usize,
     /// Drawers and cupboards.
     stores: Vec<furnish::Store>,
     ladders: ladder::Ladders,
@@ -914,6 +928,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.most_steps = 15;
+        world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
         world
@@ -1140,11 +1155,13 @@ impl World {
 
     /// The limbs a held walker is solid along.
     fn held_limbs(&self, w: &Walker) -> Vec<(Vec3, Vec3, f32)> {
-        let at = *self.physics.bodies[w.body].position();
         w.limbs
             .iter()
             .filter_map(|&c| {
-                let capsule = self.physics.colliders[c].shape().as_capsule()?;
+                let limb = &self.physics.colliders[c];
+                // (each limb of one who is limp is a body)
+                let at = *self.physics.bodies[limb.parent()?].position();
+                let capsule = limb.shape().as_capsule()?;
                 Some((at.transform_point(capsule.segment.a), at.transform_point(capsule.segment.b), capsule.radius))
             })
             .collect()
@@ -1531,6 +1548,9 @@ impl World {
     /// face they are at.
     fn feet_of(&self, w: &Walker) -> Vec3 {
         let body = self.physics.bodies[w.body].translation();
+        if let Some(low) = w.low {
+            return body + Vec3::Y * low;
+        }
         let Some(n) = w.climbing else { return body - Vec3::Y * (0.9 + HOVER) };
         body - Vec3::Y * 0.6 - w.climb.map_or(n, |c| c.out) * CLEAR
     }
@@ -1578,6 +1598,8 @@ impl World {
         let body = self.physics.insert_body(body);
         let shape = ColliderBuilder::capsule_y(half, radius)
             .active_collision_types(ActiveCollisionTypes::all())
+            .collision_groups(car::keep::walking_groups())
+            .solver_groups(car::keep::stepping_groups())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
         self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default() });
@@ -1610,6 +1632,7 @@ impl World {
             loose: (0.0, Vec3::ZERO),
             stagger: (0.0, 0.0, Vec3::ZERO),
             tumble: None,
+            low: None,
             water: Default::default(),
         });
     }
@@ -1728,7 +1751,7 @@ impl World {
             match w.limbs.get(i) {
                 Some(&limb) => self.physics.colliders[limb].set_shape(shape),
                 None => {
-                    let limb = ColliderBuilder::new(shape).active_collision_types(ActiveCollisionTypes::all()).user_data(id);
+                    let limb = ColliderBuilder::new(shape).active_collision_types(ActiveCollisionTypes::all()).collision_groups(car::keep::walking_groups()).user_data(id);
                     w.limbs.push(self.physics.insert_collider(limb, Some(w.body)));
                 }
             }
@@ -1836,7 +1859,9 @@ impl World {
     }
 
     fn is_walker(&self, c: ColliderHandle) -> bool {
-        self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
+        // (told by a mark on the limbs of whoever is limp, of whom there may be hundreds)
+        let limp = self.physics.colliders.get(c).is_some_and(|c| c.user_data & ragdoll::LIMP != 0);
+        limp || self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
     }
 
     pub fn set_player_model(&mut self, mesh: usize) {
@@ -1875,7 +1900,7 @@ impl World {
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
-        if self.tumbling(name).is_some() {
+        if self.tumbling(name).is_some() || self.rising(name).is_some() {
             self.end_tumble(name);
             self.release_walker(name);
         }
@@ -2176,9 +2201,12 @@ impl World {
             self.work_stores();
             self.float();
             self.drive_cars(&input);
+            self.limbs_over();
             self.physics.step();
             self.tumbles();
+            self.limbs_go();
             self.keep_out_of_cars(false);
+            self.show_limbs();
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2202,6 +2230,7 @@ impl World {
         if !self.paused {
             // (an arm it has swung into a car since)
             self.keep_out_of_cars(true);
+            self.ease_up();
             self.swing_hair();
             self.fly();
             self.burn();
@@ -2575,10 +2604,16 @@ impl World {
                 && beside.iter().all(|(other, ..)| *other != c)
                 && inside.iter().all(|(other, _)| *other != c)
                 && (own.is_none() || collider.parent() != own)
+                && !car::keep::is_giving(collider)
         };
         let queries = self.physics.query_pipeline_with_filter(filter.predicate(&others));
         // (only wading: on dry ground the lift is left in, or a step up onto a floor is missed)
         let asked = if depth > 0.0 { desired - lift } else { desired };
+        // whoever lies in the way is stepped over, as a stair is
+        let reach = shape.compute_aabb(&pose).loosened(0.3);
+        if let Some(step) = &mut controller.autostep {
+            step.include_dynamic_bodies = queries.intersect_aabb_conservative(reach).any(|(_, c)| car::keep::is_lying(c));
+        }
         let mut moved = controller.move_shape(DT, &queries, shape.as_ref(), &pose, asked, |hit| hits.push(hit));
         moved.translation += lift;
         // what never moves is not gone any further into
@@ -2604,7 +2639,18 @@ impl World {
         // a door away: it stops against them, so its swing is put back.
         let hinges = if wish == Vec3::ZERO { self.hinges.as_slice() } else { &[] };
         let swinging: Vec<_> = hinges.iter().map(|h| (h.body, queries.bodies[h.body].angvel())).collect();
+        // (one who lies there is nudged by their feet, and no harder than legs are)
+        let around = queries.as_ref();
+        let near = around.intersect_aabb_conservative(reach).filter_map(|(_, c)| c.parent());
+        let limp = near.map(|b| (b, &queries.bodies[b])).filter(|(_, b)| b.user_data & ragdoll::LIMP != 0);
+        let limp: Vec<_> = limp.map(|(b, limb)| (b, limb.linvel(), limb.angvel())).collect();
         controller.solve_character_collision_impulses(DT, &mut queries, shape.as_ref(), 70.0, &hits);
+        for (limb, went, turned) in limp {
+            let limb = &mut queries.bodies[limb];
+            let kept = (NUDGE * DT / (limb.mass() * limb.linvel().distance(went)).max(1e-6)).min(1.0);
+            limb.set_linvel(went.lerp(limb.linvel(), kept), false);
+            limb.set_angvel(turned.lerp(limb.angvel(), kept), false);
+        }
         for (body, spin) in swinging {
             queries.bodies[body].set_angvel(spin, false);
         }
@@ -2693,7 +2739,10 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = depth_of(pair);
-            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) && !self.hugs(pair.collider1, pair.collider2) {
+            let one = |c: ColliderHandle| self.physics.colliders[c].user_data;
+            // (the limbs of one who is limp lie on one another as flesh does)
+            let own = one(pair.collider1) == one(pair.collider2) && one(pair.collider1) & ragdoll::LIMP != 0;
+            if depth > CLIP_DEPTH && !own && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) && !self.hugs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -2703,13 +2752,15 @@ impl World {
         if let (Some(ground), Some(terrain)) = (self.ground, &self.terrain) {
             for (handle, body) in self.physics.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
                 // (a thing that has gone over is not where its feet were)
-                let p = if self.tumbles_as(handle) { body.center_of_mass() } else { body.translation() };
+                let over = (body.position().rotation * Vec3::Y).y < 0.7;
+                let p = if over || self.tumbles_as(handle) { body.center_of_mass() } else { body.translation() };
                 let under = terrain.height_at(p.x, p.z) - p.y;
                 if under > CLIP_DEPTH && terrain.covers(p.x, p.z) {
                     for &c in body.colliders() {
                         let id = self.physics.colliders[c].user_data as usize;
-                        // (one buried is meant to be there)
-                        if !self.allowed("sunk", self.name(id)) {
+                        // (one buried is meant to be there; and one who is limp is looked at limb by limb)
+                        let whole = body.user_data & ragdoll::LIMP == 0 && self.limp(self.name(id)).is_some();
+                        if !whole && !self.allowed("sunk", self.name(id)) {
                             note(ground, id, under);
                         }
                     }
@@ -2846,7 +2897,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
@@ -2865,6 +2916,7 @@ impl World {
         }
         match name {
             "frame" => return Some(self.frame as f32),
+            "ragdolls" => return Some(self.limp_now() as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
             "camera.zoom" => return Some(self.camera.zoom),
             "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
@@ -2906,6 +2958,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
+            "ragdoll" | "still" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),

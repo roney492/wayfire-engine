@@ -84,8 +84,24 @@ impl World {
     /// they fall and slide as a loose body does, and shove what is loose. It ends with `move_thing`,
     /// `hold_walker` or `release_walker`. A thing that is pinned (`World::pin`), as an animal the game
     /// walks about, goes the same way in its own shape, and is pinned again by `move_thing`.
+    ///
+    /// One with a skeleton (`Skin`) falls limb by limb: each folds over what it meets as a body does,
+    /// and the engine draws it, bones and all, until it is moved, held or let go of, or gets up by
+    /// `get_up`. One who lies so already is sent on from there.
     pub fn tumble(&mut self, name: &str, velocity: Vec3) {
-        if self.tumbling(name).is_some() {
+        self.falls(name, velocity, true, None);
+    }
+
+    /// The same for one struck at a point: what was struck goes first, and the rest is pulled after it.
+    pub fn tumble_struck(&mut self, name: &str, velocity: Vec3, at: Vec3) {
+        self.falls(name, velocity, true, Some(at));
+    }
+
+    fn falls(&mut self, name: &str, velocity: Vec3, tips: bool, hit: Option<Vec3>) {
+        if self.limp(name).is_some() {
+            return self.shove_limp(name, velocity, hit);
+        }
+        if self.tumbling(name).is_some() || self.go_limp(name, velocity, tips, hit) {
             return;
         }
         if self.walker(name).is_none() {
@@ -126,8 +142,12 @@ impl World {
 
     /// The same for a walker who was not on their feet: from where `at` has the middle of them and how
     /// it is turned, as `Tumble::at`, not going over but sliding and rolling from there.
+    /// One with a skeleton goes from how it is drawn, whatever `at` says.
     pub fn tumble_from(&mut self, name: &str, at: Pose, velocity: Vec3) {
-        self.tumble(name, velocity);
+        self.falls(name, velocity, false, None);
+        if self.limp(name).is_some() {
+            return;
+        }
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else { return };
         let Some(now) = &mut w.tumble else { return };
         now.at = at;
@@ -163,17 +183,21 @@ impl World {
 
     /// How somebody off their feet is getting on; none for one who is not.
     pub fn tumbling(&self, name: &str) -> Option<Tumble> {
+        if let Some(now) = self.limp(name) {
+            return Some(now);
+        }
         let flung = || self.flung.iter().find(|f| f.name == name).map(|f| f.now);
         self.walkers.iter().find(|w| w.name == name).map_or_else(flung, |w| w.tumble)
     }
 
     /// Whether this body is off its feet.
     pub(super) fn tumbles_as(&self, body: RigidBodyHandle) -> bool {
-        self.flung.iter().any(|f| f.body == body) || self.walkers.iter().any(|w| w.body == body && w.tumble.is_some())
+        self.physics.bodies.get(body).is_some_and(|b| b.user_data & ragdoll::LIMP != 0) || self.flung.iter().any(|f| f.body == body) || self.walkers.iter().any(|w| w.body == body && w.tumble.is_some())
     }
 
     /// Off the physics' hands: upright where they are, solid nowhere until held or released.
     pub(super) fn end_tumble(&mut self, name: &str) {
+        self.end_doll(name);
         if let Some(k) = self.flung.iter().position(|f| f.name == name) {
             let body = &mut self.physics.bodies[self.flung.remove(k).body];
             body.enable_ccd(false);
@@ -219,6 +243,10 @@ impl World {
         self.flung = flung;
         for i in 0..self.walkers.len() {
             let Some(mut now) = self.walkers[i].tumble else { continue };
+            // (told by `limbs_go`)
+            if self.limp(&self.walkers[i].name).is_some() {
+                continue;
+            }
             let handle = self.walkers[i].body;
             let limbs = &self.walkers[i].limbs;
             let touches = limbs.iter().any(|&c| self.physics.contact_pairs_with(c).any(|p| p.has_any_active_contact()));

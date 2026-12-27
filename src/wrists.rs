@@ -67,6 +67,8 @@ impl Skin {
 
             let (reach, chain) = (wrist - elbow, [fore, twists[0], twists[1]]);
             let mesh = &mut world.meshes[self.mesh];
+            let back = self.by.inverse();
+            mesh.skeleton.extend(twists.map(|t| (Some(fore), back.transform_point3(self.bones[t].rest))));
             for ((v, pull), held) in self.rest.iter().zip(&mut self.pulls).zip(&mut mesh.pulled) {
                 let Some(k) = (0..4).find(|&k| pull.0[k] == fore && pull.1[k] > 0.0) else { continue };
                 let t = ((Vec3::from_array(v.pos) - elbow).dot(reach) / reach.length_squared()).clamp(0.0, 1.0);

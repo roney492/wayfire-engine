@@ -1250,10 +1250,10 @@ impl World {
             let w = &self.walkers[k];
             let middle = self.physics.bodies[w.body].translation();
             // (one held in a pose is not moved off by it, and so would be told of at every step)
-            let lies = w.held && w.tumble.is_none() && !w.limbs.is_empty();
+            let lies = w.held && w.tumble.is_none_or(|t| t.still > 0.3 && self.limp(&w.name).is_some()) && !w.limbs.is_empty();
             let round = if lies { self.spread(w, pose) } else { (middle, Vec3::splat(0.32)) };
             let told = w.loose.0 > 0.0 || w.held && self.cars.struck.get(&w.name).is_some_and(|&last| frame <= last + 30);
-            if told || w.tumble.is_some() || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
+            if told || w.tumble.is_some() && !lies || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
                 continue;
             }
             let speed = closing(middle, w.velocity);
@@ -1883,7 +1883,13 @@ mod tests {
         play(&mut world, Input::default(), 5);
         // driving off early shakes the hold, and they stay at the wheel
         assert!(world.haul_out("player", "anna"));
+        // (an arm in at the door does not move the car aside as it rolls)
+        let anna = world.walkers.iter().position(|w| w.name == "anna").unwrap();
+        world.walkers[anna].soft = vec![(Vec3::Y * 0.4, Vec3::new(-0.6, 0.3, 0.0), 0.05)];
+        let aside = get(&world, "car.x");
         play(&mut world, GO, 50);
+        world.walkers[anna].soft.clear();
+        assert!((get(&world, "car.x") - aside).abs() < 0.05, "from {aside} to {}", get(&world, "car.x"));
         assert!(get(&world, "player.driving") == 1.0 && get(&world, "player.hauled") == 0.0 && get(&world, "car.speed") > 1.0);
         play(&mut world, Input { jump: true, ..Default::default() }, 240);
         // held still, they come out bit by bit: no leap, and the car does not go

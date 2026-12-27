@@ -11,7 +11,7 @@ const STEPPED: f32 = 0.35;
 const WALL: f32 = 1.3;
 /// How far off a wall a limb is minded, and the most that one gives way in a step.
 const NEAR: f32 = 0.06;
-const GIVES: f32 = 0.06;
+const GIVES: f32 = 0.1;
 
 /// Which way along the ground a wall is, and how far a walker may still go that way: less than nothing is
 /// how far something of them is in it.

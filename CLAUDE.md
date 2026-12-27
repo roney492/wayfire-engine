@@ -7,6 +7,7 @@ text script with no window and answers in text.
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
+- `src/world/crag.rs` steep ground broken into rock, drawn, solid and in heights; `src/world/climb.rs` going up it hand over hand; `src/world/clear.rs` bodies out of it
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet

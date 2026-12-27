@@ -335,11 +335,13 @@ impl Watch {
             }
             let thing = &world.things[body.thing];
             let (mesh, model) = (&world.meshes[thing.mesh], model_of(world, body.thing));
+            // on hands and feet what is under one is the face
+            let down = world.climbing(name).map_or(-Vec3::Y, |out| -out);
             let lowest: Vec<Vec3> = shown
                 .iter()
                 .filter_map(|(part, _)| {
                     let points = bent(mesh, part.vertices.iter().copied(), model, &thing.bones);
-                    points.into_iter().min_by(|a, b| a.y.total_cmp(&b.y))
+                    points.into_iter().max_by(|a, b| a.dot(down).total_cmp(&b.dot(down)))
                 })
                 .collect();
             // carried: another body has hold of it
@@ -351,7 +353,7 @@ impl Watch {
             }
             let (low, high) = lowest.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), &p| (a.min(p), b.max(p)));
             let near = self.around(world, low, high, None);
-            if self.touching(world, &lowest, -Vec3::Y, &near, None) {
+            if self.touching(world, &lowest, down, &near, None) {
                 continue;
             }
             if self.told.insert(("float", name.into(), String::new())) {

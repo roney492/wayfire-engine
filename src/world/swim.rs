@@ -461,7 +461,7 @@ mod tests {
         for degrees in [35.0, 45.0, 55.0, 70.0] {
             let mut world = shore(degrees);
             world.move_thing("player", Pose::from_translation(Vec3::new(0.0, -1.35, 0.0)));
-            let script = "wait 60\nexpect swimming 1\nback 900\nexpect swimming 0\nexpect y > 1.8\nexpect clips 0\nexpect warnings 0";
+            let script = "wait 60\nexpect swimming 1\nback 1800\nexpect swimming 0\nexpect y > 1.8\nexpect clips 0\nexpect warnings 0";
             assert_eq!(run_script(world, script), 0, "{degrees} degrees");
             // and down it again into the water
             let script = "wait 30\nforward 900\nexpect swimming 1\nexpect depth > 1.3\nexpect clips 0\nexpect warnings 0";

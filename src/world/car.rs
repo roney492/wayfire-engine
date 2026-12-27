@@ -366,6 +366,11 @@ impl Driven {
 }
 
 impl World {
+    /// Where the cars are.
+    pub(super) fn car_spots(&self) -> Vec<Vec3> {
+        self.cars.list.iter().map(|c| self.physics.bodies[c.body].translation()).collect()
+    }
+
     /// A car standing with its wheels on `feet`, its nose the way of `yaw` (zero is +Z). Its parts
     /// are things named `name`, `name_door_fl`, `name_wheel_rr` and so on; `remove_thing(name)`
     /// takes all of it away, and `move_thing(name, ..)` moves it, by the middle of its body.

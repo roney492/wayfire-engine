@@ -429,7 +429,7 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
                 high = high.max(Vec3::from_array(v.pos));
             }
             let indices = from as u32..mesh.indices.len() as u32;
-            mesh.chunks.push(Chunk { coarse: indices.clone(), indices, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
+            mesh.chunks.push(Chunk { indices, broken: false, center: (low + high) * 0.5, radius: (high - low).length() * 0.5 });
         }
     }
     mesh

@@ -2991,7 +2991,8 @@ impl World {
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
-    /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
+    /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
+    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3071,6 +3072,9 @@ impl World {
             _ => {}
         }
         let found = found?;
+        if let Some(value) = self.skins_value(thing, axis) {
+            return Some(value);
+        }
         let body = &self.physics.bodies[self.things[found].body];
         // a fixed thing is where it is drawn: its body is at the origin until it is moved
         let p = if body.is_fixed() { model_of(self, found).w_axis.truncate() } else { body.translation() };

@@ -30,6 +30,7 @@ text script with no window and answers in text.
 - `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
+- `src/lay.rs` a hand laid on a drawn skin, an arm bent and a head turned out of one, by the skins as they come out last; `src/skins.rs` how deep one drawn skin is in another, for scripts (`print anna.in.ben`)
 - `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen
 - `src/fog.rs` fog of war: what each side sees now and has ever seen, and whose view is drawn
 - `src/refine.rs` a finer mesh where a character has to bend closely, as at the lips

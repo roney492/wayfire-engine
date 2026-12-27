@@ -48,6 +48,7 @@ mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod vault;
+mod walls;
 pub use vault::{Over, Vault};
 mod wield;
 pub use mover::{Mover, Stride};
@@ -483,6 +484,8 @@ struct Walker {
     limbs: Vec<ColliderHandle>,
     /// What the game said leaves give way to, measured from the middle of the body.
     soft: Vec<(Vec3, Vec3, f32)>,
+    /// How far the two ends of each of those went when it was last told.
+    swung: Vec<(Vec3, Vec3)>,
     /// For one on hands and feet: the way the face under them faces.
     climbing: Option<Vec3>,
     /// Where their hands and feet are on it, while they are.
@@ -1152,8 +1155,9 @@ impl World {
         let Some(body) = self.walker(name).map(|w| w.body) else { return };
         let middle = self.physics.bodies[body].translation();
         if let Some(w) = self.walker_mut(name) {
-            w.soft.clear();
-            w.soft.extend(limbs.iter().map(|&(a, b, r)| (a - middle, b - middle, r)));
+            let was = std::mem::replace(&mut w.soft, limbs.iter().map(|&(a, b, r)| (a - middle, b - middle, r)).collect());
+            w.swung.clear();
+            w.swung.extend(w.soft.iter().zip(&was).map(|(now, was)| (now.0 - was.0, now.1 - was.1)));
         }
     }
 
@@ -1649,6 +1653,7 @@ impl World {
             light: false,
             limbs: Vec::new(),
             soft: Vec::new(),
+            swung: Vec::new(),
             climbing: None,
             climb: None,
             loose: (0.0, Vec3::ZERO),
@@ -2559,9 +2564,11 @@ impl World {
         if self.swim(i, &order) || self.climb_ladder(i, &order) || self.get_over(i, &order) {
             return;
         }
+        let walls = self.walls(&self.walkers[i], 1.0);
+        let clear = walls::keep_clear(&walls, Vec3::ZERO);
         let w = &mut self.walkers[i];
         let light = w.light;
-        let still = order.go == Vec3::ZERO && !order.jump && w.speed < 0.01;
+        let still = order.go == Vec3::ZERO && !order.jump && w.speed < 0.01 && clear == Vec3::ZERO;
         if light && still && w.grounded && w.fall <= 0.0 && w.loose.0 <= 0.0 && w.stagger.0 >= w.stagger.1 && w.climbing.is_none() {
             // stood with nowhere to go: at most to turn
             if let Some(to) = order.face {
@@ -2635,7 +2642,7 @@ impl World {
                 (controller.snap_to_ground, controller.autostep) = (None, None);
                 along
             }
-            None => step + ease + Vec3::Y * w.fall * DT,
+            None => walls::keep_clear(&walls, step + ease) + Vec3::Y * w.fall * DT,
         };
 
         let shape = self.physics.colliders[w.collider].shared_shape().clone();
@@ -2749,7 +2756,9 @@ impl World {
                 next.y = floor + 0.9 + HOVER;
             }
         }
-        w.velocity = Vec3::new(went.x, 0.0, went.z) / DT;
+        // (put clear of a wall they lean into, they do not walk)
+        let walked = went - clear * if climbed.is_none() { 1.0 } else { 0.0 };
+        w.velocity = Vec3::new(walked.x, 0.0, walked.z) / DT;
         w.speed = w.velocity.length();
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));

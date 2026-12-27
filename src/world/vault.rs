@@ -129,7 +129,7 @@ impl World {
     }
 
     /// Whether one can get over or on to this: it stays where it is, and is not the ground.
-    fn stands_firm(&self, c: ColliderHandle, co: &Collider) -> bool {
+    pub(in crate::world) fn stands_firm(&self, c: ColliderHandle, co: &Collider) -> bool {
         if co.is_sensor() || !co.is_enabled() || Some(co.user_data as usize) == self.ground || self.is_walker(c) || self.in_hands(co) {
             return false;
         }

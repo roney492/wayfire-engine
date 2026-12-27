@@ -146,6 +146,9 @@ impl World {
         if self.limp(name).is_some() {
             return self.shove_limp(name, velocity, Some(at));
         }
+        if let Some(w) = self.walker_mut(name) {
+            w.reels = true;
+        }
         let felt = |d: &Doll| matches!(d.act, Act::Gives(_));
         if self.dolls.iter().any(|d| d.name == name && !felt(d)) {
             return;

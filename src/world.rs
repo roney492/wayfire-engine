@@ -39,6 +39,7 @@ pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use car::{Car, CarHit, CarState, Drive, Seat};
+mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod wield;
@@ -118,6 +119,8 @@ pub struct Mesh {
     pub(crate) pulled: Vec<Pulled>,
     /// A skinned mesh's body, a capsule to a bone, for the script watcher.
     pub(crate) parts: Vec<crate::body::Part>,
+    /// And its skeleton: the bone above each, and where its joint is at rest, in the mesh's own space.
+    pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
     /// How its hair swings, from `Skin::grow_hair`.
     pub(crate) hair: Option<crate::hair::Hair>,
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
@@ -146,7 +149,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), hair: None, lighter: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -851,6 +854,12 @@ pub struct World {
     cars: car::Cars,
     /// Things the game moves by hand that are off their feet for now.
     flung: Vec<tumble::Flung>,
+    /// Those off their feet limb by limb.
+    dolls: Vec<ragdoll::Doll>,
+    /// The most bodies off their feet that the physics moves limb by limb at once, 24 as at the start:
+    /// those nearest the camera. The rest play a fall and lie, which costs next to nothing, so a battle
+    /// can fell hundreds. One who has come to rest is not counted.
+    pub ragdolls: usize,
     /// Drawers and cupboards.
     stores: Vec<furnish::Store>,
     ladders: ladder::Ladders,
@@ -889,6 +898,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.most_steps = 15;
+        world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
         world
@@ -1115,11 +1125,13 @@ impl World {
 
     /// The limbs a held walker is solid along.
     fn held_limbs(&self, w: &Walker) -> Vec<(Vec3, Vec3, f32)> {
-        let at = *self.physics.bodies[w.body].position();
         w.limbs
             .iter()
             .filter_map(|&c| {
-                let capsule = self.physics.colliders[c].shape().as_capsule()?;
+                let limb = &self.physics.colliders[c];
+                // (each limb of one who is limp is a body)
+                let at = *self.physics.bodies[limb.parent()?].position();
+                let capsule = limb.shape().as_capsule()?;
                 Some((at.transform_point(capsule.segment.a), at.transform_point(capsule.segment.b), capsule.radius))
             })
             .collect()
@@ -1787,7 +1799,9 @@ impl World {
     }
 
     fn is_walker(&self, c: ColliderHandle) -> bool {
-        self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
+        // (told by a mark on the limbs of whoever is limp, of whom there may be hundreds)
+        let limp = self.physics.colliders.get(c).is_some_and(|c| c.user_data & ragdoll::LIMP != 0);
+        limp || self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
     }
 
     pub fn set_player_model(&mut self, mesh: usize) {
@@ -1826,7 +1840,7 @@ impl World {
     /// `to` is; a walker's feet go there. A loose thing is left at rest. The ground stays put.
     pub fn move_thing(&mut self, name: &str, to: Pose) -> bool {
         self.leave_water(name);
-        if self.tumbling(name).is_some() {
+        if self.tumbling(name).is_some() || self.rising(name).is_some() {
             self.end_tumble(name);
             self.release_walker(name);
         }
@@ -2125,7 +2139,9 @@ impl World {
             self.drive_cars(&input);
             self.physics.step();
             self.tumbles();
+            self.limbs_go();
             self.keep_out_of_cars(false);
+            self.show_limbs();
             self.keep_in_range();
             self.cars_after(&input);
             self.raise_camera();
@@ -2148,6 +2164,7 @@ impl World {
         if !self.paused {
             // (an arm it has swung into a car since)
             self.keep_out_of_cars(true);
+            self.ease_up();
             self.swing_hair();
             self.pass_time();
         }
@@ -2637,7 +2654,10 @@ impl World {
         };
         for pair in self.physics.contact_pairs() {
             let depth = depth_of(pair);
-            if depth > CLIP_DEPTH && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) && !self.hugs(pair.collider1, pair.collider2) {
+            let one = |c: ColliderHandle| self.physics.colliders[c].user_data;
+            // (the limbs of one who is limp lie on one another as flesh does)
+            let own = one(pair.collider1) == one(pair.collider2) && one(pair.collider1) & ragdoll::LIMP != 0;
+            if depth > CLIP_DEPTH && !own && !self.holds(pair.collider1, pair.collider2) && !self.climbs(pair.collider1, pair.collider2) && !self.hugs(pair.collider1, pair.collider2) {
                 let a = self.physics.colliders[pair.collider1].user_data as usize;
                 let b = self.physics.colliders[pair.collider2].user_data as usize;
                 note(a, b, depth);
@@ -2763,7 +2783,7 @@ impl World {
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
-    /// (volume now), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
+    /// (volume now), `limp` (how many the physics moves limb by limb) and `anna.limp` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
@@ -2782,6 +2802,7 @@ impl World {
         }
         match name {
             "frame" => return Some(self.frame as f32),
+            "limp" => return Some(self.limp_now() as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
@@ -2819,6 +2840,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
+            "limp" | "still" | "strained" | "apart" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "seen" => return found.and_then(|i| self.seen_value(i)),

@@ -94,6 +94,7 @@ impl Skin {
         };
         let rest = mesh.vertices.clone();
         mesh.parts = crate::body::fit(&bones, &rest, &pulls);
+        mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default() }
@@ -260,6 +261,7 @@ impl Skin {
         let new = self.bones.len();
         self.bones.push(Bone { name: name.into(), parent: Some(under), rest: joint });
         let mesh = &mut world.meshes[self.mesh];
+        mesh.skeleton.push((Some(under), self.by.inverse().transform_point3(joint)));
         for ((v, pull), held) in self.rest.iter().zip(&mut self.pulls).zip(&mut mesh.pulled) {
             let share = share(Vec3::from_array(v.pos)).clamp(0.0, 1.0);
             if share > 0.0 {
@@ -295,6 +297,14 @@ impl Skin {
     /// `pose` for a mesh, not both.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
         world.set_bones(name, moves.iter().map(|&m| m * self.by).collect());
+    }
+
+    /// How the thing of this name is drawn: where it is placed, and the moves it was last bent by. Of
+    /// one who is off their feet the engine has bent it, and a game that dresses it goes by these.
+    pub fn bent(&self, world: &World, name: &str) -> Option<(Mat4, Vec<Mat4>)> {
+        let i = world.things.iter().position(|t| t.name == name)?;
+        let back = self.by.inverse();
+        Some((crate::render::model_of(world, i), world.things[i].bones.iter().map(|&m| m * back).collect()))
     }
 }
 

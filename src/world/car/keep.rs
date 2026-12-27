@@ -47,19 +47,23 @@ struct Living {
 impl World {
     /// All that could be in a car: who rides in one is meant to be.
     fn living(&self) -> Vec<Living> {
-        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none()).map(|(k, w)| Living {
+        // (each limb of one who is limp is a body, and is put out of it by itself)
+        let limp = |name: &str| self.limp(name).is_some();
+        let limbs = self.limp_limbs().map(|(name, body)| Living { name: name.into(), body, walker: None, over: true, held: false });
+        let people = self.walkers.iter().enumerate().filter(|(_, w)| self.riding(&w.name).is_none() && !limp(&w.name)).map(|(k, w)| Living {
             name: w.name.clone(),
             body: w.body,
             walker: Some(k),
             over: w.tumble.is_some(),
             held: w.held && w.tumble.is_none(),
         });
-        let beasts = self.things.iter().filter(|t| !t.bones.is_empty() && self.walker(&t.name).is_none() && self.physics.bodies.get(t.body).is_some_and(|b| !b.is_fixed()));
+        let beasts = self.things.iter().filter(|t| !t.bones.is_empty() && self.walker(&t.name).is_none() && !limp(&t.name) && self.physics.bodies.get(t.body).is_some_and(|b| !b.is_fixed()));
         people
             .chain(beasts.map(|t| {
                 let over = self.flung.iter().any(|f| f.body == t.body);
                 Living { name: t.name.clone(), body: t.body, walker: None, over, held: !over }
             }))
+            .chain(limbs)
             .collect()
     }
 
@@ -71,6 +75,9 @@ impl World {
             let c = &self.physics.colliders[*c];
             (at * c.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY), c.shared_shape().clone())
         };
+        if self.physics.bodies[one.body].user_data & ragdoll::LIMP != 0 {
+            return self.physics.bodies[one.body].colliders().iter().map(solid).collect();
+        }
         let Some(w) = one.walker.map(|k| &self.walkers[k]) else {
             let limbs = self.posed_limbs(usize::MAX).find(|l| l.0 == one.body).map(|l| l.2).unwrap_or_default();
             return limbs.into_iter().map(capsule).chain(self.physics.bodies[one.body].colliders().iter().map(solid)).collect();

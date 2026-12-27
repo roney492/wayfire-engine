@@ -39,12 +39,13 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
 | 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, with hair that swings as they move from one line |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
+| 🪑 **Models as text** | A chair, an axe or a house written in a small text language (boxes, outlines, lathe, loft, cuts, bevels, mirrors, parts that turn), loaded as it is and made anew when the file is saved; `wayfire shape` checks it, draws it from four sides and writes a GLB ([docs/SHAPES.md](docs/SHAPES.md)) |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
 | 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
-| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, glass, ambient occlusion, haze, anti-aliasing |
+| ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, light that comes off what it falls on (into a room by its door and windows, off its floor and walls, up under a porch), glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
 | 🌊 **Water** | Ripples over a bed that shows through and darkens with depth, the banks and sky mirrored, shores that curve, with foam and damp sand where the waves run up, rings and spray round whoever wades or whatever falls in, and wading slows them |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
@@ -67,6 +68,7 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 | `/first-game` | go from nothing to a running game |
 | `/playtest` | script a run, read it, turn a bug into a failing script |
 | `/build-a-game` | make a world with the `World` API |
+| `/make-a-model` | make a prop as a text file, check it and look at it |
 | `/fix-a-report` | bring back a bug a player saved with F8, and fix it |
 | `/port-a-godot-game` | bring a Godot game over to Wayfire |
 | `/measure` | memory and frame cost against the scoreboard |
@@ -93,6 +95,7 @@ game of the folder Claude Code was started in, and these skills:
 - `/wayfire:first-game`: from nothing to a running game
 - `/wayfire:build-a-game`: make a world with the `World` API
 - `/wayfire:playtest`: script a run and read what happened
+- `/wayfire:make-a-model`: make a prop as a text file
 - `/wayfire:fix-a-report`: fix a bug a player saved with F8
 - `/wayfire:port-a-godot-game`: bring a Godot game over to Wayfire
 
@@ -106,6 +109,7 @@ game it is working on:
 | `play` | runs script lines in a world that stays loaded between calls; a `shot` comes back as a picture |
 | `build` | compiles the edited game, plays the same lines in it, and names the first line whose result differs |
 | `rewind` | goes back to a frame |
+| `shape` | a model written as text: what is wrong with it, and a picture from four sides |
 | `soak` | random play that looks for bugs, and a short script for each one found |
 | `open_report` | brings back a bug report saved with F8: its picture, and the world played again to that moment |
 | `status`, `stop` | where the world is, memory, whether the source is newer than the build; ends the game |
@@ -199,8 +203,8 @@ wayfire bench --sizes 1280x720,1920x1080 --shadows off,low,high --msaa 1,4
 Each row has the milliseconds of a simulation step (physics, `on_step`, posing, with no script watchers) and of
 a whole frame, its 95th and 99th percentile and worst, and fps; vsync caps none of it. With no settings asked
 for, the game is timed at 1920x1080, 1280x720 and 2560x1440, and at the first size with one thing changed: MSAA 1,
-shadows low, shadows off, render scale 0.5, low graphics. `--sizes`, `--msaa`, `--shadows`, `--scale` and
-`--graphics` take lists, and every combination is timed.
+shadows low, shadows off, render scale 0.5, bounced light off, low graphics. `--sizes`, `--msaa`, `--shadows`,
+`--scale`, `--bounce` and `--graphics` take lists, and every combination is timed.
 
 With no `bench.txt` the world runs for a second and is then timed for 600 frames while the camera goes once
 round. A `bench.txt` in the game's folder says what to time instead, and what it must keep to:
@@ -216,8 +220,8 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`; the default is 4,
-`Shadows::High`, 1.0), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`, `bounce`; the default is 4,
+`Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5 bounce=off"` sets it for one run.
 
 ## The valley
 
@@ -356,7 +360,13 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `hits()` | what was struck this frame: `name`, `into`, `speed`, `way`, `mass`, and `by` whoever threw it |
 | `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |
 | `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
-| `lamps.push(Lamp { at, color, reach, room, sky })` | a light that stays inside the box `room`, where only `sky` of the sky's light gets in; the 8 nearest are lit; no shadows of its own |
+| `aim()`, `camera.aside = 0.6`, `camera.zoom = 4.0` | where the camera is and looks; stand it over a shoulder, or look through a sight. A script line `aim anna.Head` turns it onto something |
+| `shoot("player", from, way, reach)`, `shot_lands(&hit, power)` | what a shot meets first (name, body part, point, material, water), then what that does: marks and holes by material, chips, sparks, splashes, sounds, a push |
+| `muzzle_flash(at, way)`, `scatter("sparks", from, way)` | a gun's flash and smoke, or one lot of chips, dust or leaves |
+| `car_crashes()`, `breaks(solid, round, speed, kilos)` | what a car ran into that does not move, and which of it gives way at speed; a crash is heard as what was struck |
+| `set_matter(name, Matter::Metal)`, `set_tearable("door", Vec3::Y)` | what a thing is made of, and which may have ragged holes shot through them along the grain |
+| `damage_near(at, within)`, `mend(at, within)`, `damage_text()`, `restore_damage(&text)`, `clear_damage()` | the damage that lasts: find it, patch it, save it and load it |
+| `lamps.push(Lamp { at, color, reach, room, sky })` | a light that shines inside the box `room`, and out of it by its open doors off what it lights; the 8 nearest are lit; no shadows of its own. `sky` is the share of the sky's light in the room on low graphics, and wherever the light that comes in is not worked out |
 | `set_speeds("player", walk, run, jump)` | metres a second; 1.8, 4.8 and 4.5 to start with |
 | `thing_pose("crate0")` | where a thing or a walker is, as `move_thing` takes it back: for saving a game |
 | `paused = true` | walkers, physics and clip checks stop; keys are read, `on_step` runs and the picture still moves |
@@ -406,6 +416,13 @@ A material says how it shines as glTF's metallic-roughness materials do: `rough`
 `metal` from 0, paint or wood, to 1, bare metal, and `glow`, light of its own. Those that say something get
 glints from the sun and the lamps and mirror the sky above and the ground below; the rest, the ground, grass
 and plain colours stay matte. A glow lights nothing round it: put a `Lamp` there for that.
+
+Light comes off what it falls on, with nothing for a game to do and nothing worked out before it runs: rooms are
+lit by what comes in at their doors and windows and off their own walls, and it follows the hour, the weather, a
+door that opens and a wall that goes. The ground and `Look::Plain` throw it back (what moves, within 16 m of the
+camera); leaves, glass, people and what is smaller than 60 cm across do not, and a `glow` throws none. Past some
+40 m from the camera, and on low graphics, shade is lit evenly. An eye opens up in a dim room, so what little
+comes in there is drawn brighter than it is.
 
 A fixed thing that has been moved casts shadows only near by (45 m), as loose things do. The ground cannot be
 moved or removed. Its edge is a wall to walkers; one put past it falls.
@@ -543,7 +560,8 @@ losses included, is in [SCOREBOARD.md](SCOREBOARD.md).
 - [x] Text and rectangles on screen for menus and a health bar
 - [x] Doors on hinges, lamps indoors and glass
 - [x] Day and night, routes round walls, and many posed characters on the graphics card
-- [ ] Indirect light, ragdolls and other joints
+- [x] Light that comes off what it falls on
+- [ ] Ragdolls and other joints
 
 ## License
 

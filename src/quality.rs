@@ -1,4 +1,4 @@
-//! What a frame is drawn with: samples to a pixel, shadows and the size of the scene. A game sets
+//! What a frame is drawn with: samples to a pixel, shadows, the size of the scene and light off what is lit. A game sets
 //! `world.quality`; `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5"` sets it for one run, over what
 //! the game says.
 
@@ -34,16 +34,21 @@ pub struct Quality {
     /// The scene is drawn at this share of the window's width and height, 0.25 to 2, and stretched
     /// to it. The game's text is drawn after, and stays sharp.
     pub scale: f32,
+    /// Light comes off what it falls on: into shade off sunlit ground, into a room by its door and
+    /// windows, and round a room off its walls. Without it shade and rooms are lit evenly, as they are
+    /// on low graphics.
+    pub bounce: bool,
 }
 
 impl Default for Quality {
     fn default() -> Quality {
-        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0 }
+        // a phone has no frames to spare for it
+        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android") }
     }
 }
 
 impl Quality {
-    /// Set `msaa`, `shadows` or `scale` from words; false if they are not one of those and its value.
+    /// Set `msaa`, `shadows`, `scale` or `bounce` from words; false if they are not one of those and its value.
     pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
             ("msaa", "1") => self.msaa = 1,
@@ -51,6 +56,8 @@ impl Quality {
             ("shadows", "off") => self.shadows = Shadows::Off,
             ("shadows", "low") => self.shadows = Shadows::Low,
             ("shadows", "high") => self.shadows = Shadows::High,
+            ("bounce", "off") => self.bounce = false,
+            ("bounce", "on") => self.bounce = true,
             ("scale", value) => match value.parse() {
                 Ok(scale) if (0.25..=2.0).contains(&scale) => self.scale = scale,
                 _ => return false,
@@ -166,10 +173,10 @@ mod tests {
 
     #[test]
     fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
-        let game = Quality { msaa: 8, shadows: Shadows::Low, scale: f32::NAN };
-        assert_eq!(game.over(""), Quality { msaa: 4, shadows: Shadows::Low, scale: 1.0 });
-        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9");
-        assert_eq!(run, Quality { msaa: 1, shadows: Shadows::Off, scale: 0.5 });
+        let game = Quality { msaa: 8, shadows: Shadows::Low, scale: f32::NAN, bounce: true };
+        assert_eq!(game.over(""), Quality { msaa: 4, shadows: Shadows::Low, scale: 1.0, bounce: true });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off");
+        assert_eq!(run, Quality { msaa: 1, shadows: Shadows::Off, scale: 0.5, bounce: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
     }
 }

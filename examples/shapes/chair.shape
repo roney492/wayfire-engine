@@ -1,0 +1,28 @@
+# A kitchen chair. Metres, +Y up, its front to +Z.
+paint oak #b98a56 rough 0.6
+
+let seat 0.45
+let wide 0.42
+let deep 0.40
+let post 0.018
+
+# a turned leg, thickest where the rails go in
+define leg
+  turned 0.012 0, 0.017 0.05, 0.02 0.2, 0.015 0.26, 0.021 0.3, 0.021 seat smooth
+
+part legs oak
+  leg at (wide/2-0.03) 0 (deep/2-0.03) mirror x
+  # the back posts go on up, leaning
+  pipe post (wide/2-0.03) 0 (-deep/2+0.03), (wide/2-0.03) seat (-deep/2+0.03), (wide/2-0.03) 0.94 (-deep/2-0.04) to 0.014 mirror x
+  # rails let into the legs
+  pipe 0.009 (-wide/2+0.03) 0.18 (deep/2-0.03), (wide/2-0.03) 0.18 (deep/2-0.03)
+  pipe 0.009 (wide/2-0.03) 0.14 (deep/2-0.03), (wide/2-0.03) 0.14 (-deep/2+0.03) mirror x
+
+part seat oak
+  # wider in front, hollowed for sitting
+  outline 0.035 (-wide/2) (-deep/2) 0.03, (wide/2) (-deep/2) 0.03, (wide/2+0.02) (deep/2) 0.05, (-wide/2-0.02) (deep/2) 0.05 bevel 0.006 steps 3 turn 90 0 0 at 0 seat 0
+  cut ball 0.3 0.05 0.28 sides 40 at 0 (seat+0.055) 0.01
+
+part back oak
+  repeat i 3
+    outline 0.012 (-wide/2+0.03) 0, (wide/2-0.03) 0, (wide/2-0.03) 0.055 0.01, 0 0.07 0.1, (-wide/2+0.03) 0.055 0.01 bevel 0.003 turn -8 0 0 at 0 (0.56+i*0.12) (-deep/2+0.017-i*0.0172)

@@ -156,7 +156,7 @@ impl World {
         }
         let normal = normal.normalize_or(Vec3::Y);
         let held = body.and_then(|b| self.physics.bodies.get(b));
-        let at = if held.is_none_or(|b| b.is_fixed()) { self.seen_at(at, normal) } else { at };
+        let at = if held.is_none_or(|b| b.is_fixed()) { self.seen_at(at, normal).0 } else { at };
         let on = Pose::from_parts(at + normal * 0.001, Quat::from_rotation_arc(Vec3::Y, normal));
         self.hands.dents.push((body.filter(|_| held.is_some()), held.map_or(on, |b| b.position().inverse() * on)));
         if self.hands.dents.len() > DENTS {
@@ -165,8 +165,9 @@ impl World {
     }
 
     /// Where a blow at `at`, on something that does not move, shows: what is drawn may stand proud
-    /// of what is solid, as the logs of a wall do, and a mark under it is not seen.
-    fn seen_at(&self, at: Vec3, out: Vec3) -> Vec3 {
+    /// of what is solid, as the logs of a wall do, and a mark under it is not seen. Looks back along
+    /// `out` from just off `at`; gives the point, and the way the face found there lies.
+    pub(super) fn seen_at(&self, at: Vec3, out: Vec3) -> (Vec3, Option<Vec3>) {
         const PROUD: f32 = 0.2;
         let from = at + out * PROUD;
         let fixed = |t: &Thing| self.physics.bodies.get(t.body).is_some_and(|b| b.is_fixed());
@@ -179,7 +180,12 @@ impl World {
             .flat_map(|(mesh, instances)| instances.iter().map(move |&m| (mesh, m)));
         let mut boxes = BTreeMap::new();
         let mut near = PROUD;
+        let mut face = None;
         for (mesh, model) in still.chain(copies) {
+            // one taken out is drawn at nothing, and has no way into it
+            if model.determinant().abs() < 1e-12 {
+                continue;
+            }
             let into = model.inverse();
             // (as far along it as in the world: the way is not made a unit again)
             let ray = Ray::new(into.transform_point3(from), into.transform_vector3(-out));
@@ -195,10 +201,13 @@ impl World {
             }
             for f in self.meshes[mesh].indices.chunks_exact(3) {
                 let [a, b, c] = [f[0], f[1], f[2]].map(|i| Vec3::from_array(vertices[i as usize].pos));
-                near = Triangle::new(a, b, c).cast_local_ray(&ray, near, false).unwrap_or(near);
+                if let Some(t) = Triangle::new(a, b, c).cast_local_ray(&ray, near, false) {
+                    near = t;
+                    face = Some(model.transform_vector3((b - a).cross(c - a)).normalize_or(out));
+                }
             }
         }
-        from - out * near
+        (from - out * near, face)
     }
 
     /// Dents go where what they are in goes.
@@ -239,7 +248,10 @@ mod tests {
         world.add_box("post", Vec3::new(-0.2, 1.0, 1.2), Vec3::new(0.15, 1.0, 0.15), [0.3; 3], false);
         world.add_player(Vec3::ZERO, 0.0);
         world.one_handed("hammer", Vec3::X * -0.12, Vec3::X * 0.16, Vec3::Z);
-        world.on_step(|w| {
+        let mut told = 0;
+        world.on_step(move |w| {
+            told += w.hits().iter().filter(|h| h.by.is_some()).count();
+            w.report("blows", told as f32);
             if w.pressed("KeyF") {
                 w.pick_up("player", "hammer");
             }
@@ -253,7 +265,7 @@ mod tests {
     #[test]
     fn a_tool_is_held_in_one_hand_and_dents_what_it_is_swung_at() {
         let script = "wait 30\nKeyF 1\nwait 60\nexpect holding 1\nexpect hammer.y > 0.9\nforward 30\nwait 20\n\
-                      expect dents 0\nMouseLeft 1\nwait 60\nexpect post.struck 1\nexpect dents 1\n\
+                      expect dents 0\nMouseLeft 1\nwait 60\nexpect post.struck 1\nexpect blows 1\nexpect dents 1\n\
                       expect holding 1\nexpect clips 0";
         assert_eq!(run_script(yard(), script), 0);
     }
@@ -264,7 +276,7 @@ mod tests {
         let log = world.add_mesh(Mesh::cuboid(Vec3::splat(0.2), [0.5; 3]));
         let solid = (SharedShape::cuboid(0.15, 0.15, 0.15), Pose::from_translation(Vec3::Z));
         world.add_static("wall", log, Mat4::from_translation(Vec3::Z), Some(solid));
-        let at = world.seen_at(Vec3::new(0.0, 0.0, 0.85), Vec3::NEG_Z);
+        let (at, _) = world.seen_at(Vec3::new(0.0, 0.0, 0.85), Vec3::NEG_Z);
         assert!((at.z - 0.8).abs() < 0.001, "{at}");
     }
 }

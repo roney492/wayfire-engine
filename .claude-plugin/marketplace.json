@@ -10,7 +10,7 @@
       "license": "Apache-2.0",
       "source": "./.claude/skills",
       "strict": false,
-      "skills": ["./first-game", "./build-a-game", "./playtest", "./fix-a-report", "./port-a-godot-game"],
+      "skills": ["./first-game", "./build-a-game", "./playtest", "./make-a-model", "./fix-a-report", "./port-a-godot-game"],
       "mcpServers": { "wayfire": { "command": "wayfire", "args": ["mcp"] } }
     }
   ]

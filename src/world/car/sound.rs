@@ -66,12 +66,12 @@ pub(crate) fn motor(hard: bool) -> Vec<f32> {
             let (cylinder, t) = ((i / firing) % 4, (i % firing) as f32 / RATE as f32);
             let weight = [1.0, 0.82, 0.93, 0.76][cylinder];
             let thud = (TAU * 95.0 * t).sin() + 0.6 * (TAU * 190.0 * t).sin();
-            let bark = if hard { 0.6 * (TAU * 410.0 * t).sin() + 0.8 * noise() } else { 0.2 * noise() };
+            let bark = if hard { 0.6 * (TAU * 410.0 * t).sin() + 0.18 * noise() } else { 0.05 * noise() };
             let whole = (i % (firing * 4)) as f32 / (firing * 4) as f32;
             weight * (thud + bark) * (-t * if hard { 120.0 } else { 170.0 }).exp() + 0.25 * (TAU * whole).sin()
         })
         .collect();
-    below(&mut sound, if hard { 2600.0 } else { 1100.0 });
+    below(&mut sound, if hard { 1500.0 } else { 900.0 });
     loudest(sound, 0.8)
 }
 
@@ -79,11 +79,11 @@ pub(crate) fn motor(hard: bool) -> Vec<f32> {
 pub(crate) fn tyres(surface: &str) -> Vec<f32> {
     let mut noise = hiss(23 + surface.len() as u32 * 977);
     let (rumble, grit, stones, bright): (f32, f32, f32, f32) = match surface {
-        "grass" => (0.5, 1.0, 0.0, 900.0),
-        "dirt" => (1.0, 0.6, 0.004, 650.0),
-        "gravel" => (0.6, 0.7, 0.03, 5000.0),
-        "stone" => (1.2, 0.4, 0.0, 2400.0),
-        _ => (0.4, 1.0, 0.0, 1800.0), // water
+        "grass" => (0.5, 1.0, 0.0, 650.0),
+        "dirt" => (1.0, 0.6, 0.004, 450.0),
+        "gravel" => (0.6, 0.7, 0.03, 1700.0),
+        "stone" => (1.2, 0.4, 0.0, 1100.0),
+        _ => (0.4, 1.0, 0.0, 1900.0), // water
     };
     let mut low = made(1.6, |_| noise());
     below(&mut low, 140.0);
@@ -96,6 +96,7 @@ pub(crate) fn tyres(surface: &str) -> Vec<f32> {
         ping *= 0.985;
         noise() * grit + ping * 3.0
     });
+    below(&mut sound, bright);
     below(&mut sound, bright);
     for (i, v) in sound.iter_mut().enumerate() {
         *v += low[i] * rumble * 6.0;
@@ -112,13 +113,13 @@ pub(crate) fn tyres(surface: &str) -> Vec<f32> {
 pub(crate) fn skid() -> Vec<f32> {
     let mut noise = hiss(41);
     let mut grain = made(1.0, |_| noise());
-    below(&mut grain, 3500.0);
+    below(&mut grain, 2000.0);
     let mut i = 0;
     let sound = made(1.0, |t| {
         let waver = 0.35 * (TAU * 6.0 * t).sin() + 0.2 * (TAU * 13.0 * t).sin();
         let howl = (TAU * 880.0 * t + waver * 9.0).sin() + 0.5 * (TAU * 1320.0 * t + waver * 13.0).sin();
         i += 1;
-        howl + grain[i - 1] * 0.9
+        howl + grain[i - 1] * 0.35
     });
     loudest(round(sound), 0.6)
 }
@@ -135,7 +136,7 @@ pub(crate) fn crash() -> Vec<f32> {
     let mut bits = 0.0f32;
     let sound = made(1.1, |t| {
         let blow = noise() * (-t * 9.0).exp() * 1.6;
-        let ring: f32 = [173.0, 521.0, 1187.0, 2633.0].iter().map(|&hz| (TAU * hz * t).sin()).sum::<f32>() * (-t * 7.0).exp() * 0.35;
+        let ring: f32 = [173.0, 521.0, 1187.0, 2633.0].iter().map(|&hz| (TAU * hz * t).sin()).sum::<f32>() * (-t * 11.0).exp() * 0.18;
         if noise().abs() < 0.0015 * (-t * 3.0).exp() {
             bits = noise();
         }
@@ -143,6 +144,44 @@ pub(crate) fn crash() -> Vec<f32> {
         blow + ring + bits
     });
     loudest(sound, 0.95)
+}
+
+/// Wood struck: the thud of the panel and the fibres letting go, thick at first. Nothing rings.
+pub(crate) fn splinter() -> Vec<f32> {
+    let mut noise = hiss(97);
+    let mut crack = 0.0f32;
+    let mut sound = made(0.9, |t| {
+        let thud = (TAU * 64.0 * t).sin() * (-t * 14.0).exp() + noise() * (-t * 30.0).exp();
+        if noise().abs() < 0.004 * (-t * 5.0).exp() {
+            crack = noise().signum();
+        }
+        crack *= 0.96;
+        thud + crack * 0.8
+    });
+    below(&mut sound, 2200.0);
+    loudest(sound, 0.95)
+}
+
+/// Stone or earth struck: a dull blow and grit.
+pub(crate) fn crunch() -> Vec<f32> {
+    let mut noise = hiss(101);
+    let mut sound = made(0.6, |t| (TAU * 52.0 * t).sin() * (-t * 16.0).exp() + noise() * (-t * 12.0).exp() * 0.7);
+    below(&mut sound, 900.0);
+    loudest(sound, 0.95)
+}
+
+/// Glass or crockery struck: the break, then the pieces coming down one by one.
+pub(crate) fn shatter() -> Vec<f32> {
+    let mut noise = hiss(107);
+    let (mut ping, mut pitch) = (0.0f32, 3000.0);
+    let sound = made(0.8, |t| {
+        if noise().abs() < 0.0025 * (-t * 3.0).exp() {
+            (ping, pitch) = (1.0, 2200.0 + 2600.0 * noise().abs());
+        }
+        ping *= 0.992;
+        noise() * (-t * 40.0).exp() + ping * (TAU * pitch * t).sin() * 0.6
+    });
+    loudest(sound, 0.9)
 }
 
 /// A dull knock: a wheel coming down, or a light touch.
@@ -203,6 +242,9 @@ pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
         ("horn".into(), horn()),
         ("crash".into(), crash()),
         ("bump".into(), bump()),
+        ("splinter".into(), splinter()),
+        ("crunch".into(), crunch()),
+        ("shatter".into(), shatter()),
         ("thump".into(), thump()),
         ("start".into(), starter()),
         ("door".into(), latch()),
@@ -268,8 +310,10 @@ impl World {
         // what is light does not show in how it goes, but is heard; and a body is heard as a body
         let hardest = |alive: bool| self.cars.hits.iter().filter(|h| h.car == name && self.alive(&h.what) == alive).map(|h| h.speed).fold(0.0, f32::max);
         let (struck, body) = (hardest(false) * 0.35, hardest(true));
+        let loose = self.cars.hits.iter().filter(|h| h.car == name && !self.alive(&h.what)).max_by(|a, b| a.speed.total_cmp(&b.speed)).map(|h| self.crash_sound(&h.what));
         let blow = jolt.max(struck);
         let ready = self.frame >= car.struck_at + 15;
+        let met = self.cars.crashes.iter().find(|c| c.car == name).map(|c| (self.crash_sound(&c.what), c.broke, c.speed));
         if running && !car.running {
             self.play(&sound("start"), at, 0.8);
         }
@@ -277,8 +321,12 @@ impl World {
             self.play(&sound("thump"), at, (body / 11.0).clamp(0.2, 1.0));
             // no metal is heard with it
             self.cars.list[i].struck_at = self.frame + 15;
+        } else if let Some((given, true, speed)) = met {
+            self.play(&sound(given), at, (speed / 10.0).clamp(0.5, 1.0));
+            self.cars.list[i].struck_at = self.frame;
         } else if blow > 0.9 && ready {
-            self.play(&sound(if blow > 3.5 { "crash" } else { "bump" }), at, (blow / 7.0).clamp(0.25, 1.0));
+            let hard = met.map(|m| m.0).or(loose).unwrap_or("crash");
+            self.play(&sound(if blow > 3.5 { hard } else { "bump" }), at, (blow / 7.0).clamp(0.25, 1.0));
             self.cars.list[i].struck_at = self.frame;
         }
         let car = &mut self.cars.list[i];
@@ -292,9 +340,9 @@ impl World {
         }
         let pace = (speed / 18.0).min(1.0);
         for on in SURFACES {
-            let volume = if surface == Some(on) && speed > 0.4 { 0.12 + 0.6 * pace } else { 0.0 };
+            let volume = if surface == Some(on) && speed > 0.4 { 0.08 + 0.34 * pace } else { 0.0 };
             self.set_loop(&sound(&format!("tyres_{on}")), Some(at), volume);
-            self.set_pitch(&sound(&format!("tyres_{on}")), 0.7 + 0.6 * pace);
+            self.set_pitch(&sound(&format!("tyres_{on}")), 0.75 + 0.3 * pace);
         }
         // tyres howl on what is hard, and only scrape on what gives
         let howl = match surface {
@@ -315,10 +363,16 @@ mod tests {
     #[test]
     fn every_sound_of_a_car_can_be_heard_and_no_two_surfaces_alike() {
         let all = all();
-        assert_eq!(all.len(), 10 + SURFACES.len());
+        assert_eq!(all.len(), 13 + SURFACES.len());
         for (name, sound) in &all {
             let loud = sound.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loud > 0.5 && loud <= 1.0, "{name}: {loud}");
+        }
+        // what runs all the while is not mostly hiss: the energy of its steps against its own
+        for (name, sound) in all.iter().filter(|(name, _)| name == "motor" || name == "pull" || name.starts_with("tyres_")) {
+            let energy: f32 = sound.iter().map(|v| v * v).sum();
+            let steps: f32 = sound.windows(2).map(|w| (w[1] - w[0]) * (w[1] - w[0])).sum();
+            assert!(steps / energy < 0.3, "{name} hisses: {}", steps / energy);
         }
         // how often each surface crosses nothing: how bright it is
         let bright: Vec<usize> = SURFACES.iter().map(|s| tyres(s).windows(2).filter(|w| w[0] * w[1] < 0.0).count()).collect();

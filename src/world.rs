@@ -25,6 +25,7 @@ mod car;
 mod clear;
 mod climb;
 mod crag;
+mod damage;
 mod furnish;
 mod hold;
 mod ladder;
@@ -32,6 +33,7 @@ mod map;
 pub use map::MapView;
 mod mover;
 mod road;
+pub(crate) mod shot;
 pub(crate) mod stand;
 mod swim;
 pub use climb::{Climb, Grip};
@@ -39,7 +41,7 @@ pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
-pub use car::{Car, CarHit, CarState, Drive, Seat};
+pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};
@@ -271,7 +273,8 @@ pub struct Lamp {
     pub reach: f32,
     /// The low and the high corner of the room.
     pub room: [Vec3; 2],
-    /// The share of the sky's light that gets into the room, 0 to 1.
+    /// The share of the sky's light that gets into the room, 0 to 1, where what comes in is not worked
+    /// out: on low graphics, and with `Quality::bounce` off.
     pub sky: f32,
 }
 
@@ -308,6 +311,17 @@ pub enum Look {
     /// Smoke, dust or steam, for a batch of [`Mesh::sheet`]: each instance is a [`Batch::puff`], a soft
     /// ragged see-through sheet turned to the eye, in the mesh's colour. It casts no shadow.
     Smoke = 9,
+    /// Falling water, a sheet of it seen through between its strands: `uv` is metres across it and down
+    /// from its top, and the red of its colour how thick it falls there, 0 to 1. It casts no shadow, and
+    /// `look` sees past it.
+    Falls = 10,
+}
+
+impl Look {
+    /// Seen through, and drawn after all that is not.
+    pub(crate) fn clear(self) -> bool {
+        matches!(self, Look::Glass | Look::Falls)
+    }
 }
 
 /// Many copies of one thing: drawn together, left out when out of sight. They stay where they are, but one
@@ -513,11 +527,15 @@ pub struct Camera {
     pub height: f32,
     /// Where it is and what it looks at, in place of following the player.
     pub fixed: Option<(Vec3, Vec3)>,
+    /// Metres it stands to the right of the player, as over a shoulder to aim.
+    pub aside: f32,
+    /// How many times nearer things look, as through a sight: 1 is the eye's own.
+    pub zoom: f32,
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None }
+        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0 }
     }
 }
 
@@ -835,6 +853,7 @@ pub struct World {
     /// Steps, ambience and music, which the engine plays by itself, and the volumes.
     pub audio: Audio,
     pub(crate) scenery: Scenery,
+    pub(crate) shapes: crate::shape::Shapes,
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
@@ -861,6 +880,8 @@ pub struct World {
     pub(crate) timed: Vec<(&'static str, f32)>,
     hands: hold::Hands,
     cars: car::Cars,
+    /// What shots have done: damage.rs.
+    harm: damage::Harm,
     /// Things the game moves by hand that are off their feet for now.
     flung: Vec<tumble::Flung>,
     /// Those off their feet limb by limb.
@@ -2113,8 +2134,9 @@ impl World {
         input.run |= any(&controls.run);
         input.jump |= any(&controls.jump);
         input.dive |= any(&controls.dive);
-        input.turn += look.x * TURN * DT * controls.look_speed;
-        input.look += look.y * TILT * DT * controls.look_speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
+        let speed = controls.look_speed / self.camera.zoom.max(1.0);
+        input.turn += look.x * TURN * DT * speed;
+        input.look += look.y * TILT * DT * speed * if controls.invert_stick_y { -1.0 } else { 1.0 };
         input
     }
 
@@ -2155,6 +2177,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         self.wheel = std::mem::take(&mut self.wheel_new);
@@ -2171,6 +2194,8 @@ impl World {
                 }
             }
             let input = self.controlled(input);
+            // cleared before anything can add to them: a swung tool lands in `carry`
+            self.hits.clear();
             self.walk(&input);
             self.carry();
             self.work_stores();
@@ -2190,6 +2215,7 @@ impl World {
             self.leave_wakes();
             self.blows();
             self.move_dents();
+            self.draw_harm();
             self.wade();
             self.look_about();
         }
@@ -2220,11 +2246,12 @@ impl World {
         }
     }
 
-    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free.
+    /// `input` with what the mouse's movement asks of the camera: nothing while the pointer is free,
+    /// and as much less as the view is zoomed, so that a sight is as steady under the hand.
     pub(crate) fn looked(&mut self, mut input: Input) -> Input {
         let drag = std::mem::take(&mut self.drag_new);
         if !self.free_mouse {
-            let speed = 0.0025 * self.controls.look_speed;
+            let speed = 0.0025 * self.controls.look_speed / self.camera.zoom.max(1.0);
             input.turn += drag.x * speed;
             input.look -= drag.y * speed;
         }
@@ -2237,7 +2264,6 @@ impl World {
     }
 
     fn find_hits(&mut self) {
-        self.hits.clear();
         let mut pressed = HashMap::new();
         for pair in self.physics.contact_pairs() {
             let push = pair.total_impulse_magnitude();
@@ -2777,13 +2803,15 @@ impl World {
             .map_or(far, |(_, hit)| hit.time_of_impact)
     }
 
-    /// With no room behind, as with one's back to a wall, the camera rises and looks down.
+    /// With no room behind, as with one's back to a wall, the camera rises and looks down. Not while
+    /// it is over a shoulder to aim: raised, it could not be aimed level.
     fn raise_camera(&mut self) {
         let Some(target) = self.camera_target() else { return };
         let (yaw, pitch) = (self.camera.yaw, self.camera.pitch);
         let back = -Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
         let far = self.camera.distance.max(0.01);
-        let want = ((far.min(1.5) - self.clear_behind(target, back, far)) / 1.1).clamp(0.0, 1.0);
+        let crowded = ((far.min(1.5) - self.clear_behind(target, back, far)) / 1.1).clamp(0.0, 1.0);
+        let want = if self.camera.aside == 0.0 { crowded } else { 0.0 };
         self.lift += (want - self.lift) * (1.0 - (-8.0 * DT).exp());
     }
 
@@ -2813,6 +2841,9 @@ impl World {
         };
         let (yaw, pitch) = (camera.yaw, camera.pitch + (camera.pitch.min(-1.45) - camera.pitch) * self.lift);
         let look = Vec3::new(yaw.sin() * pitch.cos(), pitch.sin(), yaw.cos() * pitch.cos());
+        // over the shoulder, but not through a wall that is at it
+        let right = Vec3::new(-yaw.cos(), 0.0, yaw.sin()) * camera.aside.signum();
+        let target = if camera.aside == 0.0 { target } else { target + right * self.clear_behind(target, right, camera.aside.abs()) };
         // a car is seen from further off
         let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
@@ -2823,6 +2854,24 @@ impl World {
             eye.y = eye.y.max(ground + 0.3);
         }
         (eye, target)
+    }
+
+    /// Where the game's camera is and the way it looks, a unit long: what is at the middle of the
+    /// screen is along this. A shot is aimed by it.
+    pub fn aim(&self) -> (Vec3, Vec3) {
+        let (eye, target) = self.games_camera();
+        (eye, (target - eye).normalize_or(Vec3::Z))
+    }
+
+    /// Turn the game's camera to have a point in the middle of the screen, as far up and down as it
+    /// goes.
+    pub fn aim_at(&mut self, at: Vec3) {
+        // the camera moves as it turns, so go by turns towards it
+        for _ in 0..16 {
+            let want = (at - self.games_camera().0).normalize_or(Vec3::Z);
+            self.camera.yaw = want.x.atan2(want.z);
+            self.camera.pitch = want.y.asin().clamp(-1.2, 0.6);
+        }
     }
 
     /// The point a script's camera looks at for a walker or a thing: the chest, or where it is drawn.
@@ -2869,6 +2918,8 @@ impl World {
             "frame" => return Some(self.frame as f32),
             "ragdolls" => return Some(self.limp_now() as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
+            "camera.zoom" => return Some(self.camera.zoom),
+            "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
@@ -2979,6 +3030,7 @@ impl World {
         if weather != Default::default() {
             print.text(&format!("{weather:?}"));
         }
+        self.harm_numbers().for_each(|n| print.floats(&n));
         for thing in self.things.iter().filter(|t| t.worn != Default::default()) {
             print.text(&format!("{} {:?}", thing.name, thing.worn));
         }

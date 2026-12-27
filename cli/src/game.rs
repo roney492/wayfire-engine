@@ -261,6 +261,10 @@ impl Games {
                 let words = |name: &str| arguments[name].as_str().unwrap_or_default();
                 self.soak(number("seconds", 300), number("seed", 1), number("jobs", 3), words("keys"), words("before"))
             }
+            "shape" => match arguments["file"].as_str() {
+                Some(file) => self.shape(file, arguments),
+                None => Err(error("`file` is needed: a .shape file")),
+            },
             "status" => Ok(vec![text(self.status())]),
             "stop" => {
                 self.game = None;
@@ -540,6 +544,34 @@ impl Games {
         }
         content.insert(0, text(told));
         if failed { Err(content) } else { Ok(content) }
+    }
+
+    /// A model written as text: what the engine says of it, and its picture. While the game's code does
+    /// not compile, the last program that did will do.
+    fn shape(&mut self, file: &str, asked: &Value) -> Outcome {
+        if let Err(e) = self.compile()
+            && self.program.is_none()
+        {
+            return Err(error(e));
+        }
+        let (program, _) = self.program.as_ref().expect("just built, or before");
+        std::fs::create_dir_all(&self.work).map_err(|e| error(e.to_string()))?;
+        let shown = self.work.join("shape.png");
+        let _ = std::fs::remove_file(&shown);
+        let mut run = command(program);
+        run.args(["--shape", file]);
+        if asked["picture"].as_bool().unwrap_or(true) {
+            run.arg("--picture").arg(&shown).args(["--open", &asked["open"].as_f64().unwrap_or(0.0).to_string()]);
+        }
+        if let Some(to) = asked["glb"].as_str() {
+            run.args(["--glb", to]);
+        }
+        let ran = run.output().map_err(|e| error(format!("cannot start the game: {e}")))?;
+        let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).lines().filter(|l| !l.contains("shape.png")).map(|l| format!("{l}\n")).collect::<String>();
+        let mut content = vec![text(said(&ran.stdout) + &said(&ran.stderr))];
+        content.extend(picture(&shown));
+        // something wrong with the model is an answer; one that cannot be read is an error
+        if matches!(ran.status.code(), Some(0 | 1)) { Ok(content) } else { Err(content) }
     }
 
     /// Random play in games of its own, with no window, from as many seeds as `jobs`: what it met, and a

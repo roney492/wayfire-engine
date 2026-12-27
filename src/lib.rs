@@ -28,6 +28,7 @@ mod roam;
 mod scenery;
 mod script;
 mod sculpt;
+mod shape;
 mod shortcuts;
 mod skin;
 mod soak;
@@ -70,10 +71,11 @@ pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
 pub use water::Splash;
+pub use world::shot::{Matter, Struck};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
-    Batch, Bird, Birds, Camera, Car, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vertex, World,
 };
 
@@ -116,7 +118,8 @@ fn sandbox(data: Option<&Path>) -> PathBuf {
 /// `cli/`), and `--smoke FRAMES` runs the splash and that many frames of the window's loop with no
 /// window; with no arguments the game opens a window. `--data FOLDER` before the first two has the game
 /// find in its own folder what is there, as in the `data` of a bug report. What follows a `--` is the game's to read.
-/// `--bench` times the game while its world moves and writes a table (see `bench.rs`).
+/// `--bench` times the game while its world moves and writes a table (see `bench.rs`). `--shape` reads a
+/// model written as text, checks it and draws it, with nothing of the game (see `shape.rs`).
 pub fn run(world: World) {
     run_with(Front::default(), move || world);
 }
@@ -160,9 +163,10 @@ pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
             let _ = std::fs::remove_dir_all(home);
             std::process::exit(code);
         }
+        [flag, rest @ ..] if flag == "--shape" => std::process::exit(shape::tool::run(rest)),
         [flag, rest @ ..] if flag == "--bench" => std::process::exit(bench::run(rest, data, build)),
         _ => {
-            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | [--data FOLDER] --bench [SCRIPT] | --smoke FRAMES] [-- the game's own flags]");
+            eprintln!("usage: [[--data FOLDER] --run SCRIPT [--accept | --accept-new] [--no-pictures] | [--data FOLDER] --live | [--data FOLDER] --bench [SCRIPT] | --smoke FRAMES | --shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1]] [-- the game's own flags]");
             std::process::exit(2);
         }
     }

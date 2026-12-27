@@ -16,6 +16,7 @@ text script with no window and answers in text.
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
 - `src/report.rs` the F8 bug report: what a player did, written down as a script
+- `src/render/bounce.rs`, `src/render/bounce.wgsl` light that comes off what it falls on: scenery as blocks, and probes that send rays through them
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/hud.rs`, `src/hud.wgsl` the game's text, rectangles and pictures; `src/font/` the font and its licence
 - `src/garment.rs` clothes over a character, cut from its own mesh
@@ -25,6 +26,7 @@ text script with no window and answers in text.
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
+- `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
 - `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen
@@ -51,4 +53,4 @@ cargo run --release --example valley                                    # play (
 - Release builds only.
 - Report measured numbers only, including the ones where this engine loses.
 
-Skills: `playtest`, `build-a-game`, `fix-a-report`, `measure` (in `.claude/skills/`).
+Skills: `playtest`, `build-a-game`, `make-a-model`, `fix-a-report`, `measure` (in `.claude/skills/`).

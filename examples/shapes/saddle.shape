@@ -1,0 +1,25 @@
+# A riding saddle: a soft seat with two flaps, and stirrups on straps. It lies along z, its front to +Z.
+paint hide #6e3b1f rough 0.45
+paint strap #3a2115 rough 0.6
+paint iron #9a9da0 rough 0.3 metal 0.9
+
+part seat hide
+  clay 0.06 0.012
+    strand 0 0.13 0.2 0.05, 0 0.07 0.1 0.055, 0 0.055 0 0.06, 0 0.08 -0.12 0.075, 0 0.13 -0.2 0.05
+    strand 0.1 0.09 -0.16 0.05, 0 0.13 -0.21 0.045, -0.1 0.09 -0.16 0.05
+    strand 0.11 0.02 0.14 0.03, 0 0.12 0.18 0.035, -0.11 0.02 0.14 0.03
+    strand 0.08 0.04 0.12 0.04, 0.1 0.04 -0.12 0.045
+    strand -0.08 0.04 0.12 0.04, -0.1 0.04 -0.12 0.045
+
+part flaps hide
+  # hanging down each side, a little out
+  outline 0.008 -0.12 0.05 0.03, -0.1 -0.32 0.06, 0.12 -0.36 0.1, 0.2 -0.1 0.08, 0.13 0.05 0.03 bevel 0.003 turn 0 -90 0 turn 0 0 12 at 0.125 0.02 0.0 mirror x
+
+part straps strap
+  outline 0.004 -0.014 0.02, 0.014 0.02, 0.014 -0.5, -0.014 -0.5 turn 0 -90 0 turn 0 0 12 at 0.136 0.02 0.05 mirror x
+
+part stirrups iron
+  group at 0.247 -0.56 0.05 mirror x
+    pipe 0.005 0 0.09 0, 0 0.08 0.03, 0 0.03 0.055, 0 -0.03 0.06, 0 -0.05 0.055 smooth sides 10
+    pipe 0.005 0 0.09 0, 0 0.08 -0.03, 0 0.03 -0.055, 0 -0.03 -0.06, 0 -0.05 -0.055 smooth sides 10
+    box 0.035 0.01 0.125 bevel 0.003 at 0 -0.056 0

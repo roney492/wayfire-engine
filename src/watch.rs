@@ -31,6 +31,8 @@ const HELD: f32 = 0.6;
 const DEEP: f32 = 0.04;
 /// And how far any limb of somebody, or of an animal, goes into a car on the move.
 const IN_CAR: f32 = 0.05;
+/// How far any of somebody on their feet goes into a wall.
+const IN_WALL: f32 = 0.03;
 /// The skin of one of them this far under another skin is told. A hand that rests in a lap or an
 /// elbow against a side is some 5 cm in, skins not giving way; less than this is not told.
 const SUNK: f32 = 0.055;
@@ -85,7 +87,9 @@ pub(crate) struct Watch {
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
     gaits: HashMap<String, gait::Gait>,
-    /// The worst so far of each `slide`, `snap` and `sunk`, by kind and name: they are told only once.
+    /// How far each was in a wall the frame before.
+    walled: HashMap<String, f32>,
+    /// The worst so far of each `slide`, `snap`, `sunk` and `wall`, by kind and name: they are told only once.
     pub(crate) worst: BTreeMap<(&'static str, String), f32>,
 }
 
@@ -113,6 +117,7 @@ impl Watch {
         self.trapped(world, &mut out);
         self.fell(world, &mut out);
         self.run_through(world, &mut out);
+        self.in_wall(world, &mut out);
         if world.frame % EVERY == 0 {
             self.through(world, &mut out);
         }
@@ -156,6 +161,27 @@ impl Watch {
             // again for each 10 cm deeper
             if self.told.insert(("run_through", who.clone(), format!("{:.0}", depth * 10.0))) {
                 out.push(("run_through", format!("a={who} b={car} depth={depth:.2}")));
+            }
+        }
+    }
+
+    /// Who has something of them in a wall, stood or going on their own feet, for more than the one frame
+    /// in which a blow throws a head back before they can give way.
+    fn in_wall(&mut self, world: &World, out: &mut Vec<Warning>) {
+        for person in world.people() {
+            if person.held || person.climbing || person.swimming || world.vault(person.name).is_some() {
+                continue;
+            }
+            let now = world.in_walls(person.name);
+            let deep = now.min(self.walled.insert(person.name.into(), now).unwrap_or(0.0));
+            if deep <= IN_WALL {
+                continue;
+            }
+            let worst = self.worst.entry(("wall", person.name.into())).or_default();
+            *worst = worst.max(deep);
+            if !world.allowed("wall", person.name) && self.told.insert(("wall", person.name.into(), String::new())) {
+                let at = person.feet;
+                out.push(("wall", format!("a={} depth={deep:.2} at={:.1},{:.1},{:.1}", person.name, at.x, at.y, at.z)));
             }
         }
     }

@@ -393,13 +393,19 @@ impl World {
             let to = if s.open { 1.0 } else { 0.0 };
             let next = if to > s.out { (s.out + DT / SLIDE).min(1.0) } else { (s.out - DT / SLIDE).max(0.0) };
             let at = s.shut * Pose::from_translation(Vec3::Z * s.travel * next * next * (3.0 - 2.0 * next));
-            // somebody with their back to a wall stops it
-            let walkers = |c: ColliderHandle, _: &Collider| self.is_walker(c);
-            let queries = self.physics.query_pipeline_with_filter(QueryFilter::default().predicate(&walkers));
+            // somebody with their back to a wall stops it, or who is walking into it: they are where they
+            // will be by the end of this step
+            let mut people: Vec<(Pose, &Collider)> = Vec::new();
+            for w in &self.walkers {
+                let b = &self.physics.bodies[w.body];
+                for c in b.colliders().iter().map(|&c| &self.physics.colliders[c]).filter(|c| c.is_enabled() && !c.is_sensor()) {
+                    people.extend([*b.position(), *b.next_position()].map(|at| (at * c.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY), c)));
+                }
+            }
             let met = self.physics.bodies[body].colliders().iter().any(|&c| {
                 let collider = &self.physics.colliders[c];
                 let pose = at * collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
-                queries.intersect_shape(pose, collider.shape()).next().is_some()
+                people.iter().any(|(at, c)| rapier3d::parry::query::intersection_test(&pose, collider.shape(), at, c.shape()).is_ok_and(|met| met.intersecting))
             });
             if met {
                 continue;

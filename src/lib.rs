@@ -37,6 +37,7 @@ mod spray;
 mod fire;
 mod struggle;
 mod touch;
+mod treads;
 mod under;
 mod watch;
 mod water;
@@ -70,6 +71,7 @@ pub use sound::{Audio, Bed, Cues, Footsteps, Group, Music, Outside, Underfoot, V
 pub use handover::Handover;
 pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, reach_round, rest_on};
+pub use treads::{Build, Tread, Treads};
 pub use water::Splash;
 pub use world::shot::{Matter, Struck};
 pub use ways::Ways;

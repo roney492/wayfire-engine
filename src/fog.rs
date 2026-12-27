@@ -137,6 +137,16 @@ impl World {
         }
     }
 
+    /// Forget all that any side has seen or sees, as when a match begins again on the same ground.
+    /// What is still looked at is seen again within a moment.
+    pub fn forget_seen(&mut self) {
+        // what is seen now may be seen by ones just taken away
+        for squares in [&mut self.fog.ever, &mut self.fog.now, &mut self.fog.next] {
+            squares.fill(0);
+        }
+        self.fog.show(true);
+    }
+
     /// Whether a side sees who stands at this point now. It goes by where on the ground that is, not by
     /// how high over it.
     // ponytail: a flyer behind a hill is not seen over it; look along a line to `at` when there are any
@@ -269,6 +279,27 @@ mod tests {
 
     fn steps(world: &mut World, count: usize) {
         (0..count).for_each(|_| world.step(&Input::default()));
+    }
+
+    #[test]
+    fn what_is_forgotten_is_seen_again_only_where_one_looks() {
+        let mut world = field(0.0);
+        steps(&mut world, 1);
+        let far = Vec3::new(0.0, 0.0, -20.0);
+        world.set_sight("anna", 0, 0.0);
+        world.move_thing("anna", rapier3d::prelude::Pose::from_translation(Vec3::new(0.0, 0.0, 60.0)));
+        steps(&mut world, 20);
+        assert!(!world.sees(0, far) && world.has_seen(0, far));
+        world.forget_seen();
+        assert!(!world.has_seen(0, far));
+        world.set_sight("anna", 0, 12.0);
+        let near = Vec3::new(0.0, 0.0, 40.0);
+        world.move_thing("anna", rapier3d::prelude::Pose::from_translation(near));
+        steps(&mut world, 20);
+        assert!(world.sees(0, near));
+        world.remove_thing("anna");
+        world.forget_seen();
+        assert!(!world.has_seen(0, near), "one just taken away leaves nothing behind");
     }
 
     #[test]

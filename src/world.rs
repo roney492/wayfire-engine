@@ -743,6 +743,10 @@ pub struct World {
     batches_moved: BTreeSet<String>,
     /// The things drawn lit, from `set_highlight`.
     pub(crate) highlit: BTreeSet<String>,
+    /// Showers, taps and the like: spray.rs.
+    pub(crate) sprays: Vec<crate::spray::Spraying>,
+    /// What is burning and what was hit: fire.rs.
+    pub(crate) fires: crate::fire::Fires,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -1323,6 +1327,10 @@ impl World {
     /// about `speed / 1.8` radians, and stops at the end of its range or against what is in its way.
     pub fn swing(&mut self, name: &str, speed: f32) -> bool {
         let Some(body) = self.hinge(name).map(|h| h.body) else { return false };
+        // a locked one stays
+        if self.physics.bodies[body].is_kinematic() {
+            return false;
+        }
         self.physics.bodies[body].set_angvel(Vec3::Y * speed, true);
         true
     }
@@ -1332,6 +1340,26 @@ impl World {
         let hinge = self.hinge(name)?;
         let body = &self.physics.bodies[hinge.body];
         Some((turned(hinge.shut, *body.rotation()), body.angvel().y))
+    }
+
+    /// Lock a hinged thing that is shut, or unlock it. Locked, nothing swings it: not `swing`, not
+    /// whoever walks into it, nor what is thrown at it. False if it has no hinge or stands open. A
+    /// script reads it as `name.locked`.
+    pub fn lock(&mut self, name: &str, locked: bool) -> bool {
+        let Some((body, shut)) = self.hinge(name).map(|h| (h.body, h.shut)) else { return false };
+        let body = &mut self.physics.bodies[body];
+        if locked {
+            // as near shut as a door comes to rest
+            if turned(shut, *body.rotation()).abs() > 0.05 {
+                return false;
+            }
+            body.set_rotation(shut, true);
+            body.set_angvel(Vec3::ZERO, true);
+            body.set_body_type(RigidBodyType::KinematicPositionBased, true);
+        } else {
+            body.set_body_type(RigidBodyType::Dynamic, true);
+        }
+        true
     }
 
     /// Hold the hinged things to their ranges. One that reaches an end slowly stays there, as a door
@@ -2149,6 +2177,8 @@ impl World {
             // (an arm it has swung into a car since)
             self.keep_out_of_cars(true);
             self.swing_hair();
+            self.fly();
+            self.burn();
             self.pass_time();
         }
         self.sound_around();
@@ -2816,6 +2846,8 @@ impl World {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
             "open" => return self.opened(thing),
+            "drops" => return self.sprays.iter().find(|s| s.name == thing).map(|s| s.live as f32),
+            "locked" => return self.hinge(thing).map(|h| self.physics.bodies[h.body].is_kinematic() as u8 as f32),
             "kept" => return self.store(thing).map(|_| self.contents(thing).len() as f32),
             "stowed" => return found.map(|_| self.kept_in(thing).is_some() as u8 as f32),
             "struck" => return found.map(|_| *self.hands.struck.get(thing).unwrap_or(&0) as f32),
@@ -3397,6 +3429,29 @@ mod tests {
         let script = "wait 30\nKeyO 1\nwait 150\nexpect door.swung < -97\nexpect door.swung >= -101\n\
                       KeyC 1\nwait 150\nexpect door.swung > -0.2\nexpect door.swung <= 0.2\nexpect clips 0";
         assert_eq!(run_script(with_door(), script), 0);
+    }
+
+    #[test]
+    fn a_locked_door_is_not_pushed_or_swung() {
+        let mut world = with_door();
+        world.on_step(|w| {
+            if w.frame == 40 || w.pressed("KeyU") {
+                w.lock("door", w.frame == 40);
+            }
+        });
+        let script = "wait 60\nexpect door.locked 1\nforward 200\nexpect door.swung > -0.5\nexpect door.swung < 0.5\n\
+                      expect z < 2.0\nKeyO 1\nwait 60\nexpect door.swung > -0.5\nexpect clips 0\n\
+                      KeyU 1\nwait 30\nexpect door.locked 0\nforward 200\nexpect door.swung < -45\nexpect z > 2.8";
+        assert_eq!(run_script(world, script), 0);
+        // one that stands open cannot be locked
+        let mut world = with_door();
+        world.on_step(|w| {
+            if w.pressed("KeyL") {
+                let done = w.lock("door", true);
+                w.report("done", done as u8 as f32);
+            }
+        });
+        assert_eq!(run_script(world, "wait 30\nKeyO 1\nwait 150\nKeyL 1\nwait 5\nexpect done 0\nexpect door.locked 0"), 0);
     }
 
     #[test]

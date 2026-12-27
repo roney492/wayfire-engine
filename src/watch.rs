@@ -336,7 +336,7 @@ impl Watch {
     }
 
     /// Which (batch, instance) may reach into the box.
-    fn scenery_near(&self, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
+    fn scenery_near(&self, world: &World, low: Vec3, high: Vec3) -> BTreeSet<(usize, usize)> {
         let square = |v: f32| (v / CELL).floor() as i32;
         let mut near = BTreeSet::new();
         for x in square(low.x)..=square(high.x) {
@@ -344,6 +344,8 @@ impl Watch {
                 near.extend(self.scenery.get(&(x, z)).into_iter().flatten().copied());
             }
         }
+        // a batch moved since it was filed may have lost copies
+        near.retain(|&(b, i)| i < world.batches[b].instances.len());
         near
     }
 
@@ -399,7 +401,7 @@ impl Watch {
                     found.push(thing.name.as_str());
                 }
             }
-            for (b, i) in self.scenery_near(low, high) {
+            for (b, i) in self.scenery_near(world, low, high) {
                 let batch = &world.batches[b];
                 let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
                 if !apart(self.takes_up(world, mesh, model)) && self.meets(world, mesh, model, &body) {
@@ -593,7 +595,7 @@ impl Watch {
         let (low, high) = (a.min(b) - radius, a.max(b) + radius);
         let apart = |(from, to): (Vec3, Vec3)| low.cmpgt(to).any() || high.cmplt(from).any();
         let mut near: Vec<_> = things.iter().filter(|t| !apart(t.takes_up)).map(|t| (t.name, t.mesh, t.model)).collect();
-        for (batch, i) in self.scenery_near(low, high) {
+        for (batch, i) in self.scenery_near(world, low, high) {
             let batch = &world.batches[batch];
             let (mesh, model) = (batch.levels[0].0, batch.instances[i]);
             near.push((batch.name.as_str(), mesh, model));
@@ -659,6 +661,18 @@ mod tests {
         let mut world = shelf(Look::Plain);
         world.allow("through", "bough");
         assert_eq!(run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_batch_that_has_lost_copies_since_it_was_looked_over_is_no_trouble() {
+        // the player walks to where the only copy was
+        let mut world = shelf(Look::Plain);
+        world.on_step(|w| {
+            if w.frame == 30 {
+                w.move_batch("bough", Vec::new());
+            }
+        });
+        assert_eq!(run_script(world, "wait 10\nforward 120\nexpect warnings 0"), 0);
     }
 
     #[test]

@@ -1176,7 +1176,7 @@ impl World {
                 Act::Eases { .. } => 0.0,
                 Act::Gives(_) => 4.0,
             })),
-            "still" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.now.still)),
+            "lain" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.now.still)),
             "strained" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.build.strained(&d.poses).to_degrees())),
             "apart" => Some(doll.map_or(0.0, |d| {
                 let off = |i: usize| (d.poses[d.build.links[i].above] * d.joints[i]).distance(d.poses[i].translation);

@@ -1118,7 +1118,9 @@ impl World {
         let ahead = flat(doll.lies().rotation * Vec3::Z);
         let facing = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
         let mut feet = play.feet[1];
-        feet.y = self.lying_on(feet.with_y(doll.poses[0].translation.y)).0.y;
+        // (on a slope the round end of what stands there rests higher than its middle)
+        let (on, faces) = self.lying_on(feet.with_y(doll.poses[0].translation.y));
+        feet.y = on.y + 0.3 * (1.0 / faces.y.max(0.5) - 1.0);
         let i = self.things.iter().position(|t| t.name == name).expect("one that is shown");
         let model = model_of(self, i);
         // (ends the doll, and starts the ease)
@@ -1468,6 +1470,23 @@ pub(super) mod tests {
             assert_eq!(world.value("anna.ragdoll"), Some(0.0));
             assert!(world.clips.is_empty(), "{:?}", world.clips);
         }
+    }
+
+    #[test]
+    fn who_gets_up_on_a_slope_stands_on_it_and_not_in_it() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(128, 0.5, |_, z| -0.7 * z));
+        let skin = person(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        world.step(&Input::default());
+        world.tumble("anna", Vec3::new(0.0, 0.5, 2.0));
+        falls(&mut world, "anna", &[]);
+        assert!(world.get_up("anna", None, 2.0));
+        for _ in 0..240 {
+            world.step(&Input::default());
+        }
+        assert!(world.rising("anna").is_none() && world.walker_motion("anna").unwrap().grounded);
+        assert!(world.clips.is_empty(), "{:?}", world.clips);
     }
 
     #[test]

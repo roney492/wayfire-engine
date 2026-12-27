@@ -64,6 +64,7 @@ impl World {
     pub fn stagger(&mut self, name: &str, way: Vec3, seconds: f32) {
         if let Some(w) = self.walker_mut(name).filter(|w| !w.held) {
             w.stagger = (0.0, seconds.max(DT), Vec3::new(way.x, 0.0, way.z));
+            w.reels = true;
         }
     }
 

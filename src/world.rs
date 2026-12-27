@@ -494,6 +494,8 @@ struct Walker {
     loose: (f32, Vec3),
     /// A stagger under way: seconds into it, how many it takes, and the metres it carries them.
     stagger: (f32, f32, Vec3),
+    /// Struck or shoved, and not gone anywhere of their own accord since: src/world/walls.rs.
+    reels: bool,
     /// Off their feet: `body` is a loose one meanwhile.
     tumble: Option<Tumble>,
     /// How far under `body` the lowest of them is, while the engine has their limbs.
@@ -1672,6 +1674,7 @@ impl World {
             climb: None,
             loose: (0.0, Vec3::ZERO),
             stagger: (0.0, 0.0, Vec3::ZERO),
+            reels: false,
             tumble: None,
             low: None,
             water: Default::default(),
@@ -2578,7 +2581,10 @@ impl World {
         if self.swim(i, &order) || self.climb_ladder(i, &order) || self.get_over(i, &order) {
             return;
         }
-        let walls = self.walls(&self.walkers[i], 1.0);
+        // (one who walks is stopped by the capsule alone: an elbow at the edge of an open door is no wall,
+        // nor is one who takes aim with his nose to a wall put back from it)
+        self.walkers[i].reels &= order.go == Vec3::ZERO || self.stopped(&self.walkers[i].name);
+        let walls = if self.walkers[i].reels { self.walls(&self.walkers[i], 1.0) } else { Vec::new() };
         let clear = walls::keep_clear(&walls, Vec3::ZERO);
         let w = &mut self.walkers[i];
         let light = w.light;

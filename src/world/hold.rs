@@ -519,6 +519,7 @@ impl World {
     pub fn knock(&mut self, name: &str, way: Vec3) {
         if let Some(w) = self.walker_mut(name).filter(|w| !w.held) {
             w.loose = (0.33, Vec3::new(way.x, 0.0, way.z).clamp_length_max(4.0));
+            w.reels = true;
         }
     }
 

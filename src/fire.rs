@@ -19,7 +19,7 @@ const BLINK: u64 = 7;
 /// Blazes a line is made of, at the most.
 const BLAZES: usize = 12;
 /// Flames, their bright hearts, and smoke.
-const BATCHES: [&str; 3] = ["fire.flames", "fire.hearts", "fire.smoke"];
+pub(crate) const BATCHES: [&str; 3] = ["fire.flames", "fire.hearts", "fire.smoke"];
 
 /// A fire burning at `from`, or all along from there to `to`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -52,7 +52,7 @@ pub(crate) struct Fires {
     /// The frame up to which each thing that was hit shows it.
     hit: BTreeMap<String, u64>,
     /// The batches are there.
-    drawn: bool,
+    pub(crate) drawn: bool,
 }
 
 /// A tongue of flame: a metre in half width, with its point up +Y.

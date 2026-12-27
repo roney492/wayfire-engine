@@ -808,6 +808,12 @@ pub struct World {
     /// The most steps of 1/60 s the world moves for one picture: 15 as at the start. Time over that
     /// is let go, so a machine too slow to keep up runs slow and does not fall ever further behind.
     pub most_steps: u32,
+    /// How many times as fast as the clock a world with a window runs: 1 as at the start. 2 takes
+    /// two steps of 1/60 s where it took one, so `most_steps` wants doubling with it. A script's run
+    /// is not changed: it steps as its lines say.
+    pub speed: f32,
+    /// Seconds from one picture to the next, smoothed: 0 in a run with no window.
+    pub frame_seconds: f32,
     /// True fills the screen with the window.
     pub fullscreen: bool,
     pub(crate) closing: bool,
@@ -946,6 +952,7 @@ impl World {
         world.physics.integration_parameters.dt = DT;
         world.window = (1280, 720);
         world.most_steps = 15;
+        world.speed = 1.0;
         world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
@@ -1468,7 +1475,14 @@ impl World {
         }
     }
 
+    /// The ground, its solid and its mesh. A second one takes the first's place.
     pub fn set_terrain(&mut self, terrain: Terrain) {
+        // ponytail: the renderer keeps what it made of broken rock by place, so ground with crags is
+        // not to be replaced; painted ground has none
+        if let Some(at) = self.things.iter().position(|t| t.look == Look::Ground) {
+            let old = self.things.remove(at);
+            self.physics.remove_body(old.body);
+        }
         // its drawn mesh takes a third of the time a world is made in: it waits until something is drawn
         let mesh = if UNDRAWN.get() { Mesh::new(Vec::new(), Vec::new(), None) } else { terrain.mesh() };
         let mut solid = terrain.solid().into_iter();

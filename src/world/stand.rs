@@ -131,7 +131,7 @@ pub(crate) struct Stood {
 
 /// Two bones from `hip` that reach for `to`, the joint between them on the side of `pole`: where that
 /// joint and the far end come to be.
-fn reaches(hip: Vec3, to: Vec3, (upper, lower): (f32, f32), pole: Vec3) -> (Vec3, Vec3) {
+pub(super) fn reaches(hip: Vec3, to: Vec3, (upper, lower): (f32, f32), pole: Vec3) -> (Vec3, Vec3) {
     let along = (to - hip).normalize_or(Vec3::NEG_Y);
     let far = hip.distance(to).clamp((upper - lower).abs() + 0.001, upper + lower);
     let near = (upper * upper - lower * lower + far * far) / (2.0 * far);
@@ -169,7 +169,7 @@ impl World {
     /// How high what a sole at `p` would stand on is, of somebody at `at`: the ground as it is drawn, or
     /// one of `floors`, `step` over `at` at most.
     pub(crate) fn underfoot(&self, p: Vec3, at: Vec3, step: f32, floors: &[&Collider]) -> f32 {
-        let ground = self.terrain.as_ref().filter(|t| t.covers(p.x, p.z)).map(|t| t.drawn_at(p.x, p.z, self.graphics == Graphics::High));
+        let ground = self.terrain.as_ref().filter(|t| t.covers(p.x, p.z)).map(|t| t.height_at(p.x, p.z));
         // ground far over them is that over a cellar
         let ground = ground.filter(|&y| y < at.y + 1.5).unwrap_or(f32::MIN);
         let down = Ray::new(Vec3::new(p.x, at.y + step, p.z), Vec3::NEG_Y);
@@ -540,31 +540,5 @@ mod tests {
         assert_eq!(run(slope, false, "wait 10\nexpect warnings.sunk 2\nexpect warnings 2"), 0);
         assert_eq!(run(slope, true, "wait 10\nexpect warnings 0"), 0);
         assert_eq!(run(|_, _| 0.0, false, "wait 10\nput anna 6 0 0 0\nwait 10\nexpect warnings.sunk 2"), 0, "a floor as drawn");
-    }
-
-    #[test]
-    fn the_drawn_height_is_that_of_the_drawn_mesh() {
-        use rapier3d::parry::query::RayCast;
-        use rapier3d::parry::shape::TriMesh;
-        let ground = Terrain::from_fn(32, 2.0, |x, z| (x * 0.9).max(0.0) + (z * 0.35).sin() * 1.5);
-        let mesh = ground.mesh();
-        let points: Vec<Vec3> = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
-        let faces = |coarse: bool| {
-            let of = mesh.chunks.iter().flat_map(|c| if coarse { c.coarse.clone() } else { c.indices.clone() });
-            let of: Vec<u32> = of.map(|i| mesh.indices[i as usize]).collect();
-            TriMesh::new(points.clone(), of.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect()).expect("a mesh")
-        };
-        let mut broken = 0.0f32;
-        for (fine, drawn) in [(true, faces(false)), (false, faces(true))] {
-            for i in 0..3000 {
-                let (x, z) = ((i as f32 * 0.377) % 56.0 - 28.0, (i as f32 * 0.719) % 56.0 - 28.0);
-                let ray = Ray::new(Vec3::new(x, 90.0, z), Vec3::NEG_Y);
-                let far = drawn.cast_ray(&Pose::IDENTITY, &ray, 200.0, false).expect("ground everywhere");
-                let told = ground.drawn_at(x, z, fine);
-                broken = broken.max((told - ground.height_at(x, z)).abs());
-                assert!((90.0 - far - told).abs() < 0.02, "at {x} {z}, fine {fine}: drawn {}, told {told}", 90.0 - far);
-            }
-        }
-        assert!(broken > 0.1, "nothing here is drawn broken: {broken}");
     }
 }

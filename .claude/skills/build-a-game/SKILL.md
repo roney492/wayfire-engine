@@ -66,6 +66,10 @@ Walkers swim by themselves: from 1.35 m of water they float with the soles 1.35 
 is room. `swimming("anna")` is `Some(Swim { going, fast, out, under, low, rise })` meanwhile: pose them by it, with `feet` where the
 soles of one floating upright are and `grounded` false. The capsule lies along the way they face.
 
+Ground of 40° to 79° is climbed on hands and feet, 0.4 m/s and less the steeper. `climb("anna")` is `Some(Climb { at, out,
+limbs })` meanwhile: put palms and soles on `limbs` (left hand, right hand, left foot, right foot) and the hips over `at`; what holds
+stays where it is, and the body goes only while one of them is `moving`. `ways()` gives up the face and to the right.
+
 They dive with `controls.dive` (`Steer::dive`) held, rise with jump and drift up at 0.15 m/s left alone; the camera goes
 under with the player. `under` says the mouth is under water: there is no limit to how long, so air is the game's to
 count. A diver lies up to 0.6 m (`low`) lower over `feet` than on the surface, and `rise` is metres a second upwards.

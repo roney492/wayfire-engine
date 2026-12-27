@@ -103,7 +103,8 @@ impl Watch {
             {
                 let went = Vec3::new(at.x - gait.at.x, 0.0, at.z - gait.at.z).length();
                 // only what goes somewhere: a shifting of the weight is no walk
-                if went > 0.2 * DT {
+                // and no climber, whose lowest foot may be the one that reaches
+                if went > 0.2 * DT && world.climbing(body.name).is_none() {
                     gait.went += went;
                     gait.slid += Vec3::new(here.x - there.x, 0.0, here.z - there.z).length();
                 }

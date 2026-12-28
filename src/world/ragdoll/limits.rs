@@ -9,6 +9,8 @@ use crate::lay::Given;
 const COMES_BACK: f32 = 5.0;
 /// So little past it, in radians, is let be, or whoever lies on a limb would never come to rest.
 const LETS: f32 = 0.01;
+/// From how far from the eye nobody sees at once that a hand is in a side, in metres.
+const FAR: f32 = 25.0;
 
 impl Build {
     /// How far past what it turns each joint is.

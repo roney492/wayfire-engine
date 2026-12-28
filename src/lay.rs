@@ -57,9 +57,9 @@ const PULLS: f32 = 0.1;
 const TILT: f32 = 0.8;
 
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
-/// the last step, and for how many seconds it has lain there: the next goes on from there.
+/// the last step, for how many seconds it has lain there, and how each trembles: the next goes on from there.
 #[derive(Clone, Default)]
-pub struct Given(Vec<Quat>, Vec<Vec3>, f32);
+pub struct Given(Vec<Quat>, Vec<Vec3>, f32, Vec<Tremble>);
 
 /// How often a joint turned round of late, and which way it was last to go. What is sent to and fro between
 /// two ways goes less and less of the way, and comes to rest between them.
@@ -523,6 +523,7 @@ impl Skin {
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
         given.1.resize(arm.len(), Vec3::ZERO);
+        given.3.resize(arm.len(), Tremble::default());
         let meant = Quat::from_mat4(&moves[hand]);
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
@@ -549,6 +550,9 @@ impl Skin {
             // it gathers speed, and slows in time to stop there
             let turn = to * given.0[k].inverse();
             let off = (if turn.w < 0.0 { -turn } else { turn }).normalize().to_scaled_axis();
+            // (one that is on its way to lie on somebody is not to be late: they come nearer)
+            given.3[k].sent(off);
+            let off = if lies > 0.0 { off } else { off * given.3[k].share() };
             let pace = off * (2.0 * gathers / off.length().max(1e-6)).sqrt().min(1.0);
             let more = (pace - given.1[k]).lerp(off.clamp_length_max(PULLS) * SPRING - given.1[k] * 2.0 * SPRING.sqrt(), rests);
             given.1[k] = (given.1[k] + more.clamp_length_max(gathers)).clamp_length_max(QUICK);

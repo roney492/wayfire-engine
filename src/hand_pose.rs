@@ -138,9 +138,14 @@ impl Shape {
     /// How near the skin that closes on things comes to `thing`, or to the bones `also` with that
     /// much flesh, along each bone of finger `f` so turned; and how near any of its skin comes to
     /// `thing`, below zero being in it.
-    fn gaps(&self, f: usize, thing: &impl Near, (at, turns): ([Vec3; 4], [Quat; 3]), also: &[(Vec3, Vec3, f32)]) -> ([f32; 3], f32) {
+    fn gaps(&self, f: usize, thing: &impl Near, so: ([Vec3; 4], [Quat; 3]), also: &[(Vec3, Vec3, f32)]) -> ([f32; 3], f32) {
+        self.gaps_of(&self.dots[f], f, thing, so, also)
+    }
+
+    /// The same of some of its points.
+    fn gaps_of(&self, dots: &[Dot], f: usize, thing: &impl Near, (at, turns): ([Vec3; 4], [Quat; 3]), also: &[(Vec3, Vec3, f32)]) -> ([f32; 3], f32) {
         let (mut near, mut deepest) = ([0.05f32; 3], 0.05f32);
-        for dot in &self.dots[f] {
+        for dot in dots {
             let p = self.turned(f, dot, &at, &turns);
             let gap = thing.gap(p);
             deepest = deepest.min(gap);
@@ -263,18 +268,22 @@ fn from_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 }
 
 /// The angles, each between a low and a high of degrees, that `cost` likes best: tried a step apart,
-/// then a quarter of a step apart as far as half a step about the best. Returned in degrees; none if `cost` allows none.
-fn best<const N: usize>(ranges: [(f32, f32, f32); N], cost: impl Fn([f32; N]) -> Option<f32>) -> Option<[f32; N]> {
+/// then a quarter of a step apart as far as half a step about the best. `cost` is told the
+/// least so far, and need not go into what cannot be under it. Returned in degrees; none if it allows none.
+fn best<const N: usize>(ranges: [(f32, f32, f32); N], cost: impl Fn([f32; N], f32) -> Option<f32>) -> Option<[f32; N]> {
     let search = |ranges: [(f32, f32, f32); N]| {
         let counts = ranges.map(|(low, high, step)| ((high - low) / step).round() as usize + 1);
         let mut found: Option<(f32, [f32; N])> = None;
-        for mut n in 0..counts.iter().product::<usize>() {
+        let all = counts.iter().product::<usize>();
+        // (by leaps, which come upon a good one early; a prime no count has in it, so to each once)
+        for n in 0..all {
+            let mut n = n * 7919 % all;
             let angles: [f32; N] = std::array::from_fn(|i| {
                 let k = n % counts[i];
                 n /= counts[i];
                 ranges[i].0 + ranges[i].2 * k as f32
             });
-            if let Some(c) = cost(angles)
+            if let Some(c) = cost(angles, found.map_or(f32::MAX, |f| f.0))
                 && found.is_none_or(|(least, _)| c < least)
             {
                 found = Some((c, angles));
@@ -432,8 +441,13 @@ impl Skin {
         for f in 1..5 {
             const MOST: [f32; 3] = [90.0, 110.0, 80.0];
             let near = |a: [f32; 3]| shape.gaps(f, &thing, shape.finger(f, a.map(f32::to_radians)), &[]).0;
-            let closed = |most: [f32; 3], follows: bool| {
-                let mut a = [-10.0, 0.0, 0.0];
+            // (all that can stop a joint is the skin that closes on things, from it on)
+            let stops = |k: usize, a: [f32; 3]| {
+                let (at, turns) = shape.finger(f, a.map(f32::to_radians));
+                shape.dots[f].iter().any(|d| d.face && d.bone >= k && thing.gap(shape.turned(f, d, &at, &turns)) < -0.001)
+            };
+            let closed = |first: f32, most: [f32; 3], follows: bool| {
+                let mut a = [first, 0.0, 0.0];
                 for k in 0..3 {
                     while a[k] < most[k] {
                         let mut next = a;
@@ -441,7 +455,7 @@ impl Skin {
                         if k == 1 {
                             next[2] = if follows { next[1] * 0.5 } else { -10.0 };
                         }
-                        if near(next)[k..].iter().any(|&gap| gap < -0.001) {
+                        if stops(k, next) {
                             break;
                         }
                         a = next;
@@ -454,10 +468,14 @@ impl Skin {
                 let off: f32 = near(a).iter().map(|gap| (gap - 0.001).max(0.0) + 5.0 * (gap - 0.002).max(0.0)).sum();
                 off + 3e-5 * ((a[1] - a[0]).abs() + (a[2] - a[1] * 0.6).abs())
             };
-            let full = closed(MOST, true);
+            let full = closed(-10.0, MOST, true);
             // the end lies back instead where, following, it would come against the thing first and
             // hold the middle off it
-            let ways = (0..16).map(|n| closed([full[0] - 6.0 * (n / 2) as f32, MOST[1], MOST[2]], n % 2 == 0));
+            let ways = (0..16).map(|n| {
+                // (it has been that far already)
+                let knuckle = full[0] - 6.0 * (n / 2) as f32;
+                closed(knuckle.max(-10.0), [knuckle, MOST[1], MOST[2]], n % 2 == 0)
+            });
             let a = ways.fold((cost(full), full), |best, a| if cost(a) < best.0 { (cost(a), a) } else { best }).1;
             if near(a).into_iter().fold(f32::MAX, f32::min) < 0.012 {
                 pose.bend[f - 1] = a;
@@ -471,13 +489,18 @@ impl Skin {
         let under = shape.flesh.iter().filter(|p| (p.dot(shape.along) - knuckle * 0.7).abs() < 0.012);
         let deep = under.map(|p| p.dot(shape.palm)).fold(0.01, f32::max);
         let thick = shape.thick[0];
+        let end: Vec<Dot> = shape.dots[0].iter().filter(|d| d.face && d.bone == 2).copied().collect();
         // what going into it by more than 2 mm costs
         let into = |deepest: f32| 20.0 * (-0.002 - deepest).max(0.0);
         // wide open round a thick thing, over the fingers round a thin one, and farther over round a
         // handle. A thumb does not reach so far round anything thicker
         let handle = along != Vec3::ZERO && radius < 0.025;
         let [turn, lift] = if handle { [(-45.0, 60.0), (-45.0, 75.0)] } else { [(-30.0, 60.0), (-40.0, 50.0)] };
-        let found = best([(turn.0, turn.1, 10.0), (lift.0, lift.1, 10.0), (0.0, 60.0, 10.0), (-10.0, 80.0, 10.0)], |a| {
+        let found = best([(turn.0, turn.1, 10.0), (lift.0, lift.1, 10.0), (0.0, 60.0, 10.0), (-10.0, 80.0, 10.0)], |a, least| {
+            let odd = 5e-5 * ((a[0] - 30.0).abs() + (a[1] - 25.0).abs()) + 1e-5 * ((a[2] - 25.0).abs() + (a[3] - 25.0).abs());
+            if odd >= least {
+                return None;
+            }
             let (p, turns) = shape.thumb(a.map(f32::to_radians), from.roll.to_radians());
             // round a handle it comes over from the other side: its end past the middle of the rod,
             // seen from the palm, not under it beside the first finger
@@ -492,8 +515,12 @@ impl Skin {
             if crosses || own[1..].iter().any(|&(at, mine)| shape.in_palm(at, mine, deep)) {
                 return None;
             }
+            // (most are ruled out by its end alone)
+            let (near, deepest) = shape.gaps_of(&end, 0, &thing, (p, turns), &backs);
+            if 2.0 * near[2].max(0.0) + into(deepest) + odd >= least {
+                return None;
+            }
             let (near, deepest) = shape.gaps(0, &thing, (p, turns), &backs);
-            let odd = 5e-5 * ((a[0] - 30.0).abs() + (a[1] - 25.0).abs()) + 1e-5 * ((a[2] - 25.0).abs() + (a[3] - 25.0).abs());
             Some(2.0 * near[2].max(0.0) + near[1].max(0.0) + into(deepest) + odd)
         });
         if let Some(found) = found {
@@ -564,7 +591,7 @@ impl Skin {
             let thick = shape.thick[0];
             // on the outside of their middle bones
             let over = fingers.map(|(at, by)| at[1].lerp(at[2], 0.6) + shape.palm * (by[1] + thick[2]));
-            let found = best([(-40.0, 80.0, 20.0), (-20.0, 80.0, 20.0), (0.0, 60.0, 20.0), (0.0, 80.0, 20.0), (-80.0, 80.0, 20.0)], |[across, out, middle, end, roll]| {
+            let found = best([(-40.0, 80.0, 20.0), (-20.0, 80.0, 20.0), (0.0, 60.0, 20.0), (0.0, 80.0, 20.0), (-80.0, 80.0, 20.0)], |[across, out, middle, end, roll], _| {
                 let p = shape.thumb([across, out, middle, end].map(f32::to_radians), roll.to_radians()).0;
                 let own = [(p[1].lerp(p[2], 0.5), thick[1]), (p[2], thick[1]), (p[2].lerp(p[3], 0.5), thick[2]), (p[3], thick[2])];
                 let into = own.iter().any(|&(at, mine)| {

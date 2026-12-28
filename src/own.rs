@@ -1,5 +1,5 @@
-//! A body kept out of itself: a forearm and a hand that a pose has in their own trunk, head or legs are
-//! bent out of them, for everybody who is posed (`Skin::bend`, `Skin::gives`), with nothing to set up.
+//! A body kept out of itself: a forearm and a hand that a pose has in their own trunk, head, legs or
+//! other arm are bent out of them, for everybody who is posed (`Skin::bend`, `Skin::gives`), with nothing to set up.
 //!
 //! The rest of a body moves with its bones, so its skin is filed once as it is at rest, and a place is
 //! brought back to that by the bone it is asked about: nothing is made anew from step to step.
@@ -12,7 +12,7 @@ use crate::Skin;
 use crate::lay::{Dot, Felt, Given, QUICK};
 
 /// How far an arm may press into the rest of its own body, in metres: flesh gives, and so do clothes.
-pub(crate) const PRESS: f32 = 0.006;
+const PRESS: f32 = 0.006;
 /// One that is no further in than this is let be, unless it is giving way already.
 const BEGINS: f32 = 0.01;
 /// A lump of an arm and one of the rest of the body whose middles are further apart than this do not
@@ -25,11 +25,13 @@ const FINE: f32 = 0.012;
 const UNASKED: u32 = u32::MAX;
 const NOWHERE: u32 = u32::MAX - 1;
 
-/// A body at rest without its arms: its skin, the bone that has each point of it, and the lumps it is of.
+/// A body at rest: its skin, the bone that has each point of it, and the lumps it is of but for its hands'.
 pub(crate) struct Own {
     felt: Felt,
     of: Vec<usize>,
     lumps: Vec<(usize, Vec3)>,
+    /// Which arm a bone is of, if it is.
+    arm: Vec<Option<usize>>,
     /// Those of each forearm and hand, by their places among all of the skin's, and their points.
     arms: [(Vec<(usize, usize, Vec3)>, Vec<u32>); 2],
     low: Vec3,
@@ -43,22 +45,25 @@ pub(crate) type Kept = OnceCell<Option<Own>>;
 
 impl Own {
     fn of(skin: &Skin) -> Option<Own> {
-        let uppers = [skin.hand_bones(0)?.upper, skin.hand_bones(1)?.upper];
-        let mut dots: Vec<&Dot> = skin.dots_of(|b| !uppers.iter().any(|&u| skin.hangs(b, u))).collect();
+        let bones = [skin.hand_bones(0)?, skin.hand_bones(1)?];
+        // (hands hold one another)
+        let holds = |b: usize| bones.iter().any(|h| skin.hangs(b, h.hand));
+        let arm = (0..skin.bones.len()).map(|b| bones.iter().position(|h| skin.hangs(b, h.upper))).collect();
+        let mut dots: Vec<&Dot> = skin.dots_of(|_| true).collect();
         let felt = Felt::of(dots.iter().map(|d| d.rest()).collect());
         // (in the order those are filed in)
         dots.sort_by_key(|d| felt.place(d.rest().0));
         let arms = [0, 1].map(|side| {
-            let fore = skin.hand_bones(side).expect("both were found").fore;
+            let fore = bones[side].fore;
             let lumps = skin.lumps().enumerate().filter(|l| skin.hangs(l.1.0, fore)).map(|(i, (bone, at))| (i, bone, at)).collect();
             (lumps, skin.dots().iter().enumerate().filter(|d| skin.hangs(d.1.bone, fore)).map(|d| d.0 as u32).collect())
         });
-        let lumps = skin.lumps().filter(|l| !uppers.iter().any(|&u| skin.hangs(l.0, u))).collect();
+        let lumps = skin.lumps().filter(|l| !holds(l.0)).collect();
         // (a place in the body is in the box round its skin)
         let low = dots.iter().fold(Vec3::MAX, |l, d| l.min(d.rest().0));
         let high = dots.iter().fold(Vec3::MIN, |h, d| h.max(d.rest().0));
         let size = ((high - low).max(Vec3::ZERO) / FINE).to_array().map(|v| v as usize + 1);
-        Some(Own { of: dots.iter().map(|d| d.bone).collect(), felt, lumps, arms, low, size, near: vec![Cell::new(UNASKED); size.iter().product()] })
+        Some(Own { of: dots.iter().map(|d| d.bone).collect(), felt, lumps, arm, arms, low, size, near: vec![Cell::new(UNASKED); size.iter().product()] })
     }
 
     /// How deep a place is in what this bone has of the body at rest, and the way out. Where the nearest
@@ -112,11 +117,11 @@ impl Beside<'_> {
 }
 
 impl Skin {
-    pub(crate) fn beside(&self, side: usize, moves: &[Mat4]) -> Option<Beside<'_>> {
+    fn beside(&self, side: usize, moves: &[Mat4]) -> Option<Beside<'_>> {
         let own = self.own.get_or_init(|| Own::of(self)).as_ref()?;
         let middle = self.joint(moves, self.hand_bones(side)?.hand);
         let (mut bones, mut about) = (Vec::<(usize, Mat4, Mat4)>::new(), Vec::<(usize, Vec3)>::new());
-        for &(bone, at) in &own.lumps {
+        for &(bone, at) in own.lumps.iter().filter(|l| own.arm[l.0].is_none_or(|arm| arm != side)) {
             let at = moves[bone].transform_point3(at);
             if at.distance_squared(middle) < (LONG + ABOUT) * (LONG + ABOUT) {
                 let known = bones.iter().position(|b| b.0 == bone).unwrap_or_else(|| {
@@ -136,12 +141,16 @@ impl Skin {
 
     /// Its forearms and hands out of the rest of it, as `moves` have it, no faster than arms go: from how
     /// they were `given` way at the last step. The two take turns, a `frame` each, and of one that is in
-    /// nothing a third is looked at when it is its turn.
-    // ponytail: not an arm out of the other arm, nor a leg out of the other, for hands are clasped and
-    // legs crossed on purpose; and an upper arm lies against its own side
-    pub(crate) fn keep_off_itself(&self, moves: &mut [Mat4], given: &mut [Given; 2], frame: u64) {
-        for (side, given) in given.iter_mut().enumerate() {
-            if frame % 2 != side as u64 {
+    /// nothing a third is looked at when it is its turn. One who `holds` somebody has their arms between the
+    /// two of them, with nowhere to go but into the other: those are let be.
+    // ponytail: not a hand out of the other, nor a leg out of the other, for hands are clasped and legs
+    // crossed on purpose; and an upper arm lies against its own side
+    pub(crate) fn keep_off_itself(&self, moves: &mut [Mat4], given: &mut [Given; 2], frame: u64, holds: bool) {
+        // (the one whose turn it is out of how the other has come to be)
+        let turn = (frame % 2) as usize;
+        for side in [1 - turn, turn] {
+            let given = &mut given[side];
+            if side != turn {
                 if !given.is_none() {
                     self.as_given(side, moves, given);
                     self.settle_wrists(moves, true);
@@ -152,11 +161,11 @@ impl Skin {
             let dots = beside.own.arms[side].1.iter().map(|&i| (&self.dots()[i as usize], true));
             let dots: Vec<(&Dot, bool)> = dots.filter(|d| beside.near[d.0.lump] != 0).collect();
             let mut some = dots.iter().skip((frame / 2 % 3) as usize).step_by(3);
-            if given.is_none() && !some.any(|d| beside.deep(d.0, d.0.shown(moves)).is_some_and(|o| o.0 > BEGINS)) {
+            if given.is_none() && (holds || !some.any(|d| beside.deep(d.0, d.0.shown(moves)).is_some_and(|o| o.0 > BEGINS))) {
                 *given = Given::default();
                 continue;
             }
-            self.give_way(side, moves, QUICK, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| beside.deep(dot, p), PRESS, false, false));
+            self.give_way(side, moves, QUICK, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| if holds { None } else { beside.deep(dot, p) }, PRESS, false, false));
         }
     }
 }

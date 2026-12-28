@@ -68,7 +68,7 @@ impl Done {
 /// The same for both, as last done and the frame before that.
 #[derive(Default)]
 pub(super) struct Kept {
-    frame: u64,
+    pub(super) frame: u64,
     now: [Done; 2],
     before: Option<[Done; 2]>,
 }

@@ -133,18 +133,12 @@ impl World {
     /// Where the skins of two characters are in one another as they are drawn now, the deepest place of
     /// each two parts, deepest first. Their hair counts as it hangs, not as it swings. For checking: it
     /// goes by every triangle, which takes longer than a step has. Of a character in itself it tells the
-    /// forearms and the hands that are in the rest of it.
+    /// forearms and the hands that are in the rest of it, but for hands in each other.
     pub fn skins_in(&self, one: &str, other: &str) -> Vec<Sunk> {
-        let own = one == other;
-        let (one, other) = (Drawn::of(self, one, NONE), Drawn::of(self, other, if own { |part| part.contains("Arm") || part.contains("Hand") } else { NONE }));
-        let (Some(one), Some(other)) = (one, other) else { return Vec::new() };
         let mut found: HashMap<(usize, usize), (f32, Vec3)> = HashMap::new();
-        for (from, to, turned) in [(&one, &other, false), (&other, &one, true)].into_iter().take(if own { 1 } else { 2 }) {
+        let mut look = |from: &Drawn, to: &Drawn, turned: bool, of: &dyn Fn(&str) -> bool| {
             for (&p, &part) in from.at.iter().zip(&from.parts) {
-                if own && !["ForeArm", "Hand"].iter().any(|lower| from.names[part].contains(lower)) {
-                    continue;
-                }
-                if p.cmplt(to.low).any() || p.cmpgt(to.high).any() {
+                if p.cmplt(to.low).any() || p.cmpgt(to.high).any() || !of(&from.names[part]) {
                     continue;
                 }
                 let Some((face, depth, true)) = to.nearest(p, DEEP) else { continue };
@@ -154,7 +148,22 @@ impl World {
                     found.insert(pair, (depth, p));
                 }
             }
-        }
+        };
+        let of = |name: &str, but: fn(&str) -> bool| Drawn::of(self, name, but);
+        let (one, other) = if one == other {
+            // each forearm and hand in all but its own arm and the other hand, which it may hold
+            let (left, right) = (of(one, |part| part.contains("Hand") || part.contains("Arm") && part.contains("Left")), of(one, |part| part.contains("Hand") || part.contains("Arm") && part.contains("Right")));
+            let (Some(all), Some(left), Some(right)) = (of(one, NONE), left, right) else { return Vec::new() };
+            for (rest, side) in [(&left, "Left"), (&right, "Right")] {
+                look(&all, rest, false, &|part| part.contains(side) && (part.contains("ForeArm") || part.contains("Hand")));
+            }
+            (all, left)
+        } else {
+            let (Some(one), Some(other)) = (of(one, NONE), of(other, NONE)) else { return Vec::new() };
+            look(&one, &other, false, &|_| true);
+            look(&other, &one, true, &|_| true);
+            (one, other)
+        };
         let told = |((a, b), (depth, at)): ((usize, usize), (f32, Vec3))| Sunk { part: one.names[a].clone(), into: other.names[b].clone(), depth, at };
         let mut found: Vec<Sunk> = found.into_iter().map(told).collect();
         found.sort_by(|a, b| b.depth.total_cmp(&a.depth).then_with(|| (&a.part, &a.into).cmp(&(&b.part, &b.into))));

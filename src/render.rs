@@ -13,6 +13,8 @@ use crate::world::{Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
 mod bounce;
+#[cfg(test)]
+mod plain;
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -27,6 +29,9 @@ const HAIR: u32 = 64;
 const PICKED: u32 = 128;
 /// Drawn blinking white, as something just hit is.
 const HIT: u32 = 256;
+/// Bent by a wave as it is drawn: its vertices say which way and how much, where others have the
+/// middle of their piece.
+const WAVES: u32 = 512;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -115,6 +120,20 @@ struct Uniforms {
     haze: [f32; 4],
     /// The fog of war, as `World::fog_told` gives it.
     fog: [f32; 4],
+    /// The game's own light (`World::light`): 1 when there is one, how thick its fog is and how much
+    /// light is white; the way to its second light and that light's colour; the light from all round;
+    /// what its fog fades into; and what is behind everything.
+    own: [f32; 4],
+    fill: [f32; 4],
+    fill_color: [f32; 4],
+    ambient: [f32; 4],
+    mist: [f32; 4],
+    background: [f32; 4],
+    /// The light on edges; how strong the dancing light is, one over the size of its patches, its
+    /// speed and the height it is under; and the way the camera looks, with 1 when it has no perspective.
+    rim: [f32; 4],
+    caustic: [f32; 4],
+    gaze: [f32; 4],
 }
 
 /// Those nearest the eye, as `Uniforms` takes them.
@@ -156,8 +175,30 @@ fn pieces(mesh: &Mesh) -> Vec<u32> {
     (0..up.len()).map(|i| root(&mut up, i) as u32).collect()
 }
 
-/// Each vertex with the middle of its piece, or with its own place in a mesh with none.
+/// Where a mesh that waves begins along its line, and how long it is.
+fn wave_span(mesh: &Mesh, along: Vec3) -> (f32, f32) {
+    let at = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos).dot(along));
+    let (low, high) = at.fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a), h.max(a)));
+    (low, (high - low).max(1e-6))
+}
+
+/// Each vertex with the middle of its piece, or with its own place in a mesh with none; one that waves
+/// has in its place the way it swings, as long as its share of the way to the end that swings most.
 fn drawn(mesh: &Mesh, pieces: &[u32]) -> Vec<Drawn> {
+    if let Some((along, across)) = mesh.wave {
+        let (low, long) = wave_span(mesh, along);
+        return mesh
+            .vertices
+            .iter()
+            .map(|&vertex| {
+                let at = Vec3::from_array(vertex.pos);
+                let share = (at.dot(along) - low) / long;
+                // what swells goes straight out from its middle line
+                let way = across.unwrap_or_else(|| (at - along * at.dot(along)).normalize_or_zero());
+                Drawn { vertex, piece: (way * share).to_array() }
+            })
+            .collect();
+    }
     if pieces.is_empty() {
         return mesh.vertices.iter().map(|&vertex| Drawn { vertex, piece: vertex.pos }).collect();
     }
@@ -206,9 +247,10 @@ fn pane_lit(lamps: &[Lamp], at: Vec3, eye: Vec3) -> bool {
 }
 
 /// The lamps nearest the eye, as the shader takes them, each as strong as `strength` makes it.
-fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32) -> ([[[f32; 4]; 4]; LAMPS], u32) {
-    let mut near: Vec<(f32, &Lamp)> =
-        lamps.iter().map(|l| (l.at.distance(eye), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
+/// An eye without perspective (`flat`) is as near to all of them as it could be.
+fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32, flat: bool) -> ([[[f32; 4]; 4]; LAMPS], u32) {
+    let far = |l: &Lamp| if flat { 0.0 } else { l.at.distance(eye) };
+    let mut near: Vec<(f32, &Lamp)> = lamps.iter().map(|l| (far(l), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = [[[0.0; 4]; 4]; LAMPS];
     for (to, &(d, lamp)) in out.iter_mut().zip(&near) {
@@ -232,6 +274,11 @@ pub(crate) struct Instance {
     look: u32,
     /// Where a skinned thing's bones begin in the store.
     bones: u32,
+    /// Multiplies its colours, and how solid it is.
+    tint: [f32; 4],
+    /// How far through its wave it is, how far it swings in its mesh's units, the radians of wave along
+    /// it, and how much it glows.
+    wave: [f32; 4],
 }
 
 struct Uploaded {
@@ -269,6 +316,10 @@ struct Run {
     skinned: bool,
     /// Some of it is bent out of somebody's way.
     bends: bool,
+    /// Mixed over what is behind it, after all else: how deep in the view it is, 0 at the eye.
+    sheer: Option<f32>,
+    /// No light falls on it.
+    unlit: bool,
 }
 
 /// What the sky photograph says about the light.
@@ -406,6 +457,10 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
     smoke_pipeline: wgpu::RenderPipeline,
+    /// What is seen through or added as light, of things that do not bend and of those that do.
+    clear_pipelines: [wgpu::RenderPipeline; 2],
+    /// What no light falls on, with holes and without.
+    unlit_pipelines: [wgpu::RenderPipeline; 2],
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     mirror_layout: wgpu::BindGroupLayout,
@@ -508,6 +563,24 @@ pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
         * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
+/// What the world's camera sees, in a picture `aspect` times as wide as it is high.
+pub(crate) fn view_of(world: &World, aspect: f32) -> Mat4 {
+    let (eye, target) = world.camera();
+    let zoom = world.camera.zoom;
+    let Some(height) = world.camera.ortho else { return zoomed(eye, target, aspect, zoom) };
+    let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
+    let high = (height / zoom.max(0.1)).max(1e-3) * 0.5;
+    camera::rh::proj::directx::orthographic(-high * aspect, high * aspect, -high, high, 0.0, 20.0 * height.max(1e-3))
+        * camera::rh::view::look_at_mat4(eye, target, up)
+}
+
+/// Half the width of the two squares shadows are drawn for. An eye without perspective sees as much
+/// however far off it is, so its close square takes in all of its view.
+fn shadow_reach(world: &World, aspect: f32) -> [f32; 2] {
+    let wide = world.camera.ortho.map_or(0.0, |height| height * aspect.max(1.0) * 0.55);
+    [SHADOW_REACH[0].max(wide), SHADOW_REACH[1].max(4.0 * wide)]
+}
+
 /// Where a thing's mesh is drawn now.
 pub(crate) fn model_of(world: &World, thing: usize) -> Mat4 {
     let thing = &world.things[thing];
@@ -539,8 +612,8 @@ fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
 
 /// Whether the shadow of something at `at` can fall on anything the camera sees: whether what it
 /// sweeps, away from the light and as far as the close square is deep, comes into view.
-fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3) -> bool {
-    let end = at - sun * 2.0 * (SHADOW_REACH[0] + SHADOW_DEEP);
+fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3, reach: f32) -> bool {
+    let end = at - sun * 2.0 * (reach + SHADOW_DEEP);
     // the edge is soft, and looked for a little off the surface
     let radius = radius + 0.5;
     sides.iter().all(|p| p.truncate().dot(at).max(p.truncate().dot(end)) + p.w > -radius)
@@ -843,7 +916,7 @@ impl Renderer {
         let vertex =
             wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
         let per_thing = wgpu::vertex_attr_array![
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
+            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32, 14 => Float32x4, 15 => Float32x4
         ];
         let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
         let buffers = [
@@ -979,6 +1052,12 @@ impl Renderer {
             pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
         let smoke_pipeline =
             pipeline(&frame_layout, "vs_smoke", "fs_smoke", &buffers, spray, false, less, flat, samples, false);
+        // what is seen through, and what is added as light: weighted by how solid it is, as spray is
+        let clear_pipelines = [("vs_clear", &buffers[..]), ("vs_clear_skinned", &pulled[..])]
+            .map(|(vs, buffers)| pipeline(&frame_layout, vs, "fs_clear", buffers, spray, false, less, flat, samples, false));
+        // what no light falls on: one that may have holes, and one that never drops a pixel
+        let unlit_pipelines = [("fs_unlit", true), ("fs_unlit_solid", false)]
+            .map(|(fs, cover)| pipeline(&frame_layout, "vs", fs, &buffers, colour, true, less, flat, samples, cover));
         let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
             pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
         });
@@ -1089,6 +1168,8 @@ impl Renderer {
             mesh_pipeline,
             glass_pipeline,
             smoke_pipeline,
+            clear_pipelines,
+            unlit_pipelines,
             sky_pipeline,
             water_pipeline,
             mirror_layout,
@@ -1338,6 +1419,8 @@ impl Renderer {
         mirror: Option<(f32, [Vec4; 6])>,
         // the picture's, in pixels
         height: u32,
+        // half the width of the sun's two squares
+        reach: [f32; 2],
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>, Vec<Run>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
@@ -1345,7 +1428,7 @@ impl Renderer {
         let mut shown = Vec::new();
         // what is mirrored stands over the water, and is solid
         let in_water = |look: Look, center: Vec3, radius: f32| {
-            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke)
+            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke | Look::Sheer | Look::Shine)
                 // small things and far ones are lost among the ripples
                 && center.distance(eye) - radius < MIRROR_REACH
                 && radius > MIRROR_LEAST
@@ -1356,7 +1439,7 @@ impl Renderer {
                 let from = all.len() as u32;
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1364,10 +1447,10 @@ impl Renderer {
             let lit = look == Look::Glass && dark > 0.0 && pane_lit(&world.lamps, at, eye);
             let look = if lit { LIT_PANE } else { look as u32 };
             let look = if bends { look | BENDS } else { look };
-            Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
+            Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0, tint: [1.0; 4], wave: [0.0; 4] }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
+            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke | Look::Sheer | Look::Shine);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
@@ -1376,14 +1459,16 @@ impl Renderer {
         let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
         // what casts into square `k`; low, only what is also near what the square is round
         let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
-            shadows && seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+            shadows && seen(side, center, radius) && (!low || center.distance(at) < reach[k] * 1.5 + radius)
         };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         // the pixels of a metre, a metre from the eye, and in each of the sun's squares
         let near_pixels = height as f32 * 0.5 / 30f32.to_radians().tan();
-        let shade_pixels = SHADOW_REACH.map(|reach| self.shadow_side as f32 / (2.0 * reach));
+        let shade_pixels = reach.map(|reach| self.shadow_side as f32 / (2.0 * reach));
+        // how deep in the view a place is, for what is mixed over what is behind it
+        let deep = |at: Vec3| view_proj.project_point3(at).z;
         // things of one mesh, whatever they are posed as, by the list they are for: what is seen, what
         // casts in each of the squares, and what is mirrored
         const SHOWN: usize = 4;
@@ -1398,6 +1483,14 @@ impl Renderer {
             let bends = world.gives_way(&thing.name, thing.look)
                 && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
             let mut one = instance(model, i + 1, thing.look, bends);
+            one.tint = thing.tint;
+            one.wave = thing.wave;
+            if let Some((along, _)) = world.meshes[thing.mesh].wave {
+                // the card is told how far in the mesh's units, of a share of its length
+                one.wave[1] *= wave_span(&world.meshes[thing.mesh], along).1;
+                one.look |= WAVES;
+            }
+            let sheer = thing.look.sheer() || thing.tint[3] < 1.0;
             if world.highlit.contains(&thing.name) {
                 one.look |= PICKED;
             }
@@ -1431,17 +1524,20 @@ impl Renderer {
                     radius = (big * 1.5).max(2.5);
                 }
                 let center = model.w_axis.truncate();
-                let pixels = big * near_pixels / center.distance(eye).max(0.01);
+                let pixels = match world.camera.ortho {
+                    Some(tall) => big * height as f32 / tall.max(1e-3),
+                    None => big * near_pixels / center.distance(eye).max(0.01),
+                };
                 // panes and water are drawn in their turn, and the ground as ground
-                let apart = (thing.look.clear() || matches!(thing.look, Look::Water | Look::Ground)).then_some(i);
+                let apart = (thing.look.clear() || sheer || matches!(thing.look, Look::Water | Look::Ground | Look::Unlit)).then_some(i);
                 let mut keep = |list: usize, pixels: f32| {
                     sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
                 };
-                if thing.look != Look::Water && !thing.look.clear() {
+                if thing.look != Look::Water && !thing.look.clear() && !sheer && thing.look != Look::Unlit {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, side) in lit.iter().enumerate() {
-                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { far && stays };
+                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun, reach[0]) } else { far && stays };
                         if falls && casts(side, center, radius, k) {
                             keep(1 + k, pixels.min(big * shade_pixels[k]));
                         }
@@ -1450,7 +1546,7 @@ impl Renderer {
                         keep(3, pixels);
                     }
                 }
-                if in_water(thing.look, center, radius) {
+                if !sheer && in_water(thing.look, center, radius) {
                     keep(SHOWN, pixels / MIRROR_SHRINK as f32);
                 }
                 if seen(&frustum, center, radius) {
@@ -1459,10 +1555,10 @@ impl Renderer {
                 continue;
             }
             // steep ground is broken only where it is near enough for that to be seen
-            let reach = CRAG_REACH[usize::from(low)];
+            let near = CRAG_REACH[usize::from(low)];
             for (tile, chunk) in chunks.iter().enumerate() {
                 let center = model.transform_point3(chunk.center);
-                let crag = (chunk.broken && center.distance(eye) - chunk.radius < reach).then_some(tile);
+                let crag = (chunk.broken && center.distance(eye) - chunk.radius < near).then_some(tile);
                 let mut push = |list: &mut Vec<Run>, ground: bool, crag: Option<usize>| {
                     // tiles that follow one another are one draw
                     if let Some(Run { mesh, part: Some(part), crag: None, .. }) = list.last_mut()
@@ -1477,7 +1573,7 @@ impl Renderer {
                     (run.part, run.crag, run.water) = (Some(chunk.indices.clone()), crag, thing.look == Look::Water);
                 };
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
+                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun, reach[0]) } else { far };
                     if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         // the far square is too wide to show what the pieces would add
                         push(square, false, crag.filter(|_| k == 0));
@@ -1505,6 +1601,9 @@ impl Renderer {
             let run = runs.last_mut().expect("just pushed");
             run.skinned = !world.meshes[mesh].pulled.is_empty();
             (run.glass, run.water) = (look.clear(), look == Look::Water);
+            let sheer = apart.filter(|&i| list == 0 && (world.things[i].look.sheer() || world.things[i].tint[3] < 1.0));
+            run.sheer = sheer.map(|i| deep(model_of(world, i).w_axis.truncate()));
+            run.unlit = look == Look::Unlit;
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
@@ -1512,38 +1611,56 @@ impl Renderer {
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new(), Vec::new()];
             let mut reflected = Vec::new();
+            let tints = world.batch_tints.get(&batch.name);
+            let waves = world.batch_waves.get(&batch.name);
+            let long = world.meshes[batch.levels[0].0].wave.map(|(along, _)| wave_span(&world.meshes[batch.levels[0].0], along).1);
+            let instance = |j: usize, model: Mat4, bends: bool| {
+                let mut one = instance(model, id, batch.look, bends);
+                one.tint = tints.and_then(|t| t.get(j)).copied().unwrap_or([1.0; 4]);
+                one.wave = waves.and_then(|w| w.get(j)).copied().unwrap_or([0.0; 4]);
+                if let Some(long) = long {
+                    one.wave[1] *= long;
+                    one.look |= WAVES;
+                }
+                one
+            };
+            let flat = batch.look.sheer() || batch.look == Look::Unlit;
             // one that has been taken out is all zeros
-            for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
+            for (j, model) in batch.instances.iter().enumerate().filter(|(_, m)| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
                 let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
-                    near[level].push(instance(*model, id, batch.look, bends));
+                    near[level].push(instance(j, *model, bends));
                 }
                 if in_water(batch.look, place, radius) {
-                    reflected.push(instance(*model, id, batch.look, false));
+                    reflected.push(instance(j, *model, false));
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
                         && !batch.look.clear()
+                        && !flat
                         && batch.look != Look::Smoke
                         && casts(side, place, radius, k)
-                        && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
+                        && if k == 0 { shades_seen(&frustum, place, radius, sun, reach[0]) } else { far }
                     {
-                        square.push(instance(*model, id, batch.look, bends));
+                        square.push(instance(j, *model, bends));
                     }
                 }
                 if keeps_off(batch.look, place, radius) {
-                    shade[2].push(instance(*model, id, batch.look, bends));
+                    shade[2].push(instance(j, *model, bends));
                 }
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
                 if found.is_empty() {
                     continue;
                 }
+                let far_off = deep(Mat4::from_cols_array_2d(&found[0].model).w_axis.truncate());
                 push(&mut visible, mesh, false, found);
+                visible.last_mut().expect("just pushed").sheer = batch.look.sheer().then_some(far_off);
+                visible.last_mut().expect("just pushed").unlit = batch.look == Look::Unlit;
                 visible.last_mut().expect("just pushed").glass = batch.look.clear();
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
                 visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
@@ -1599,9 +1716,10 @@ impl Renderer {
     ) {
         self.upload(world);
         let (eye, target) = world.camera();
-        let view_proj = zoomed(eye, target, width as f32 / height as f32, world.camera.zoom);
+        let view_proj = view_of(world, width as f32 / height as f32);
+        let reach = shadow_reach(world, width as f32 / height as f32);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
-        let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
+        let at = if eye.distance(target) > reach[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;
         // an eye under the water sees none of it fall
         let drops = if world.eye_under() { [0; 3] } else { weather.drops() };
@@ -1615,9 +1733,14 @@ impl Renderer {
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
         // what is roofed is wanted in any weather: it is what keeps the sky's light out of rooms
         // low, rooms take the open sky's light, and the map is wanted for rain and snow alone
-        let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
+        let own = world.light;
+        // (a game with a light of its own has no weather in it)
+        let open_again = open_kept.is_none() && own.is_none() && (world.graphics == Graphics::High || weather.reaches());
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
-        let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
+        let sun = match &own {
+            Some(light) => light.sun.normalize_or(Vec3::Y),
+            None => day.as_ref().map_or(photo_sun, |d| d.to_light),
+        };
         // (low, only what is there now pushes: wakes would be more to go through for every vertex)
         let mut pushers = world.pushers();
         if world.graphics == Graphics::Low {
@@ -1627,18 +1750,18 @@ impl Renderer {
         }
         let bodies = people_near(pushers, eye);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1], self.shadow_side), |(_, view, ..)| view);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, reach[1], self.shadow_side), |(_, view, ..)| view);
         if kept.is_none() {
             self.far_drawn = Some((at, far_view, held, sun));
         }
-        let near_view = sun_view(sun, at, SHADOW_REACH[0], self.shadow_side);
+        let near_view = sun_view(sun, at, reach[0], self.shadow_side);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         // still water mirrors the scene, but not on low graphics nor to an eye under it
         let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
         let reflection = level.map(|y| mirrored(view_proj, y));
         let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
         let (instances, visible, casters, bones, shown) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height);
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height, reach);
         let mirroring = level.is_some() && water_shows(world, &sides(view_proj), eye, &visible);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
@@ -1657,13 +1780,14 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
         let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
+        let sky_light = own.map_or(sky_light, |light| Vec3::from_array(light.ambient));
         self.plan_bounce(world, eye, target - eye, sky_light);
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength, world.camera.ortho.is_some());
         // headlights after the lamps, or in place of the farthest: their low and high say which way
         for (j, (at, way)) in world.car_beams().take(2).enumerate() {
             let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };
@@ -1676,6 +1800,8 @@ impl Renderer {
             self.open_drawn = Some((eye, open_view, held, falling));
         }
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
+        let ground_light = own.map_or(ground_light, |_| sky_light);
+        let lights = |of: fn(&crate::Light) -> [f32; 3]| own.as_ref().map_or([0.0; 4], |l| Vec3::from_array(of(l)).extend(0.0).to_array());
         let (people, balls, spans, limbs) = bodies;
         let (water, rings, contacts) = world.water_told(eye);
         let mut fog = [0.0; 4];
@@ -1700,7 +1826,12 @@ impl Renderer {
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
             lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), 0],
-            sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
+            sun_color: match &own {
+                Some(light) => Vec3::from_array(light.sun_color),
+                None => day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light),
+            }
+            .extend(1.0)
+            .to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
             glow: hourly(|d| d.glow, 0.0),
@@ -1718,6 +1849,18 @@ impl Renderer {
             weather: [weather.rain, weather.wet, weather.overcast, dark].map(|v| v.clamp(0.0, 1.0)),
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
             fog,
+            own: own.map_or([0.0; 4], |l| {
+                let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
+                [1.0, l.fog_density.max(0.0), l.white.max(0.0), f32::from(u8::from(shadows))]
+            }),
+            fill: own.map_or([0.0; 4], |l| l.fill.normalize_or(Vec3::Y).extend(l.soft.clamp(0.0, 1.0)).to_array()),
+            fill_color: own.map_or([0.0; 4], |l| Vec3::from_array(l.fill_color).extend(l.fog_start.max(0.0)).to_array()),
+            ambient: lights(|l| l.ambient),
+            mist: lights(|l| l.fog),
+            background: lights(|l| l.background),
+            rim: lights(|l| l.rim),
+            caustic: own.map_or([0.0; 4], |l| [l.caustics.max(0.0), 1.0 / l.caustics_size.max(1e-6), l.caustics_speed, l.caustics_below]),
+            gaze: (target - eye).normalize_or(Vec3::Z).extend(f32::from(u8::from(world.camera.ortho.is_some()))).to_array(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
@@ -1872,11 +2015,14 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // the ground last: it costs the most to colour, and most of it is behind something
-            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.ground == ground);
+            let solid = |ground: bool| {
+                visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.sheer.is_none() && r.ground == ground)
+            };
             for run in solid(false).chain(solid(true)) {
                 pass.set_pipeline(match (run.ground, run.skinned) {
                     (true, _) => &self.ground_pipeline,
                     (false, true) => &self.skinned_pipelines[0],
+                    (false, false) if run.unlit => &self.unlit_pipelines[usize::from(solid_run(run))],
                     (false, false) if solid_run(run) => &self.solid_pipelines[0],
                     (false, false) => &self.mesh_pipeline,
                 });
@@ -1902,11 +2048,18 @@ impl Renderer {
                 pass.draw(0..count, 0..1);
             }
             pass.set_pipeline(&self.glass_pipeline);
-            for run in visible.iter().filter(|r| r.glass) {
+            for run in visible.iter().filter(|r| r.glass && r.sheer.is_none()) {
                 draw(&mut pass, run);
             }
             pass.set_pipeline(&self.smoke_pipeline);
             for run in visible.iter().filter(|r| r.smoke) {
+                draw(&mut pass, run);
+            }
+            // the farthest first, so that each is mixed over all that is behind it
+            let mut sheer: Vec<&Run> = visible.iter().filter(|r| r.sheer.is_some()).collect();
+            sheer.sort_by(|a, b| b.sheer.partial_cmp(&a.sheer).unwrap_or(std::cmp::Ordering::Equal));
+            for run in sheer {
+                pass.set_pipeline(&self.clear_pipelines[usize::from(run.skinned)]);
                 draw(&mut pass, run);
             }
         }
@@ -1927,7 +2080,8 @@ impl Renderer {
             inputs[1].push(seen);
         }
         let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
-        for (i, ((pipeline, entries), onto)) in shading.enumerate() {
+        // a game with a light of its own has its corners as bright as the rest
+        for (i, ((pipeline, entries), onto)) in shading.enumerate().filter(|_| own.is_none()) {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
                 layout: &pipeline.get_bind_group_layout(0),
@@ -2247,10 +2401,10 @@ mod tests {
     fn the_nearest_lamps_are_lit_and_fade_with_distance() {
         let lamp = |x| Lamp { at: Vec3::X * x, color: [2.0; 3], reach: 5.0, room: [Vec3::ZERO; 2], sky: 0.5 };
         let many: Vec<Lamp> = (0..12).rev().map(|i| lamp(i as f32)).chain([lamp(32.0), lamp(100.0)]).collect();
-        let (out, count) = lamps_near(&many, Vec3::ZERO, 1.0);
+        let (out, count) = lamps_near(&many, Vec3::ZERO, 1.0, false);
         assert_eq!(count, LAMPS as u32);
         assert_eq!(out.map(|l| l[0][0]), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-        let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0);
+        let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0, false);
         // half way through the fade: half the light, and half way back to the whole sky
         assert_eq!((count, out[0][1]), (1, [1.0, 1.0, 1.0, 0.75]));
     }

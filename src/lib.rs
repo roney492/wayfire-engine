@@ -90,9 +90,15 @@ pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
     Meant, Posed,
-    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Light, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vault, Vertex, World,
 };
+
+/// A colour as a screen has it (a Godot `Color`, a web colour) as the light it stands for: what a mesh's
+/// colours, a tint and a [`Light`] are given in. The game's text and rectangles take a screen's as it is.
+pub fn linear(screen: [f32; 3]) -> [f32; 3] {
+    screen.map(hud::linear)
+}
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

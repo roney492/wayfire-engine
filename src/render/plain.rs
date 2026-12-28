@@ -1,0 +1,170 @@
+//! Checks of a game's own light, of what no light falls on and what is seen through, of a camera
+//! with no perspective and of what waves: all drawn, so they need a graphics card.
+
+use rapier3d::glamx::{Mat4, Vec2, Vec3};
+
+use super::{Frame, Renderer, drawn};
+use crate::{Light, Look, Mesh, Shadows, World};
+
+const SIZE: (u32, u32) = (320, 180);
+
+/// A world seen from the side with no perspective, 16 units by 9, with a light that changes nothing.
+fn seen_flat() -> World {
+    let mut world = World::new();
+    world.camera.fixed = Some((Vec3::Z * 10.0, Vec3::ZERO));
+    world.camera.ortho = Some(9.0);
+    world.quality.shadows = Shadows::Off;
+    world.light = Some(Light { sun_color: [0.0; 3], ambient: [1.0; 3], background: [0.0, 0.0, 1.0], ..Light::default() });
+    world
+}
+
+/// A flat square of one colour, facing the camera.
+fn card(world: &mut World, name: &str, at: Vec3, half: f32, color: [f32; 3], look: Look) {
+    let mesh = world.add_mesh(Mesh::card(Vec2::splat(half), color, None));
+    world.add_static(name, mesh, Mat4::from_translation(at), None);
+    world.set_look(name, look);
+}
+
+/// The pixel a place in the world is drawn at.
+fn pixel(frame: &Frame, x: f32, y: f32) -> [u8; 3] {
+    let (px, py) = ((160.0 + x * 20.0) as usize, (90.0 - y * 20.0) as usize);
+    let at = 4 * (py * SIZE.0 as usize + px);
+    [frame.rgba[at], frame.rgba[at + 1], frame.rgba[at + 2]]
+}
+
+fn near(a: [u8; 3], b: [u8; 3]) -> bool {
+    a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 3)
+}
+
+fn capture(world: &World) -> Frame {
+    Renderer::offscreen().capture(world, SIZE.0, SIZE.1)
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn with_no_perspective_a_far_thing_is_as_big_and_fog_takes_it_by_its_depth() {
+    let mut world = seen_flat();
+    let light = Light { fog: [0.0, 1.0, 0.0], fog_density: 0.1, fog_start: 20.0, ..world.light.unwrap() };
+    world.light = Some(light);
+    card(&mut world, "near", Vec3::new(-4.0, 0.0, 0.0), 1.0, [0.5, 0.25, 1.0], Look::Unlit);
+    card(&mut world, "far", Vec3::new(6.0, 0.0, -50.0), 1.0, [0.5, 0.25, 1.0], Look::Unlit);
+    let frame = capture(&world);
+    let count = |id: u32| frame.ids.iter().filter(|&&i| i == id).count() as i32;
+    assert!((count(1) - 1600).abs() < 90 && (count(1) - count(2)).abs() < 20, "{} and {} pixels", count(1), count(2));
+    assert!(near(pixel(&frame, 7.5, 4.0), [0, 0, 255]), "the background: {:?}", pixel(&frame, 7.5, 4.0));
+    // what is nearer than the fog begins has its own colours, as they were given
+    assert!(near(pixel(&frame, -4.0, 0.0), [188, 137, 255]), "{:?}", pixel(&frame, -4.0, 0.0));
+    // 40 units into it at the picture's edge as in its middle
+    let lost = pixel(&frame, 6.0, 0.0);
+    assert!(lost[1] > 250 && lost[0] < 40 && lost[2] < 80, "{lost:?}");
+    assert!(near(lost, pixel(&frame, 6.9, 0.9)), "the same all over it");
+    // and where it is on the screen is where it is drawn
+    let on = world.to_screen(Vec3::new(6.0, 0.0, -50.0)).unwrap();
+    assert!((on - Vec2::new(1120.0, 360.0)).length() < 0.5, "{on}");
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn a_games_own_light_is_what_falls_on_a_thing_and_a_glow_and_a_tint_are_its_own() {
+    let mut world = seen_flat();
+    let light = Light { sun: Vec3::Z, sun_color: [0.5, 0.0, 0.0], ambient: [0.0, 0.25, 0.0], fill: -Vec3::Z, fill_color: [1.0; 3], ..Light::default() };
+    world.light = Some(light);
+    card(&mut world, "wall", Vec3::ZERO, 2.0, [1.0; 3], Look::Plain);
+    let lit = pixel(&capture(&world), 0.0, 0.0);
+    assert!(near(lit, [188, 137, 0]), "the sun and the light from all round, none from behind: {lit:?}");
+    world.set_glow("wall", 0.5);
+    let glows = pixel(&capture(&world), 0.0, 0.0);
+    assert!(near(glows, [255, 225, 188]), "{glows:?}");
+    world.set_tint("wall", [1.0, 1.0, 0.0, 1.0]);
+    let tinted = pixel(&capture(&world), 0.0, 0.0);
+    assert!(near(tinted, [255, 225, 0]), "{tinted:?}");
+    // light is rolled off where a game says how much of it is white
+    world.light = Some(Light { white: 4.0, ..light });
+    let rolled = pixel(&capture(&world), 0.0, 0.0);
+    assert!(rolled[0] > 150 && rolled[0] < 250 && rolled[2] == 0, "{rolled:?}");
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn what_is_seen_through_is_mixed_over_what_is_behind_the_farthest_first() {
+    let mut world = seen_flat();
+    card(&mut world, "back", Vec3::ZERO, 20.0, [1.0, 0.0, 0.0], Look::Unlit);
+    // the nearer one is added first, and still drawn last
+    card(&mut world, "green", Vec3::new(-4.0, 0.0, 2.0), 1.0, [0.0, 1.0, 0.0], Look::Sheer);
+    card(&mut world, "blue", Vec3::new(-4.0, 0.0, 1.0), 1.0, [0.0, 0.0, 1.0], Look::Sheer);
+    world.set_tint("green", [1.0, 1.0, 1.0, 0.5]);
+    world.set_tint("blue", [1.0, 1.0, 1.0, 0.5]);
+    card(&mut world, "ray", Vec3::new(4.0, 0.0, 1.0), 1.0, [0.0, 0.5, 0.0], Look::Shine);
+    card(&mut world, "jelly", Vec3::new(0.0, 0.0, 1.0), 1.0, [1.0; 3], Look::Plain);
+    world.set_tint("jelly", [0.0, 1.0, 0.0, 0.25]);
+    let frame = capture(&world);
+    assert!(near(pixel(&frame, 0.0, 3.0), [255, 0, 0]));
+    assert!(near(pixel(&frame, -4.0, 0.0), [137, 188, 137]), "blue, then green over it: {:?}", pixel(&frame, -4.0, 0.0));
+    assert!(near(pixel(&frame, 4.0, 0.0), [255, 188, 0]), "light is added: {:?}", pixel(&frame, 4.0, 0.0));
+    assert!(near(pixel(&frame, 0.0, 0.0), [225, 137, 0]), "a lit thing a quarter solid: {:?}", pixel(&frame, 0.0, 0.0));
+    // what is seen through is not what a pixel is said to be
+    assert!(frame.ids.iter().all(|&id| id <= 1), "only the back is told");
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn a_wave_swings_the_far_end_of_a_mesh_and_leaves_the_near_end() {
+    let mut world = seen_flat();
+    let mesh = world.add_mesh(Mesh::card(Vec2::new(2.0, 0.25), [1.0; 3], None).waving(Vec3::X, Vec3::Y));
+    world.add_static("fish", mesh, Mat4::IDENTITY, None);
+    world.add_static("other", mesh, Mat4::from_translation(Vec3::Y * -3.0), None);
+    world.set_look("fish", Look::Unlit);
+    world.set_look("other", Look::Unlit);
+    let white = |frame: &Frame, x: f32, y: f32| pixel(frame, x, y)[0] > 200;
+    let still = capture(&world);
+    assert!(white(&still, -1.9, 0.0) && white(&still, 1.9, 0.0) && !white(&still, 1.9, 1.9));
+    // half its length up at the far end, which is 2 units
+    world.set_wave("fish", -std::f32::consts::FRAC_PI_2, 0.5, 0.0);
+    let swung = capture(&world);
+    assert!(white(&swung, -1.9, 0.0) && !white(&swung, 1.9, 0.0) && white(&swung, 1.9, 1.9), "the tail is up");
+    assert!(white(&swung, 1.9, -3.0), "and another of the same mesh is as it was");
+}
+
+#[test]
+fn what_pulses_goes_straight_out_from_its_line_and_most_at_the_far_end() {
+    let mesh = Mesh::capsule(1.0, 0.5, [1.0; 3]).pulsing(-Vec3::Y);
+    for v in drawn(&mesh, &[]) {
+        let (at, way) = (Vec3::from_array(v.vertex.pos), Vec3::from_array(v.piece));
+        let share = (1.5 - at.y) / 3.0;
+        assert!((way.length() - share).abs() < 1e-3 || at.x.hypot(at.z) < 1e-4, "{at} {way}");
+        assert!(way.y.abs() < 1e-5 && way.dot(Vec3::new(at.x, 0.0, at.z)) >= 0.0, "{at} {way}");
+    }
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn light_dances_under_water_and_not_over_it() {
+    let mut world = seen_flat();
+    let light = Light { sun: Vec3::Z, sun_color: [0.5; 3], ambient: [0.1; 3], caustics: 1.0, caustics_size: 2.0, caustics_below: 0.0, ..Light::default() };
+    world.light = Some(light);
+    card(&mut world, "wall", Vec3::ZERO, 20.0, [1.0; 3], Look::Plain);
+    let frame = capture(&world);
+    let spread = |y: f32| {
+        let row: Vec<u8> = (0..150).map(|i| pixel(&frame, -7.5 + i as f32 * 0.1, y)[0]).collect();
+        row.iter().max().unwrap() - row.iter().min().unwrap()
+    };
+    assert!(spread(-2.0) > 60 && spread(2.0) <= 2, "{} under, {} over", spread(-2.0), spread(2.0));
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn a_wide_view_with_no_perspective_has_its_shadows() {
+    let mut world = World::new();
+    world.camera.fixed = Some((Vec3::Z * 300.0, Vec3::ZERO));
+    world.camera.ortho = Some(400.0);
+    world.light = Some(Light { sun: Vec3::new(0.5, 0.5, 1.0), sun_color: [0.6; 3], ambient: [0.2; 3], ..Light::default() });
+    let wall = world.add_mesh(Mesh::cuboid(Vec3::new(340.0, 190.0, 1.0), [1.0; 3]));
+    world.add_static("wall", wall, Mat4::from_translation(Vec3::Z * -1.0), None);
+    let block = world.add_mesh(Mesh::cuboid(Vec3::splat(20.0), [1.0; 3]));
+    world.add_static("block", block, Mat4::from_translation(Vec3::new(150.0, 0.0, 40.0)), None);
+    let frame = capture(&world);
+    // 0.45 pixels a unit: the shadow falls down and to the left of the block, 300 units from the middle
+    let at = |x: f32, y: f32| frame.rgba[4 * ((90.0 - y * 0.45) as usize * 320 + (160.0 + x * 0.45) as usize)];
+    assert!(at(115.0, -35.0) + 40 < at(115.0, 60.0), "{} in its shadow, {} beside it", at(115.0, -35.0), at(115.0, 60.0));
+    assert!(at(-300.0, 0.0).abs_diff(at(115.0, 60.0)) <= 2, "lit alike out to the edge");
+}

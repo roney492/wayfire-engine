@@ -481,7 +481,7 @@ impl World {
             world.allow("hand", &thing);
             let local = car.local(part);
             car.parts.push((thing.clone(), part));
-            world.things.push(Thing { name: thing, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+            world.things.push(Thing { name: thing, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
         };
         // every material takes light as it is made to; glass is drawn as a pane
         let mut surfaces: Vec<(String, usize)> = Vec::new();

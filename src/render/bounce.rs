@@ -344,7 +344,7 @@ impl Renderer {
         let settle = std::mem::take(&mut self.bounce.settle);
         self.bounce.goes.clear();
         self.bounce.runs = [None, None];
-        let on = world.graphics == Graphics::High && crate::quality::of(world).bounce;
+        let on = world.graphics == Graphics::High && crate::quality::of(world).bounce && world.light.is_none();
         if !on {
             // its memory is given back
             if self.bounce.store.take().is_some() {
@@ -467,7 +467,7 @@ impl Renderer {
                 (Some(Run { mesh: last, to, part: None, .. }), None) if (*last, *to) == (mesh, at) => *to += 1,
                 _ => runs.push(Run { mesh, from: at, to: at + 1, part, ground }),
             }
-            all.push(Instance { model: model.to_cols_array_2d(), id: 0, look: Look::Plain as u32, bones: 0 });
+            all.push(Instance { model: model.to_cols_array_2d(), id: 0, look: Look::Plain as u32, bones: 0, tint: [1.0; 4], wave: [0.0; 4] });
         };
         let painted = world.terrain.as_ref().is_some_and(|t| t.is_painted());
         for (i, thing) in world.things.iter().enumerate() {

@@ -1058,8 +1058,8 @@ fn listen(world: &mut World) {
 
 /// Say in words what is on the screen.
 fn look(world: &World, frame: &Frame) {
-    let (eye, target) = world.camera();
-    let view = crate::render::zoomed(eye, target, WIDTH as f32 / HEIGHT as f32, world.camera.zoom);
+    let eye = world.camera().0;
+    let view = crate::render::view_of(world, WIDTH as f32 / HEIGHT as f32);
     // one pass over the picture: pixel count and box for each id
     let ids = world.things.len() + world.batches.len() + 2;
     let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); ids];

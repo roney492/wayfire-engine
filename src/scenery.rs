@@ -229,7 +229,7 @@ impl World {
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
         let mesh = self.add_mesh(Mesh::new(Vec::new(), Vec::new(), None));
         let (name, look, local) = (name.into(), Look::Plain, Mat4::IDENTITY);
-        self.things.push(Thing { name, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name, mesh, look, body, local, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
     }
 
     fn loose_body(&self, name: &str) -> Option<RigidBodyHandle> {

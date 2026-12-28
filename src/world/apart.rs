@@ -9,7 +9,7 @@
 use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::hands::HandBones;
-use crate::lay::{Dot, Felt, Given};
+use crate::lay::{About, Dot, Felt, Given};
 use crate::touch::Limb;
 use crate::{Skin, World};
 
@@ -26,6 +26,8 @@ const STANDS: f32 = 0.002;
 const STEP: f32 = 0.015;
 /// How much of the thickness of two arms has to go through each other for one to be bent round the other.
 const CORE: f32 = 0.6;
+/// Only what of the one is no further than about this from the other is looked at, in metres.
+const ABOUT: f32 = 0.2;
 /// Two whose hips are further apart than this have nothing to do with each other, in metres.
 const NEAR: f32 = 2.2;
 
@@ -49,9 +51,18 @@ pub type Meant<'a> = (&'a str, &'a str, f32);
 /// How one of them gave way at a step.
 #[derive(Clone, Default)]
 struct Done {
-    /// Its back and its neck.
+    /// Its back and its neck, and how they would be if they could go there at once.
     turns: [Quat; 2],
+    to: [Quat; 2],
     arms: [Given; 2],
+}
+
+impl Done {
+    /// As much further on its way as a back or a neck goes in a step.
+    fn go_on(&mut self, part: usize) {
+        let (now, to) = (self.turns[part], self.to[part]);
+        self.turns[part] = now.slerp(to, (QUICK[part] / now.angle_between(to).max(1e-6)).min(1.0)).normalize();
+    }
 }
 
 /// The same for both, as last done and the frame before that.
@@ -129,7 +140,9 @@ impl World {
     /// they are, and the other gives way alone.
     ///
     /// To be called for the same two in the same order, once a frame: it goes on from how they gave way in
-    /// the last, and nothing jumps. `World::skins_in` tells how deep any part of the one is in the other.
+    /// the last, and nothing jumps. Arms are looked to in every frame. How to lean takes as long again, so the
+    /// two take turns at that, and whether they stand too near is told in every other frame. `World::skins_in`
+    /// tells how deep any part of the one is in the other.
     pub fn keep_apart(&mut self, mut two: [Posed; 2], meant: &[Meant]) -> [Vec3; 2] {
         let limp = [0, 1].map(|k| {
             let Some((at, moves)) = two[k].skin.limp(self, two[k].name) else { return false };
@@ -157,56 +170,67 @@ impl World {
         let turned = meant.iter().map(|&(a, b, deep)| (b, a, deep)).collect::<Vec<_>>();
         let lets = [allowed(two[0].skin, two[1].skin, meant), allowed(two[1].skin, two[0].skin, &turned)];
         let joints = [0, 1].map(|k| Joints::of(two[k].skin));
+        // whose turn it is to look for how to lean, both of them at first; the other goes on as it was going
+        let turns = [0, 1].map(|k| !limp[k] && (limp[1 - k] || kept.before.is_none() || frame % 2 == k as u64));
+        let posed = [0, 1].map(|k| two[k].moves.to_vec());
+        let mut leant = [0, 1].map(|k| {
+            if limp[k] || turns[k] {
+                return false;
+            }
+            (0..2).for_each(|part| done[k].go_on(part));
+            self.lean(&mut two[k], &joints[k], done[k].turns)
+        });
+        // most of them is nowhere near the other, as they are posed or as that came out in the last step
+        let middles = [0, 1].map(|k| {
+            let (skin, at, mut shown) = (two[k].skin, two[k].at, posed[k].clone());
+            joints[k].turn.iter().zip(done[k].turns).for_each(|(bones, turn)| skin.turn_by(bones, &mut shown, turn));
+            (0..2).for_each(|side| skin.as_given(side, &mut shown, &done[k].arms[side]));
+            skin.middles(&shown, at).zip(skin.middles(&posed[k], at)).collect::<Vec<_>>()
+        });
+        let about = [0, 1].map(|k| About::of(middles[k].iter().flat_map(|&(a, b)| [a, b]), ABOUT));
+        let near = [0, 1].map(|k| middles[k].iter().map(|&(a, b)| about[1 - k].any(a) || about[1 - k].any(b)).collect::<Vec<_>>());
+
         // the skin of the other for `k`, moved so: his arms are his to take away, but not his shoulders,
         // unless he can not
         let others = |two: &[Posed; 2], moves: &[Mat4], k: usize, arms: bool| {
             let (o, (kinds, of)) = (&two[1 - k], &lets[k]);
             let but = |d: &Dot| !arms && joints[1 - k].of[d.bone] == 3 && !joints[1 - k].uppers.iter().any(|u| d.on_shoulder(u));
-            let felts = kinds.iter().map(|kind| o.skin.felt_less(moves, o.at, |d| if but(d) { f32::INFINITY } else { kind[d.bone] })).collect();
+            let felts = kinds.iter().map(|kind| o.skin.felt_less(moves, o.at, |d| if !d.within(&near[1 - k]) || but(d) { f32::INFINITY } else { kind[d.bone] })).collect();
             Others { felts, of: of.clone() }
         };
 
-        // the backs and the necks, each half of it if both can; and where they will have come to
-        let mut comes = [0, 1].map(|k| two[k].moves.to_vec());
+        // the backs and the necks, each half of it if both can: the first out of how the other is posed, the
+        // other out of how the first has come to lean; and where they will have come to
+        let mut comes = [if leant[0] { two[0].moves.to_vec() } else { posed[0].clone() }, posed[1].clone()];
         // (what each of them was kept out of, to go by again while the other has not leant)
-        let (mut bodies, mut leant) = ([None, None], [false; 2]);
+        let mut bodies = [None, None];
         for k in 0..2 {
-            if limp[k] {
+            if !turns[k] {
                 continue;
             }
             let body = others(&two, &comes[1 - k], k, limp[1 - k]);
             let (skin, at) = (two[k].skin, two[k].at);
             for (part, bones) in joints[k].turn.iter().enumerate() {
-                let dots: Vec<&Dot> = skin.dots_of(|b| joints[k].of[b] == part).collect();
+                let dots: Vec<&Dot> = skin.dots_near(&near[k], |b| joints[k].of[b] == part).collect();
                 let deep = |bone: usize, p: Vec3| body.deep(bone, p);
                 let mine = if k == 0 && !limp[1] { 0.5 } else { 1.0 };
                 let give = GIVE + (skin.deepest(&dots, at, &comes[k], &deep).0 - GIVE).max(0.0) * (1.0 - mine);
                 let before = was[k].turns[part];
                 let from = Quat::IDENTITY.slerp(before, KEPT);
-                let to = skin.turn_out(bones, &dots, at, &mut comes[k], &deep, give, MOST[part], from);
-                let to = before.slerp(to, (QUICK[part] / before.angle_between(to).max(1e-6)).min(1.0)).normalize();
-                done[k].turns[part] = to;
-                if to.angle_between(Quat::IDENTITY) > 1e-4 {
-                    skin.turn_by(bones, two[k].moves, to);
-                    leant[k] = true;
-                }
+                done[k].to[part] = skin.turn_out(bones, &dots, at, &mut comes[k], &deep, give, MOST[part], from);
+                done[k].go_on(part);
             }
             bodies[k] = Some(body);
-            if leant[k] {
-                // no further than a back and a neck go
-                let mut on: Vec<Mat4> = two[k].moves.iter().map(|&m| m * skin.by).collect();
-                self.jointed(two[k].name, &mut on, false);
-                let off = skin.by.inverse();
-                two[k].moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * off);
-            }
+            leant[k] = self.lean(&mut two[k], &joints[k], done[k].turns);
         }
 
         // where that is not enough, they stand too near
         let mut steps = [Vec3::ZERO; 2];
-        if let Some(k) = (0..2).find(|&k| !limp[k]) {
+        let k = usize::from(limp[0]);
+        if turns[k] {
             let body = bodies[k].take().filter(|_| !leant[1 - k]);
-            let body = body.unwrap_or_else(|| others(&two, &comes[1 - k], k, limp[1 - k]));
-            let dots: Vec<&Dot> = two[k].skin.dots_of(|b| joints[k].of[b] != 3).collect();
+            let body = body.unwrap_or_else(|| others(&two, two[1 - k].moves, k, limp[1 - k]));
+            let dots: Vec<&Dot> = two[k].skin.dots_near(&near[k], |b| joints[k].of[b] != 3).collect();
             let (deep, way) = two[k].skin.deepest(&dots, two[k].at, &comes[k], &|bone, p| body.deep(bone, p));
             let step = way * (deep - GIVE - STANDS).clamp(0.0, STEP);
             steps[k] = if limp[1 - k] { step } else { step * 0.5 };
@@ -235,7 +259,7 @@ impl World {
                 let thick = [upper, fore].map(|bone| mine.iter().find(|l| l.0 == bone).map_or(0.0, |l| l.1.2));
                 let p = &mut two[k];
                 // (most of the time none of it is near the other)
-                let dots: Vec<&Dot> = p.skin.dots_of(|b| p.skin.hangs(b, upper)).collect();
+                let dots: Vec<&Dot> = p.skin.dots_near(&near[k], |b| p.skin.hangs(b, upper)).collect();
                 let near = dots.iter().any(|d| body.felts[body.of[hand]].deep(p.at.transform_point3(d.shown(p.moves))).is_some());
                 if !near && p.lies[side] == 0.0 && was[k].arms[side].is_none() {
                     continue;
@@ -246,6 +270,19 @@ impl World {
         kept.now = done;
         self.apart.insert(pair, kept);
         steps
+    }
+
+    /// Lean the back and the neck of one, no further than those go. Gives whether there was any need to.
+    fn lean(&mut self, one: &mut Posed, joints: &Joints, turns: [Quat; 2]) -> bool {
+        if turns.iter().all(|turn| turn.angle_between(Quat::IDENTITY) < 1e-4) {
+            return false;
+        }
+        joints.turn.iter().zip(turns).for_each(|(bones, turn)| one.skin.turn_by(bones, one.moves, turn));
+        let mut on: Vec<Mat4> = one.moves.iter().map(|&m| m * one.skin.by).collect();
+        self.jointed(one.name, &mut on, false);
+        let off = one.skin.by.inverse();
+        one.moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * off);
+        true
     }
 }
 

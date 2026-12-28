@@ -5,7 +5,7 @@
 //! joint is bent further than a person's.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rapier3d::glamx::{Mat4, Quat, Vec3};
 
@@ -18,6 +18,8 @@ use crate::{Skin, Wrist};
 /// How far apart the points of a skin are that are felt for, and the side of the cubes they are filed by.
 const APART: f32 = 0.018;
 const CELL: f32 = 0.036;
+/// The side of the lumps its points are put in, to leave out at once what is nowhere near.
+const LUMP: f32 = 0.08;
 /// How far from a skin, and how deep in it, it is still felt.
 const FAR: f32 = 2.0 * CELL;
 /// What of an upper arm is nearer to its shoulder than this share of it is not kept out: the shoulder
@@ -55,10 +57,15 @@ pub(crate) struct Dot {
     pull: Pull,
     /// The bone that pulls it most.
     pub(crate) bone: usize,
+    /// Which of the lumps of that bone's it is in.
+    lump: usize,
 }
 
-/// Those that are, chosen once: one to a cube for each way the skin faces there.
-pub(crate) type Dots = OnceCell<Vec<Dot>>;
+/// Points of a skin near each other that one bone pulls: that and the middle of them.
+pub(crate) struct Lump(usize, Vec3);
+
+/// Those that are looked at, chosen once: one to a cube for each way the skin faces there; and their lumps.
+pub(crate) type Dots = OnceCell<(Vec<Dot>, Vec<Lump>)>;
 
 /// A skin as it stands at one moment: points of it and the way out of it at each.
 pub struct Felt {
@@ -163,6 +170,48 @@ impl Felt {
     }
 }
 
+/// Places as cubes they are in, to be asked at once whether any is about a place: a third of `far` to a side,
+/// and all that are nearer than `far` count, and some that are a little further.
+pub(crate) struct About {
+    low: Vec3,
+    cell: f32,
+    rows: [usize; 2],
+    /// A bit for each cube of a row along x.
+    bits: Vec<u64>,
+}
+
+impl About {
+    pub(crate) fn of(places: impl Iterator<Item = Vec3>, far: f32) -> About {
+        let (places, cell) = (places.collect::<Vec<_>>(), far / 3.0);
+        let low = places.iter().fold(Vec3::MAX, |l, &p| l.min(p)) - far - cell;
+        let size = ((places.iter().fold(Vec3::MIN, |h, &p| h.max(p)) + far + cell - low) / cell).max(Vec3::ZERO);
+        let rows = [size.y as usize + 1, size.z as usize + 1];
+        let mut about = About { low, cell, rows, bits: vec![0; rows[0] * rows[1]] };
+        for p in places {
+            let (row, x) = about.cube(p).expect("it is in the box round them");
+            // (one who is wider than there are bits is taken to be about all that is past those)
+            about.bits[row] |= 0x7f << x.saturating_sub(3).min(57);
+        }
+        for step in [1, rows[0]] {
+            let was = about.bits.clone();
+            for (i, bits) in about.bits.iter_mut().enumerate() {
+                (0..7).filter_map(|n| was.get((i + n * step).checked_sub(3 * step)?)).for_each(|b| *bits |= b);
+            }
+        }
+        about
+    }
+
+    fn cube(&self, p: Vec3) -> Option<(usize, usize)> {
+        let [x, y, z] = ((p - self.low) / self.cell).to_array();
+        let within = x >= 0.0 && y >= 0.0 && z >= 0.0 && (y as usize) < self.rows[0] && (z as usize) < self.rows[1];
+        within.then(|| (y as usize + self.rows[0] * z as usize, (x as usize).min(63)))
+    }
+
+    pub(crate) fn any(&self, p: Vec3) -> bool {
+        self.cube(p).is_some_and(|(row, x)| self.bits[row] >> x & 1 == 1)
+    }
+}
+
 /// The turn from pointing one way to another.
 fn arc(from: Vec3, to: Vec3) -> Quat {
     Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y))
@@ -217,6 +266,11 @@ impl Dot {
         self.bone == upper && (self.at - from).dot(to - from) < JOINT * from.distance_squared(to)
     }
 
+    /// Whether it is in one of the lumps `near` has.
+    pub(crate) fn within(&self, near: &[bool]) -> bool {
+        near[self.lump]
+    }
+
     /// Where it is as `moves` have it, in the model.
     pub(crate) fn shown(&self, moves: &[Mat4]) -> Vec3 {
         let (by, w) = &self.pull;
@@ -226,21 +280,43 @@ impl Dot {
 
 impl Skin {
     fn dots(&self) -> &[Dot] {
+        &self.lumped().0
+    }
+
+    fn lumped(&self) -> &(Vec<Dot>, Vec<Lump>) {
         self.felt.get_or_init(|| {
             let mut seen = HashSet::new();
             let place = |v: &crate::Vertex| (v.pos.map(|x| (x / APART).floor() as i32), v.normal.map(|n| n > 0.0));
             let chosen = self.rest.iter().zip(&self.pulls).filter(|(v, _)| seen.insert(place(v)));
-            chosen.map(|(v, &pull)| {
+            let (mut boxes, mut known) = (Vec::<(usize, Vec3, Vec3)>::new(), HashMap::new());
+            let dots: Vec<Dot> = chosen.map(|(v, &pull)| {
                 let most = (1..4).fold(0, |best, k| if pull.1[k] > pull.1[best] { k } else { best });
-                Dot { at: Vec3::from_array(v.pos), way: Vec3::from_array(v.normal), pull, bone: pull.0[most] }
-            }).collect()
+                let (at, bone) = (Vec3::from_array(v.pos), pull.0[most]);
+                let lump = *known.entry((bone, v.pos.map(|x| (x / LUMP).floor() as i32))).or_insert(boxes.len());
+                match boxes.get_mut(lump) {
+                    Some(b) => (b.1, b.2) = (b.1.min(at), b.2.max(at)),
+                    None => boxes.push((bone, at, at)),
+                }
+                Dot { at, way: Vec3::from_array(v.normal), pull, bone, lump }
+            }).collect();
+            (dots, boxes.into_iter().map(|(bone, low, high)| Lump(bone, (low + high) * 0.5)).collect())
         })
+    }
+
+    /// Where the middles of its lumps are as `moves` have them.
+    pub(crate) fn middles(&self, moves: &[Mat4], at: Mat4) -> impl Iterator<Item = Vec3> {
+        self.lumped().1.iter().map(move |l| at.transform_point3(moves[l.0].transform_point3(l.1)))
     }
 
     /// Those that hang on a bone `of` picks.
     pub(crate) fn dots_of(&self, of: impl Fn(usize) -> bool) -> impl Iterator<Item = &Dot> {
         let own: Vec<bool> = (0..self.bones.len()).map(of).collect();
         self.dots().iter().filter(move |d| own[d.bone])
+    }
+
+    /// Those of them that are in the lumps `near` has.
+    pub(crate) fn dots_near<'a>(&'a self, near: &'a [bool], of: impl Fn(usize) -> bool) -> impl Iterator<Item = &'a Dot> {
+        self.dots_of(of).filter(|d| d.within(near))
     }
 
     /// Whether bone `i` hangs on `top` or is it.
@@ -342,6 +418,14 @@ impl Skin {
         }
     }
 
+    /// An arm turned from how its pose has it by as much as it was `given` way.
+    pub(crate) fn as_given(&self, side: usize, moves: &mut [Mat4], given: &Given) {
+        let Some(HandBones { upper, .. }) = self.hand_bones(side).filter(|_| !given.is_none()) else { return };
+        let arm: Vec<usize> = (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)).collect();
+        let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
+        self.turn_arm(&arm, moves, |k| given.0[k] * posed[k]);
+    }
+
     /// Put an arm, 0 the left and 1 the right, where it touches `other` and is not in it: bent out of it
     /// wherever its sleeve or its hand is further in than `give`, in metres, and the hand laid on it, palm
     /// and fingers, `lies` of the way. It goes on from how the arm was `given` way at the last step, and
@@ -367,6 +451,9 @@ impl Skin {
                 self.swing_clear([upper, fore, hand], side, at, moves, limbs, thick);
             }
             let deep = self.keep_arm_off(side, at, moves, other, give, false, round.is_some());
+            if lies <= 0.0 {
+                return deep;
+            }
             self.rest_hand(side, at, moves, other, lies, meant);
             self.keep_arm_off(side, at, moves, other, give, lies > 0.99, round.is_some()).max(deep)
         };

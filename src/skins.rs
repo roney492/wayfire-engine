@@ -2,7 +2,7 @@
 //! other, and how far a part of one is from the other. A pose is made with joints and capsules, and what
 //! is done to it after that is not always what was meant; this looks at the triangles that are drawn. A
 //! script reads it: `anna.in.ben`, `anna.Hand.in.ben`, `anna.Hand.off.ben` (metres; a part is any whose
-//! name has that in it).
+//! name has that in it), and `anna.in.anna` for its arms in the rest of it.
 
 use std::collections::HashMap;
 
@@ -19,6 +19,7 @@ const CELL: f32 = 0.03;
 const FAR: f32 = 0.3;
 /// As deep as one skin is looked for in another: half the way through a trunk.
 const DEEP: f32 = 0.15;
+const NONE: fn(&str) -> bool = |_| false;
 
 /// Somewhere one skin is in another: which part of the one is deepest there in which part of the other,
 /// how deep, in metres, and where.
@@ -48,7 +49,8 @@ fn cell(p: Vec3) -> [i32; 3] {
 }
 
 impl Drawn {
-    fn of(world: &World, name: &str) -> Option<Drawn> {
+    /// Without the faces of the parts that `but` picks by name.
+    fn of(world: &World, name: &str, but: fn(&str) -> bool) -> Option<Drawn> {
         let i = world.things.iter().position(|t| t.name == name)?;
         let thing = &world.things[i];
         let mesh = &world.meshes[thing.mesh];
@@ -61,7 +63,7 @@ impl Drawn {
             part.vertices.iter().for_each(|&v| parts[v as usize] = k);
         }
         let (mut faces, mut of, mut cells) = (Vec::new(), Vec::new(), HashMap::<_, Vec<u32>>::new());
-        for face in mesh.indices.chunks_exact(3) {
+        for face in mesh.indices.chunks_exact(3).filter(|f| !but(&mesh.parts[parts[f[0] as usize]].name)) {
             let corners = [face[0], face[1], face[2]].map(|v| at[v as usize]);
             let low = cell(corners[0].min(corners[1]).min(corners[2]));
             let high = cell(corners[0].max(corners[1]).max(corners[2]));
@@ -130,12 +132,18 @@ impl Drawn {
 impl World {
     /// Where the skins of two characters are in one another as they are drawn now, the deepest place of
     /// each two parts, deepest first. Their hair counts as it hangs, not as it swings. For checking: it
-    /// goes by every triangle, which takes longer than a step has.
+    /// goes by every triangle, which takes longer than a step has. Of a character in itself it tells the
+    /// forearms and the hands that are in the rest of it.
     pub fn skins_in(&self, one: &str, other: &str) -> Vec<Sunk> {
-        let (Some(one), Some(other)) = (Drawn::of(self, one), Drawn::of(self, other)) else { return Vec::new() };
+        let own = one == other;
+        let (one, other) = (Drawn::of(self, one, NONE), Drawn::of(self, other, if own { |part| part.contains("Arm") || part.contains("Hand") } else { NONE }));
+        let (Some(one), Some(other)) = (one, other) else { return Vec::new() };
         let mut found: HashMap<(usize, usize), (f32, Vec3)> = HashMap::new();
-        for (from, to, turned) in [(&one, &other, false), (&other, &one, true)] {
+        for (from, to, turned) in [(&one, &other, false), (&other, &one, true)].into_iter().take(if own { 1 } else { 2 }) {
             for (&p, &part) in from.at.iter().zip(&from.parts) {
+                if own && !["ForeArm", "Hand"].iter().any(|lower| from.names[part].contains(lower)) {
+                    continue;
+                }
                 if p.cmplt(to.low).any() || p.cmpgt(to.high).any() {
                     continue;
                 }
@@ -156,7 +164,7 @@ impl World {
     /// How near the skin of any part of `one` whose name has `part` in it comes to the skin of `other`,
     /// as they are drawn now. None if that is 30 cm or more.
     pub fn skins_off(&self, one: &str, part: &str, other: &str) -> Option<f32> {
-        let (one, other) = (Drawn::of(self, one)?, Drawn::of(self, other)?);
+        let (one, other) = (Drawn::of(self, one, NONE)?, Drawn::of(self, other, NONE)?);
         let mine = one.at.iter().zip(&one.parts).filter(|&(_, &k)| one.names[k].contains(part));
         let near = mine.fold(FAR, |near, (&p, _)| other.nearest(p, near).map_or(near, |n| n.1));
         (near < FAR).then_some(near)
@@ -178,11 +186,11 @@ impl World {
         };
         match how {
             "in" => {
-                Drawn::of(self, one).and(Drawn::of(self, other))?;
+                Drawn::of(self, one, NONE).and(Drawn::of(self, other, NONE))?;
                 Some(self.skins_in(one, other).iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))
             }
             "off" => {
-                Drawn::of(self, one).and(Drawn::of(self, other))?;
+                Drawn::of(self, one, NONE).and(Drawn::of(self, other, NONE))?;
                 Some(self.skins_off(one, part, other).unwrap_or(FAR))
             }
             _ => None,

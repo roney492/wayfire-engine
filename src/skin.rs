@@ -79,13 +79,15 @@ pub struct Skin {
     /// The bones of its hands, found by their names once.
     pub(crate) known: [OnceCell<Option<HandBones>>; 2],
     pub(crate) felt: Dots,
+    /// The rest of it, for its arms to be kept out of.
+    pub(crate) own: crate::own::Kept,
 }
 
 impl Skin {
     /// A skin put together by hand, for tests.
     #[cfg(test)]
     pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() }
     }
 
     /// A character made in code and not read from a file: its bones, each after its parent, its mesh
@@ -105,7 +107,7 @@ impl Skin {
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() }
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
@@ -193,7 +195,7 @@ impl Skin {
         let clips = clips.collect();
         let Some(world) = world else {
             let nothing = (usize::MAX, Vec::new(), Vec::new());
-            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() });
+            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() });
         };
 
         // ponytail: one part with one picture; loop over the parts when a model has more
@@ -282,7 +284,7 @@ impl Skin {
                 (held.bones, held.weights) = (pull.0.map(|b| b as u16), pull.1);
             }
         }
-        (self.felt, self.arms, self.known) = Default::default();
+        (self.felt, self.own, self.arms, self.known) = Default::default();
         new
     }
 
@@ -293,7 +295,7 @@ impl Skin {
         }
         self.rest = skinned(&self.rest, &self.pulls, &vec![by; self.bones.len()]);
         self.by = by * self.by;
-        (self.grips, self.felt, self.arms, self.known) = Default::default();
+        (self.grips, self.felt, self.own, self.arms, self.known) = Default::default();
     }
 
     /// Bend the mesh. `moves[i]` takes what hangs on bone `i` from where it is at rest to where it is now.
@@ -324,7 +326,7 @@ impl Skin {
         world.set_bones(name, moves);
     }
 
-    /// No joint past what it does, of moves as the card has them.
+    /// No joint past what it does, and no arm in the rest of them, of moves as the card has them.
     fn hold_joints(&self, world: &mut World, name: &str, moves: &mut [Mat4], before: bool) {
         let asked = moves.to_vec();
         let arms = self.has_arms();
@@ -336,6 +338,7 @@ impl Skin {
             let mut swung = world.elbows_swung(name);
             past = past.max(self.ease_arms(&asked, &mut on, &mut swung));
             world.elbows_have_swung(name, swung.unwrap_or_default());
+            world.keep_off_itself(name, self, &mut on);
             moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * self.by);
         }
         world.held_to_limits(name, past, before);

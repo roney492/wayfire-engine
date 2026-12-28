@@ -9,7 +9,7 @@
 use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::hands::HandBones;
-use crate::lay::{About, Dot, Felt, Given};
+use crate::lay::{About, Dot, Felt, GATHERS, Given};
 use crate::touch::Limb;
 use crate::{Skin, World};
 
@@ -264,7 +264,7 @@ impl World {
                 if !near && p.lies[side] == 0.0 && was[k].arms[side].is_none() {
                     continue;
                 }
-                p.skin.lay_arm_round(side, p.at, p.moves, &body.felts[body.of[hand]], Some((&round, thick)), GIVE, p.lies[side], &mut done[k].arms[side]);
+                p.skin.lay_arm_round(side, p.at, p.moves, &body.felts[body.of[hand]], Some((&round, thick)), GIVE, p.lies[side], if limp[1 - k] { GATHERS } else { crate::lay::QUICK }, &mut done[k].arms[side]);
             }
         }
         kept.now = done;

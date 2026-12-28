@@ -3,6 +3,7 @@
 //! on the bodies themselves, so that they are drawn where they are solid.
 
 use super::*;
+use crate::lay::Given;
 
 /// Radians a second in which a joint that was past what it turns as they came off their feet comes back.
 const COMES_BACK: f32 = 5.0;
@@ -60,6 +61,8 @@ pub(in crate::world) struct Limits {
     held: HashMap<String, u64>,
     /// How far each of their elbows is swung, the frame that was, and how far the frame before.
     swung: HashMap<String, (u64, [f32; 2], Option<[f32; 2]>)>,
+    /// And how each of their arms gave way to the rest of them, the same.
+    off: HashMap<String, (u64, [Given; 2], Option<[Given; 2]>)>,
     /// Whether a pose may ask for anything: `World::limit_poses`.
     free: bool,
 }
@@ -125,6 +128,16 @@ impl World {
     pub(crate) fn elbows_have_swung(&mut self, name: &str, now: [f32; 2]) {
         let before = self.elbows_swung(name);
         self.limits.swung.insert(name.into(), (self.frame, now, before));
+    }
+
+    /// The forearms and the hands of the one of this name out of the rest of them, going on from the frame
+    /// before this one.
+    pub(crate) fn keep_off_itself(&mut self, name: &str, skin: &crate::Skin, moves: &mut [Mat4]) {
+        let was = self.limits.off.remove(name);
+        let before = was.and_then(|(frame, now, before)| if frame == self.frame { before } else { (frame + 1 == self.frame).then_some(now) });
+        let mut now = before.clone().unwrap_or_default();
+        skin.keep_off_itself(moves, &mut now, self.frame);
+        self.limits.off.insert(name.into(), (self.frame, now, before));
     }
 
     /// Bring the joints of a person who is posed, by what takes each bone from the mesh to where it is
@@ -281,6 +294,59 @@ mod tests {
         let mut world = World::new();
         world.set_terrain(Terrain::from_fn(256, 0.5, move |_, z| -(z - 1.0).max(0.0) * steep));
         world
+    }
+
+    #[test]
+    fn a_hand_does_not_go_into_the_thigh_of_whoever_has_it() {
+        let mut world = level();
+        let skin = person_with_hands(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        let bone = |name: &str| skin.bones.iter().position(|b| b.name.ends_with(name)).expect("a bone");
+        let stands = stood(&skin);
+        let thigh = skin.joint(&stands, bone("LeftUpLeg")).lerp(skin.joint(&stands, bone("LeftLeg")), 0.4);
+        let mut last: Option<Vec<Mat4>> = None;
+        let (mut quickest, mut told) = (0.0f32, Vec::new());
+        // nowhere near it, then with its wrist nearly in the middle of the thigh, then away again
+        for (to, off) in [(thigh + Vec3::new(0.3, 0.0, 0.1), true), (thigh + Vec3::new(0.03, 0.0, 0.04), false), (thigh + Vec3::new(0.3, 0.0, 0.1), true)] {
+            let mut pose = stands.clone();
+            skin.bend_arm(0, &mut pose, to, Vec3::new(1.0, 0.0, -0.5));
+            let mut drawn = Vec::new();
+            for _ in 0..60 {
+                world.step(&Input::default());
+                drawn = skin.jointed(&mut world, "anna", pose.clone());
+                skin.bend(&mut world, "anna", &drawn);
+            }
+            let deep = world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth);
+            let hand = |moves: &[Mat4]| skin.joint(moves, bone("LeftHand"));
+            told.push((deep, hand(&drawn).distance(hand(&pose))));
+            assert!(deep < 0.012, "{:?}", world.skins_in("anna", "anna"));
+            assert!(!off || told.last().expect("told").1 < 0.002, "left where it is posed when it is in nothing: {told:?}");
+            let _ = last.replace(drawn);
+        }
+        println!("{told:?}");
+        // and through it, no quicker from step to step than an arm goes
+        let mut was = last.expect("drawn");
+        for step in 0..120 {
+            let to = thigh + Vec3::new(0.3 * (step as f32 * 0.06).cos(), 0.0, 0.04);
+            let mut pose = stands.clone();
+            skin.bend_arm(0, &mut pose, to, Vec3::new(1.0, 0.0, -0.5));
+            world.step(&Input::default());
+            let on = skin.jointed(&mut world, "anna", pose);
+            skin.bend(&mut world, "anna", &on);
+            if step > 0 {
+                quickest = on.iter().zip(&was).map(|(a, b)| Quat::from_mat4(a).angle_between(Quat::from_mat4(b))).fold(quickest, f32::max);
+            }
+            was = on;
+        }
+        assert!(quickest < 0.5, "{quickest} in a step");
+        world.limit_poses(false);
+        let mut pose = stands.clone();
+        skin.bend_arm(0, &mut pose, thigh + Vec3::new(0.03, 0.0, 0.04), Vec3::new(1.0, 0.0, -0.5));
+        world.step(&Input::default());
+        skin.bend(&mut world, "anna", &pose);
+        let deep = world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth);
+        println!("{told:?}, {quickest:.2} in a step; {deep:.3} in as it is posed");
+        assert!(deep > 0.03, "this pose is in it: {deep}");
     }
 
     #[test]

@@ -6,7 +6,7 @@ use rapier3d::parry::query::contact;
 
 /// Under the body and between the wheels, where nothing but people and animals is met: nobody lies
 /// under a car that goes over them. From, to and half as wide.
-const SKIRT: [Vec3; 2] = [Vec3::new(-0.92, 0.16, -2.15), Vec3::new(0.92, 0.6, 2.2)];
+pub(super) const SKIRT: [Vec3; 2] = [Vec3::new(-0.92, 0.16, -2.15), Vec3::new(0.92, 0.6, 2.2)];
 /// A car slower than this has only what is off its feet put out of it: an arm may be in at the door.
 const MOVES: f32 = 0.3;
 /// Times that one step looks again, as one put out of the bonnet may be in the cabin.
@@ -61,8 +61,9 @@ pub(crate) fn is_skirt(c: &Collider) -> bool {
     c.collision_groups().memberships == UNDER
 }
 
-pub(super) fn skirt() -> ColliderBuilder {
-    let (middle, half) = ((SKIRT[0] + SKIRT[1]) * 0.5 - Vec3::Y * RIDE, (SKIRT[1] - SKIRT[0]) * 0.5);
+pub(super) fn skirt(form: &Form) -> ColliderBuilder {
+    let [from, to] = form.skirt;
+    let (middle, half) = ((from + to) * 0.5 - Vec3::Y * RIDE, (to - from) * 0.5);
     let groups = InteractionGroups::new(UNDER, LIVING, InteractionTestMode::And);
     ColliderBuilder::cuboid(half.x, half.y, half.z).translation(middle).density(0.0).friction(0.3).collision_groups(groups)
 }
@@ -243,7 +244,8 @@ impl World {
         // never down into the ground; and one on their feet is not lifted on to the bonnet
         if way.y < -0.3 || !one.over && way.y.abs() > 0.3 {
             let local = pose.inverse_transform_point(at);
-            let (side, end) = (0.97 - local.x.abs(), 2.26 - local.z.abs());
+            let half = self.cars.list[i].form.half;
+            let (side, end) = (half.x + 0.01 - local.x.abs(), half.y + 0.06 - local.z.abs());
             let out = if side < end { Vec3::X * local.x.signum() } else { Vec3::Z * local.z.signum() };
             let out = pose.rotation * out;
             push = Vec3::new(out.x, 0.0, out.z).normalize_or_zero() * side.min(end).clamp(0.02, 0.25);

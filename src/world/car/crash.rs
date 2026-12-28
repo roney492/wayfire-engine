@@ -47,7 +47,7 @@ impl World {
     /// Before the physics step: what gives way to car `i` goes, just before the car is there.
     pub(super) fn break_ahead(&mut self, i: usize) {
         let car = &self.cars.list[i];
-        let (name, body, mass) = (car.name.clone(), car.body, car.spec.mass);
+        let (name, body, mass, half) = (car.name.clone(), car.body, car.spec.mass, car.form.half);
         let pose = *self.physics.bodies[body].position();
         let mut velocity = self.physics.bodies[body].linvel();
         if velocity.length() < 1.5 {
@@ -61,7 +61,7 @@ impl World {
             let flat = Vec3::new(velocity.x, 0.0, velocity.z).length();
             let found = self.physics.colliders.get(solid.0).filter(|c| c.is_enabled()).filter(|c| {
                 let at = pose.inverse_transform_point(c.position().translation);
-                flat > speed && within(at.x, 0.96 + round, lead.x) && within(at.z, 2.2 + round, lead.z) && at.y > -3.0 && at.y < 1.4
+                flat > speed && within(at.x, half.x + round, lead.x) && within(at.z, half.y + round, lead.z) && at.y > -3.0 && at.y < 1.4
             });
             let Some(id) = found.map(|c| c.user_data as usize) else {
                 k += 1;
@@ -70,7 +70,7 @@ impl World {
             self.cars.breakable.swap_remove(k);
             let what = self.name(id).to_string();
             self.enable_solid(solid, false);
-            let at = pose * Vec3::new(0.0, 0.0, 2.2f32.copysign(lead.z));
+            let at = pose * Vec3::new(0.0, 0.0, half.y.copysign(lead.z));
             self.cars.crashes.push(CarCrash { car: name.clone(), what, solid, at, way: velocity, speed: flat, broke: true });
             velocity *= mass / (mass + kilos);
             self.physics.bodies[body].set_linvel(velocity, true);
@@ -105,7 +105,7 @@ impl World {
         let Some((handle, id)) = met else { return };
         let way = body.linvel() - car.push;
         let ahead = (body.position().rotation * Vec3::Z).dot(way);
-        let at = body.position() * Vec3::new(0.0, 0.0, 2.2f32.copysign(ahead));
+        let at = body.position() * Vec3::new(0.0, 0.0, car.form.half.y.copysign(ahead));
         let crash = CarCrash { car: car.name.clone(), what: self.name(id).to_string(), solid: Solid(handle), at, way, speed: car.blow, broke: false };
         // one blow is told once, though it is felt over several steps
         let told = format!("{} {:?}", crash.car, handle.into_raw_parts());

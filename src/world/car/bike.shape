@@ -1,0 +1,116 @@
+# A motorbike with one cylinder, standing upright. Metres; its front to +Z, its left side to +X, y = 0 the ground.
+# bike.rs measures by it: the wheels' middles, the line the front is steered about, the saddle, the grips and the rests.
+sides 14
+paint white #ffffff rough 0.32
+paint black #17181a
+paint rubber #1b1b1c
+paint hide #30241c
+paint red #6d0a08
+paint clear #cfd4d2
+paint cast #8b8f94 rough 0.38 metal 0.75
+paint bright #c6cacf rough 0.38 metal 0.75
+paint dim #5a5d61 rough 0.38 metal 0.75
+paint head_glow #fff2cc glow 1 0.95 0.75
+paint tail_glow #a00805 glow 0.45 0.012 0.008
+paint brake_glow #ff1008 glow 1 0.03 0.015
+let axle 0.31
+let back (0-0.68)
+let front 0.68
+
+# all that is matt, and all that is metal
+part body black
+  # the frame: a spine, a tube down before the motor and under it, stays to the saddle and the back wheel's arm
+  pipe 0.024 0 0.9 0.345, 0 0.76 0.02, 0 0.715 -0.3, 0 0.71 -0.56
+  pipe 0.018 0 0.84 0.385, 0 0.5 0.31, 0 0.235 0.22, 0 0.205 0.12, 0 0.205 -0.2, 0 0.34 -0.27, 0 0.72 -0.22
+  pipe 0.013 0.075 0.36 -0.24, 0.085 0.7 -0.5 mirror x
+  pipe 0.016 0.075 axle back, 0.07 0.35 -0.2 mirror x
+  # the steering's tube
+  pipe 0.028 0 0.79 0.4, 0 0.94 0.324
+  # the saddle, its top at 0.8
+  loft 0.725 0.19 0.6 0.06 0 -0.3, 0.755 0.25 0.64 0.09 0 -0.3, 0.785 0.23 0.61 0.09 0 -0.31, 0.8 0.16 0.52 0.07 0 -0.31 paint hide
+  # the box for air and the battery under it
+  box 0.13 0.2 0.2 bevel 0.02 at 0 0.47 -0.17
+  # the chain
+  cylinder 0.055 0.012 turn 0 0 90 at 0.111 axle back
+  cylinder 0.034 0.032 turn 0 0 90 at 0.111 0.34 -0.17
+  pipe 0.006 0.105 0.36 back, 0.105 0.37 -0.17 sides 4
+  pipe 0.006 0.105 0.26 back, 0.105 0.31 -0.17 sides 4
+  # rests for the feet, with rubber on them
+  pipe 0.009 -0.25 0.283 0.02, 0.25 0.283 0.02
+  pipe 0.016 0.165 0.284 0.02, 0.255 0.284 0.02 mirror x paint rubber
+  # the lamp at the back, and the plate, on a bracket from the rack
+  pipe 0.008 0 0.75 -0.9, 0 0.63 -1.0, 0 0.53 -0.99 sides 6
+  box 0.08 0.06 0.05 bevel 0.01 at 0 0.6 -1.01
+  box 0.066 0.046 0.006 at 0 0.607 -1.036 paint red
+  box 0.17 0.1 0.006 turn 12 0 0 at 0 0.485 -1.0 paint clear
+  # the motor
+  cylinder 0.115 0.2 bevel 0.012 turn 0 0 90 at 0.1 0.35 0.06 paint cast
+  box 0.17 0.15 0.22 bevel 0.025 at 0 0.27 -0.1 paint cast
+  cylinder 0.05 0.24 at 0 0.42 0.08 paint dim
+  box 0.15 0.007 0.16 row 7 0 0.022 0 at 0 0.475 0.08 paint cast
+  box 0.13 0.06 0.13 bevel 0.018 at 0 0.632 0.08 paint cast
+  # its breath: in by the carburettor, out by a pipe down the right side
+  cylinder 0.024 0.1 turn -90 0 0 at 0 0.6 0.01 paint dim
+  pipe 0.018 -0.02 0.655 0.13, -0.06 0.62 0.24, -0.11 0.42 0.25, -0.135 0.25 0.15, -0.14 0.225 -0.05, -0.14 0.235 -0.25 sides 8 smooth paint bright
+  pipe 0.03 -0.14 0.235 -0.24, -0.15 0.29 -0.84 to 0.036 sides 10 paint bright
+  # springs of the back wheel
+  pipe 0.022 0.098 0.36 -0.65, 0.092 0.66 -0.47 sides 8 mirror x paint bright
+  # a rack over the back wheel
+  pipe 0.007 0.08 0.735 -0.58, 0.08 0.75 -0.9, -0.08 0.75 -0.9, -0.08 0.735 -0.58 sides 6 paint bright
+  pipe 0.006 0.08 0.748 -0.72, -0.08 0.748 -0.72 sides 6 paint bright
+  pipe 0.006 0.08 0.75 -0.88, 0.054 0.598 -0.88 sides 6 mirror x paint bright
+  # the tank's cap
+  cylinder 0.026 0.016 bevel 0.004 at 0 0.968 0.12 paint bright
+
+part paint white
+  # the tank, narrow at the knees
+  loft 0.765 0.15 0.36 0.05 0 0.1, 0.81 0.23 0.44 0.09 0 0.1, 0.89 0.26 0.44 0.1 0 0.1, 0.95 0.2 0.36 0.09 0 0.1, 0.973 0.1 0.22 0.05 0 0.1 smooth steps 4
+  # the sides under the saddle
+  box 0.03 0.17 0.24 bevel 0.012 turn 0 4 0 at 0.085 0.5 -0.16 mirror x
+  # the guard over the back wheel
+  group
+    turned 0.342 -0.062, 0.352 -0.058, 0.357 0, 0.352 0.058, 0.342 0.062, 0.347 0, 0.342 -0.062 sides 28 turn 0 0 90 at 0 axle back
+    keep box 0.3 0.4 0.66 at 0 0.37 -0.86
+
+# what is steered: the legs, the bars, the lamp and the front wheel's guard
+part fork black pivot 0 0.95 0.32
+  pipe 0.018 0.085 0.6 0.532, 0.085 0.985 0.336 mirror x paint bright
+  pipe 0.026 0.085 axle front, 0.085 0.63 0.517 mirror x paint cast
+  box 0.21 0.022 0.07 bevel 0.006 turn -27 0 0 at 0 0.955 0.345
+  box 0.21 0.026 0.07 bevel 0.006 turn -27 0 0 at 0 0.79 0.428
+  pipe 0.011 0 0.995 0.34, 0.09 0.998 0.338, 0.17 1.04 0.31, 0.25 1.047 0.262, 0.37 1.037 0.19 sides 8 mirror x paint bright
+  pipe 0.017 0.25 1.047 0.262, 0.372 1.037 0.189 sides 10 mirror x paint rubber
+  pipe 0.005 0.2 1.043 0.292, 0.216 1.036 0.32, 0.345 1.03 0.255 sides 5 mirror x paint bright
+  # the mirrors
+  pipe 0.005 0.19 1.045 0.3, 0.235 1.17 0.265 sides 5 mirror x
+  ball 0.052 0.034 0.012 sides 10 at 0.25 1.195 0.26 mirror x
+  # the lamp, and the clock over it
+  pipe 0.009 0.085 0.89 0.384, 0.05 0.89 0.45 sides 6 mirror x
+  cylinder 0.06 0.1 to 0.088 bevel 0.008 turn 90 0 0 at 0 0.89 0.42
+  cylinder 0.078 0.008 turn 90 0 0 at 0 0.89 0.516 paint clear
+  cylinder 0.034 0.03 bevel 0.006 turn 30 0 0 at 0 0.985 0.38
+  group
+    turned 0.336 -0.055, 0.346 -0.05, 0.35 0, 0.346 0.05, 0.336 0.055, 0.34 0, 0.336 -0.055 sides 28 turn 0 0 90 at 0 axle front paint cast
+    keep box 0.3 0.4 0.52 at 0 0.42 0.62
+  # what holds the guard to the legs
+  pipe 0.007 -0.085 0.625 0.52, 0.085 0.625 0.52 sides 5
+  pipe 0.005 0.085 0.33 0.67, 0.054 0.588 0.88 sides 5 mirror x
+
+part wheel rubber pivot 0 axle back
+  hoop 0.26 0.05 sides 24 turn 0 0 90 at 0 axle back
+  turned 0.2 -0.028, 0.222 -0.034, 0.222 0.034, 0.2 0.028, 0.2 -0.028 sides 24 turn 0 0 90 at 0 axle back paint bright
+  cylinder 0.05 0.13 bevel 0.01 turn 0 0 90 at 0.065 axle back paint cast
+  pipe 0.0035 0.05 0.03 0, 0.012 0.21 0.03 sides 4 around 9 x mirror x at 0 axle back paint bright
+
+# down only while nobody is on it
+part stand black
+  pipe 0.011 0 0.212 -0.04, 0.2 0.045 -0.11 sides 8
+  cylinder 0.026 0.012 at 0.2 0.036 -0.11
+
+# the lamps alight: each just before the glass it lights
+part head_lit head_glow pivot 0 0.95 0.32
+  cylinder 0.076 0.004 turn 90 0 0 at 0 0.89 0.525
+part tail_lit tail_glow
+  box 0.064 0.044 0.004 at 0 0.608 -1.042
+part brake_lit brake_glow
+  box 0.064 0.044 0.004 at 0 0.608 -1.047

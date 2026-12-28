@@ -83,6 +83,11 @@ impl Model {
     /// Read and made on a thread with room for it: a round thing is cut plane by plane, each within the last.
     pub(crate) fn load(path: &Path) -> Result<Model, String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Model::said(text, path)
+    }
+
+    /// The same from its text, with what it names looked for beside `path`.
+    fn said(text: String, path: &Path) -> Result<Model, String> {
         let folder = path.parent().unwrap_or(Path::new("")).to_path_buf();
         let work = move || read::read(&text, &folder);
         let made = std::thread::Builder::new().stack_size(256 << 20).spawn(work).map_err(|e| e.to_string())?.join();
@@ -178,6 +183,13 @@ impl World {
             }
         }
         out
+    }
+
+    /// The parts of a model whose text the program carries.
+    pub(crate) fn add_shape_text(&mut self, name: &str, text: &str) -> Result<Vec<Part>, String> {
+        let model = Model::said(text.into(), Path::new(name))?;
+        let meshes = self.shape_meshes(&model);
+        Ok(meshes.into_iter().map(|((name, _), mesh, pivot)| Part { name, mesh: self.add_mesh(mesh), at: Pose::from_translation(pivot.as_vec3()) }).collect())
     }
 
     /// The parts of a `.shape` file, which is then watched: saved again while the game runs, its meshes

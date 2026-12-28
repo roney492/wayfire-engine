@@ -420,6 +420,8 @@ fn git(folder: &Path, args: &[&str]) -> Option<String> {
 /// What `folder` holds now, as a commit git can compare with later: HEAD, or one made of the work not
 /// yet committed, which leaves that work as it is. None where git cannot say.
 fn version(folder: &Path) -> Option<String> {
+    // `stash create` fails on a file written again with what it already held, until git has looked at it
+    git(folder, &["update-index", "-q", "--refresh"]);
     // the commit this makes needs a name, which a machine nobody has committed on has none of
     let mut made = git(folder, &["-c", "user.name=wayfire", "-c", "user.email=wayfire@localhost", "stash", "create"])?;
     if made.trim().is_empty() {
@@ -719,6 +721,10 @@ mod tests {
         assert_eq!(since(&passed), Vec::<String>::new());
         write("two");
         assert_eq!(since(&passed), ["farm.rs"]);
+        // written again with the same text is not a change, and does not stop the next pass
+        std::thread::sleep(Duration::from_millis(1100));
+        write("two");
+        assert!(version(&folder).is_some());
         // one git does not follow has changed if it was written since
         let passed = version(&folder).unwrap();
         std::fs::write(folder.join("stray.txt"), "old").unwrap();

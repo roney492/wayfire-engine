@@ -13,7 +13,7 @@ use crate::hand_pose::{Field, HandPose};
 use crate::hands::HandBones;
 use crate::skin::Pull;
 use crate::touch::{BEARING, Limb, out_of};
-use crate::{Skin, Wrist};
+use crate::{DT, Skin, Wrist};
 
 /// How far apart the points of a skin are that are felt for, and the side of the cubes they are filed by.
 const APART: f32 = 0.018;
@@ -39,20 +39,27 @@ const KEPT: f32 = 0.8;
 const CAUGHT: f32 = 0.01;
 /// Sent further than this from how it is, in radians, it is looked whether the pose has a nearer way.
 const SENT: f32 = 0.25;
-/// What is to go back by more than this, in radians, has turned round; how much of the count of those is left
-/// at the next step (it can tremble slowly too); past how many it does; and how many are counted at the most,
-/// or it would be long in getting on its way again once it is sent somewhere for good.
+/// What goes back by more than this has turned round; how much of the count of those is left at the next step;
+/// past how many it trembles; and how many are counted at the most, or it would be long in getting on its way
+/// again once it is sent somewhere for good.
 const BACK: f32 = 0.004;
-const FORGETS: f32 = 0.95;
+const FORGETS: f32 = 0.8;
 const TREMBLES: f32 = 1.3;
-const COUNTS: f32 = 5.0;
+const COUNTS: f32 = 2.5;
+/// An arm that has lain on somebody for so many seconds goes over, in so many more, to following where it is
+/// sent as on a spring so stiff, a share of the way each step, that does not swing past it and pulls no harder
+/// for what is further off than `PULLS`, in radians: however that place jumps, the arm does not.
+const LAIN: f32 = 0.3;
+const RESTS: f32 = 1.0;
+const SPRING: f32 = 0.03;
+const PULLS: f32 = 0.1;
 /// How far a hand that is laid on something is turned from how its pose has it, in radians.
 const TILT: f32 = 0.8;
 
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
-/// the last step: the next goes on from there.
+/// the last step, and for how many seconds it has lain there: the next goes on from there.
 #[derive(Clone, Default)]
-pub struct Given(Vec<Quat>, Vec<Vec3>, Vec<Tremble>);
+pub struct Given(Vec<Quat>, Vec<Vec3>, f32);
 
 /// How often a joint turned round of late, and which way it was last to go. What is sent to and fro between
 /// two ways goes less and less of the way, and comes to rest between them.
@@ -494,7 +501,7 @@ impl Skin {
     pub(crate) fn lay_arm_round(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, round: Option<(&[Limb], [f32; 2])>, give: f32, lies: f32, gathers: f32, given: &mut Given) {
         let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { return };
         let meant = Quat::from_mat4(&moves[hand]);
-        self.give_way(side, moves, gathers, given, |moves| {
+        self.give_way(side, moves, gathers, lies, given, |moves| {
             if let Some((limbs, thick)) = round {
                 self.swing_clear([upper, fore, hand], side, at, moves, limbs, thick);
             }
@@ -509,14 +516,13 @@ impl Skin {
 
     /// An arm that gives way as `clears` has it, which bends it and gives how deep it is still in what it
     /// is to be out of: it goes on from how it was `given` way at the last step, and no faster than an arm
-    /// moves.
-    pub(crate) fn give_way(&self, side: usize, moves: &mut [Mat4], gathers: f32, given: &mut Given, clears: impl Fn(&mut [Mat4]) -> f32) {
+    /// moves. One that `lies` on somebody comes to rest there.
+    pub(crate) fn give_way(&self, side: usize, moves: &mut [Mat4], gathers: f32, lies: f32, given: &mut Given, clears: impl Fn(&mut [Mat4]) -> f32) {
         let Some(HandBones { upper, hand, .. }) = self.hand_bones(side) else { return };
         let arm: Vec<usize> = (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)).collect();
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
         given.1.resize(arm.len(), Vec3::ZERO);
-        given.2.resize(arm.len(), Tremble::default());
         let meant = Quat::from_mat4(&moves[hand]);
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
@@ -535,15 +541,17 @@ impl Skin {
                 moves.copy_from_slice(&anew);
             }
         }
+        given.2 = if lies >= 1.0 { given.2 + DT } else { 0.0 };
+        let rests = ((given.2 - LAIN) / RESTS).clamp(0.0, 1.0);
+        let rests = rests * rests * (3.0 - 2.0 * rests);
         for (k, &bone) in arm.iter().enumerate() {
             let to = (self.local(moves, bone) * posed[k].inverse()).normalize();
             // it gathers speed, and slows in time to stop there
             let turn = to * given.0[k].inverse();
             let off = (if turn.w < 0.0 { -turn } else { turn }).normalize().to_scaled_axis();
-            given.2[k].sent(off);
-            let off = off * given.2[k].share();
             let pace = off * (2.0 * gathers / off.length().max(1e-6)).sqrt().min(1.0);
-            given.1[k] = (given.1[k] + (pace - given.1[k]).clamp_length_max(gathers)).clamp_length_max(QUICK);
+            let more = (pace - given.1[k]).lerp(off.clamp_length_max(PULLS) * SPRING - given.1[k] * 2.0 * SPRING.sqrt(), rests);
+            given.1[k] = (given.1[k] + more.clamp_length_max(gathers)).clamp_length_max(QUICK);
             given.0[k] = (Quat::from_scaled_axis(given.1[k]) * given.0[k]).normalize();
         }
         self.turn_arm(&arm, moves, |k| given.0[k] * posed[k]);
@@ -895,21 +903,21 @@ mod tests {
     }
 
     #[test]
-    fn an_arm_that_is_sent_to_and_fro_comes_to_rest_and_one_that_is_sent_once_goes() {
+    fn an_arm_that_has_lain_a_while_and_is_sent_to_and_fro_comes_to_rest_and_one_that_is_sent_once_goes() {
         let skin = Skin::of(0, arms(), Vec::new(), Vec::new());
         let HandBones { upper, .. } = skin.hand_bones(0).expect("a hand");
         let (mut given, mut last) = (Given::default(), vec![Mat4::IDENTITY; skin.bones.len()]);
-        for step in 0..90 {
+        for step in 0..240 {
             // up in the one step and down in the next, and then up for good
-            let way = if step >= 40 || step % 2 == 0 { 0.2 } else { -0.2 };
+            let way = if step >= 120 || step % 2 == 0 { 0.2 } else { -0.2 };
             let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
-            skin.give_way(0, &mut moves, QUICK, &mut given, |moves| {
+            skin.give_way(0, &mut moves, QUICK, 1.0, &mut given, |moves| {
                 let to = Quat::from_rotation_z(way) * Quat::from_mat4(&moves[upper]).inverse();
                 skin.swing(moves, upper, to);
                 0.0
             });
             let went = skin.local(&last, upper).angle_between(skin.local(&moves, upper));
-            assert!(!(12..40).contains(&step) || went < 0.03, "{went} in step {step}, and 0.4 as it is sent");
+            assert!(!(90..120).contains(&step) || went < 0.005, "{went} in step {step}, and 0.4 as it is sent");
             last = moves;
         }
         let off = skin.local(&last, upper).angle_between(Quat::from_rotation_z(0.2));

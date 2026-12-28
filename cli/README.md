@@ -9,6 +9,9 @@ cargo install wayfire
 wayfire new my-game
 ```
 
+A game it makes builds the engine, which on Linux needs the ALSA and udev headers: on Debian and Ubuntu,
+`sudo apt install libasound2-dev libudev-dev`.
+
 Ready-built programs for Windows and Linux are under
 [Releases](https://github.com/roney492/wayfire-engine/releases).
 

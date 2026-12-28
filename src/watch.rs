@@ -698,6 +698,7 @@ mod tests {
         let (bones, skin) = crate::body::tests::rig();
         let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
         mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
+        mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         for &(name, x, shoulder, elbow) in people {
@@ -776,6 +777,34 @@ mod tests {
             w.set_bones("anna", vec![Mat4::from_translation(Vec3::Y * 0.3); 5]);
         });
         assert_eq!(run_script(aloft, "wait 200\nexpect warnings.slide 0"), 0);
+    }
+
+    #[test]
+    fn a_finger_that_snaps_and_a_bone_that_leaps_without_turning_are_told() {
+        // from the arm hanging by the side to `to`, in one frame
+        let run = |to: fn(&mut [Mat4]), told: &str| {
+            let mut world = rigs(&[("anna", 0.0, -90.0, 0.0)]);
+            let mut now = world.things.iter().find(|t| t.name == "anna").expect("anna").bones.clone();
+            to(&mut now);
+            world.on_step(move |w| {
+                if w.frame > 100 {
+                    w.set_bones("anna", now.clone());
+                }
+            });
+            run_script(world, &format!("wait 200\nexpect warnings.snap {told}"))
+        };
+        // the finger, which has no part of its own, bent right back at the knuckle
+        let finger = |now: &mut [Mat4]| {
+            let knuckle = Mat4::from_translation(crate::body::tests::rig().0[4].rest);
+            now[4] = now[4] * knuckle * Mat4::from_rotation_z(90f32.to_radians()) * knuckle.inverse();
+        };
+        assert_eq!(run(finger, "1"), 0, "a finger");
+        // the forearm and what hangs from it half a metre off the elbow, turned as they were
+        assert_eq!(run(|now| now[2..].iter_mut().for_each(|b| *b = Mat4::from_translation(Vec3::X * 0.5) * *b), "1"), 0, "a forearm");
+        // and all of her half a metre up, where she stands
+        assert_eq!(run(|now| now.iter_mut().for_each(|b| *b = Mat4::from_translation(Vec3::Y * 0.5) * *b), "1"), 0, "all of her");
+        // a breath is neither
+        assert_eq!(run(|now| now.iter_mut().for_each(|b| *b = Mat4::from_translation(Vec3::Y * 0.02) * *b), "0"), 0);
     }
 
     #[test]

@@ -6,9 +6,11 @@ description: Get from nothing to a running Wayfire Engine game - install the `wa
 # Your first game
 
 1. `cargo --version` needs Rust 1.96 or newer (<https://rustup.rs>). A window needs a graphics card with Vulkan
-   or DirectX 12; scripts run without one. Only Windows has been tested.
+   or DirectX 12; scripts run without one. On Linux a build stops in `alsa-sys` or `libudev-sys` until the
+   headers are there: `sudo apt install libasound2-dev libudev-dev` on Debian and Ubuntu, which the user has to
+   run. Windows is where it is played; on Ubuntu 22.04 it builds and passes `cargo test`.
 2. `wayfire` with no arguments prints its usage when it is installed. If it is not:
-   `cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire`
+   `cargo install wayfire`
 3. In a folder named for the game: `wayfire new --plugin .`. Anywhere else: `wayfire new --plugin <name>`, then
    work in `<name>`. A name is letters, digits, `-` and `_`, a letter first, and not `wayfire`. `--plugin` leaves
    out the MCP server and skills this plugin already brings; without the plugin, leave the flag out. A `wayfire`

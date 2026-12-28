@@ -21,6 +21,9 @@ wayfire shape stool.shape --picture stool.png      # in a game's folder: check i
 cargo run --release --example first -- --shape examples/shapes/chair.shape --picture chair.png   # here
 ```
 
+The game's own program does the checking and drawing, so `wayfire shape` builds the game of the folder first:
+it has to compile. What `wayfire shape` does not know goes to `cargo build`, to say which game: `--example NAME`.
+
 One thing to a line: a word, and what goes with it, parted by blanks. What is set in (with blanks, not tabs)
 belongs to the line over it. `#` begins a comment. A number may be a sum of numbers and names, `+ - * /` and
 brackets, with no blanks in it unless it is in brackets: `(wide/2 - 0.03)`.
@@ -100,6 +103,11 @@ for part in load_parts(&mut world, Path::new("models/stool.shape"))? {
     world.add_static(&part.name, part.mesh, Mat4::from_rotation_translation(at.rotation, at.translation), None);
 }
 ```
+
+A path that is not absolute, such as this one, is looked for from the folder the program is started in (with
+`cargo run`, the one you are in). `Path::new(env!("CARGO_MANIFEST_DIR")).join("models/stool.shape")` finds it
+from any folder, on the machine the game was built on; a game given to others looks beside its program, as
+`files` in `examples/valley/main.rs` does.
 
 What is solid is the game's to say, as for any mesh, and stays as it was when the file is saved again. So does where
 a pivot is: start the game again after moving one. A part whose paints need several materials (a picture, or another

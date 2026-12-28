@@ -108,6 +108,11 @@ impl World {
         self.kindle(&name, Fire { from: middle - reach, to: middle + reach, size, heat }, Some(thing.into()));
     }
 
+    /// How hard the thing of this name burns, as `set_burning` was told: 0 when it does not.
+    pub fn burning(&self, thing: &str) -> f32 {
+        self.fires.lit.get(&format!("burning:{thing}")).map_or(0.0, |(fire, _)| fire.heat)
+    }
+
     /// Give the fire of this name this lamp in place of the one made for its size: where it is, how far it
     /// reaches, the room it is in. It wavers and sinks with the fire, and goes when that is out. One with no
     /// colour gives no light, for a fire that burns beside others; `None` gives the fire its own again.

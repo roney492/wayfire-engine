@@ -14,6 +14,7 @@ text script with no window and answers in text.
 - `src/world/pass.rs` people getting by one another: round, giving way, out of doorways
 - `src/world/impact.rs` a blow between two bodies: both stop for a moment and the camera is nudged
 - `src/world/stand.rs` soles put on what is under them, in any pose
+- `src/world/cable.rs` posts that a car, a falling tree or fire brings down, and the cables that sag between them; `examples/cables` and its `cables.txt`
 - `src/world/hold.rs` picking up, carrying, setting down, throwing
 - `src/script.rs` script words and their output; `src/live.rs` `--live`, lines played as they are sent
 - `cli/` `wayfire new`, and `wayfire mcp`, the MCP server that builds, runs and replays a game (`.mcp.json` starts it on the valley)
@@ -56,4 +57,6 @@ cargo run --release --example valley                                    # play (
 - Release builds only.
 - Report measured numbers only, including the ones where this engine loses.
 
-Skills: `playtest`, `build-a-game`, `make-a-model`, `fix-a-report`, `measure` (in `.claude/skills/`).
+Skills: `playtest`, `build-a-game`, `make-a-model`, `fix-a-report`, `measure`, `first-game`, `hunt-bugs`,
+`port-a-godot-game` (in `.claude/skills/`). `wayfire new` gives a game the first four; the plugin has those,
+`first-game` and `port-a-godot-game`.

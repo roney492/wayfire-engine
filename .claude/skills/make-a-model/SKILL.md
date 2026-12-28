@@ -12,8 +12,8 @@ A model is a text file, `models/<name>.shape` in the game's folder. The whole la
    table 0.74, a door 2.0 by 0.8, a hand's grip 0.03 to 0.04 thick. The front looks to +Z and it stands on y = 0; what is
    held has its grip where the game takes hold of it.
 2. **Rough it out** in five to ten shapes: a part for each thing that is of one stuff, or that opens or turns.
-3. **Check and look**: the MCP tool `shape`, or `wayfire shape models/<name>.shape --picture <name>.png` and read the
-   picture. Put right all it calls `wrong`. In the picture ask of each view: is it the right thing at a glance, are the
+3. **Check and look**: the MCP tool `shape`, or `wayfire shape models/<name>.shape --picture <name>.png` (it builds
+   the game first, so the game has to compile) and read the picture. Put right all it calls `wrong`. In the picture ask of each view: is it the right thing at a glance, are the
    thicknesses true, does anything stand off or poke through?
 4. **Then the parts that make it look made**, not computed: a small `bevel` on every edge a hand could touch (2 to 6 mm;
    `steps 3` where it is worn round), legs that taper or lean, rails let into posts, boards with gaps, a paint of its own for

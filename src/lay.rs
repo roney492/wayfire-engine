@@ -31,6 +31,8 @@ const ELBOW: f32 = 145.0;
 const TWISTED: f32 = 110.0;
 /// No joint of an arm gives way by more than this in a step, in radians.
 const QUICK: f32 = 0.25;
+/// Nor gathers or loses more speed than this from one step to the next.
+const GATHERS: f32 = 0.05;
 /// How much of the way it gave is left at the next step, for it to come back of itself; and how deep an arm
 /// is still in something, in metres, for another way out to be looked for.
 const KEPT: f32 = 0.8;
@@ -41,12 +43,12 @@ const TILT: f32 = 0.8;
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
 /// the last step: the next goes on from there.
 #[derive(Clone, Default)]
-pub struct Given(Vec<Quat>);
+pub struct Given(Vec<Quat>, Vec<Vec3>);
 
 impl Given {
     /// Whether it is where its pose has it.
     pub(crate) fn is_none(&self) -> bool {
-        self.0.iter().all(|turn| turn.w.abs() > 0.99999)
+        self.0.iter().all(|turn| turn.w.abs() > 0.99999) && self.1.iter().all(|pace| pace.length_squared() < 1e-6)
     }
 }
 
@@ -443,6 +445,7 @@ impl Skin {
         let arm: Vec<usize> = (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)).collect();
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
+        given.1.resize(arm.len(), Vec3::ZERO);
         let meant = Quat::from_mat4(&moves[hand]);
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
@@ -465,8 +468,12 @@ impl Skin {
         }
         for (k, &bone) in arm.iter().enumerate() {
             let to = (self.local(moves, bone) * posed[k].inverse()).normalize();
-            let far = given.0[k].angle_between(to);
-            given.0[k] = given.0[k].slerp(to, (QUICK / far.max(1e-6)).min(1.0)).normalize();
+            // it gathers speed, and slows in time to stop there
+            let turn = to * given.0[k].inverse();
+            let off = (if turn.w < 0.0 { -turn } else { turn }).normalize().to_scaled_axis();
+            let pace = off * (2.0 * GATHERS / off.length().max(1e-6)).sqrt().min(1.0);
+            given.1[k] = (given.1[k] + (pace - given.1[k]).clamp_length_max(GATHERS)).clamp_length_max(QUICK);
+            given.0[k] = (Quat::from_scaled_axis(given.1[k]) * given.0[k]).normalize();
         }
         self.turn_arm(&arm, moves, |k| given.0[k] * posed[k]);
         self.settle_wrists(moves, true);

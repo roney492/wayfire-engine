@@ -351,7 +351,7 @@ impl Skin {
                 *asked = *now * was.inverse() * *asked;
             }
             let mut swung = world.elbows_swung(name);
-            past = past.max(self.ease_arms(&asked, &mut on, &mut swung));
+            past = past.max(self.ease_arms(&asked, &mut on, &mut swung, world.has_in_hand(name)));
             world.elbows_have_swung(name, swung.unwrap_or_default());
             moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * self.by);
         }

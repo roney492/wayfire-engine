@@ -31,6 +31,8 @@ use crate::{DT, Input, Renderer, World};
 
 /// How far from centre a stick must be pushed to count: worn sticks do not rest at zero.
 const DEAD: f32 = 0.2;
+/// Seconds the steps for one picture may take before it is drawn.
+const LONG: f32 = 0.025;
 /// Seconds the splash takes to fade into the game.
 const FADE: f32 = 0.3;
 /// Seconds a note of the engine's stays up.
@@ -39,6 +41,13 @@ const NOTE: f32 = 4.0;
 /// The time the world still has to move after a picture that took `elapsed` more.
 fn owing(owed: f32, elapsed: f32, speed: f32, most: u32) -> f32 {
     (owed + elapsed * speed.max(0.0)).min(most.max(1) as f32 * DT)
+}
+
+/// What it still has to move after a step, where the steps for this picture have taken `spent` so far. Once
+/// that is `LONG` the picture goes first and the rest is let go: a step that takes nearly as long as it moves
+/// the world would else be owed more of them with every picture, up to all there may be for one.
+fn left(owed: f32, spent: f32) -> f32 {
+    if spent < LONG { owed - DT } else { (owed - DT).rem_euclid(DT) }
 }
 
 /// Nothing inside the dead zone, and the rest of the travel rescaled to start from zero.
@@ -590,9 +599,10 @@ impl App {
         if screen.window.is_some() {
             self.world.frame_seconds = self.pace;
         }
+        let began = Instant::now();
         while self.owed >= DT && !self.world.quitting && self.world.next.is_none() {
             self.world.step(&Input::default());
-            self.owed -= DT;
+            self.owed = left(self.owed, began.elapsed().as_secs_f32());
         }
         if self.world.quitting {
             return false;
@@ -1302,5 +1312,31 @@ mod tests {
         // a world at twice the speed owes twice the steps, and no more than it may
         assert_eq!(owing(0.0, DT, 2.0, 15), 2.0 * DT);
         assert_eq!(owing(0.0, 1.0, 2.0, 4), 4.0 * DT);
+    }
+
+    /// The most steps one of forty pictures made where a step takes so long, after one that took a second.
+    fn most_made(step: f32) -> [usize; 2] {
+        let (mut owed, mut elapsed, mut made) = (0.0, 1.0, Vec::new());
+        for _ in 0..40 {
+            owed = owing(owed, elapsed, 1.0, 15);
+            let mut steps = 0;
+            while owed >= DT {
+                steps += 1;
+                owed = left(owed, steps as f32 * step);
+            }
+            made.push(steps);
+            // (and the picture itself)
+            elapsed = steps as f32 * step + 0.01;
+        }
+        [made[0], *made[20..].iter().max().unwrap()]
+    }
+
+    #[test]
+    fn steps_that_take_long_do_not_hold_the_picture_up() {
+        // what is quick makes up for all that was missed
+        assert_eq!(most_made(0.001), [15, 1]);
+        // and what is as slow as the world itself, or slower, has a picture after every second step at least
+        assert!(most_made(0.016).iter().all(|&made| made <= 2), "{:?}", most_made(0.016));
+        assert!(most_made(0.03).iter().all(|&made| made == 1), "{:?}", most_made(0.03));
     }
 }

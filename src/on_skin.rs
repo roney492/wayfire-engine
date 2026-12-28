@@ -56,8 +56,15 @@ impl Flank {
     pub fn depth(&self, p: Vec3) -> Option<f32> {
         let [x, y, z] = cell(p);
         let mut best: Option<(f32, Vec3, Vec3)> = None;
-        for i in 0..27 {
-            let Some(index) = self.index([x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1]) else { continue };
+        // (its own cell first, and then of those about it the ones that reach nearer than what was found)
+        let (below, above) = (p - Vec3::new(x as f32, y as f32, z as f32) * CELL, Vec3::new(x as f32, y as f32, z as f32) * CELL + CELL - p);
+        for i in (0..27).map(|i| (i + 13) % 27) {
+            let step = [i % 3 - 1, i / 3 % 3 - 1, i / 9 - 1];
+            let off = Vec3::from_array(std::array::from_fn(|k| [below[k], 0.0, above[k]][(step[k] + 1) as usize]));
+            if best.is_some_and(|b| off.length_squared() > b.0) {
+                continue;
+            }
+            let Some(index) = self.index([x + step[0], y + step[1], z + step[2]]) else { continue };
             for &(at, out) in &self.points[self.starts[index] as usize..self.starts[index + 1] as usize] {
                 let far = at.distance_squared(p);
                 if best.is_none_or(|b| far < b.0) {

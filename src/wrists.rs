@@ -231,11 +231,12 @@ impl Skin {
     }
 
     /// Both arms brought back to what a shoulder, an elbow and a wrist do. A hand stays where `asked` has
-    /// it, by the middle of its palm, for it may be on something: the elbow is swung about the line from
+    /// it, by the middle of its palm, for it may be on something, or with something in hand (`holds`) by the
+    /// middle of that: the elbow is swung about the line from
     /// the shoulder to the wrist as far as that helps, and only what is left of it turns the hand on what
     /// it holds. `swung` is how far each elbow was swung the frame before, if they were seen then, and comes
     /// to be how far it is. Gives by how many degrees the worse of them was past it.
-    pub(crate) fn ease_arms(&self, asked: &[Mat4], moves: &mut [Mat4], swung: &mut Option<[f32; 2]>) -> f32 {
+    pub(crate) fn ease_arms(&self, asked: &[Mat4], moves: &mut [Mat4], swung: &mut Option<[f32; 2]>, holds: bool) -> f32 {
         let mut worst = 0.0f32;
         let before = swung.replace([0.0; 2]);
         for side in 0..2 {
@@ -243,7 +244,9 @@ impl Skin {
             let bones = [arm.upper, arm.fore, arm.hand];
             let was = Quat::from_mat4(&asked[arm.hand]);
             let mut to = self.joint(asked, arm.hand);
-            let holds = to + was * arm.grip;
+            // (as thick as a haft or a handle)
+            let grip = if holds { self.grip_at(side, 0.02).unwrap_or(arm.grip) } else { arm.grip };
+            let on = to + was * grip;
             let past = |[s, e, w]: [Vec3; 3], above: Quat| {
                 self.turned(&arm, [s, e, w], above, was).wrist.over + shoulder.past(e - s, w - e)
             };
@@ -298,7 +301,7 @@ impl Skin {
                 let held = self.turned(&arm, joints, Quat::from_mat4(&moves[arm.upper]), was).held;
                 let is = Quat::from_mat4(&moves[arm.hand]);
                 self.swing(moves, arm.hand, held * is.inverse());
-                to = holds - held * arm.grip;
+                to = on - held * grip;
             }
             let e = self.joint(moves, arm.fore) - self.joint(moves, arm.upper);
             self.bend_arm(side, moves, to, e);

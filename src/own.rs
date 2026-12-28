@@ -142,21 +142,22 @@ impl Skin {
     /// Its forearms and hands out of the rest of it, as `moves` have it, no faster than arms go: from how
     /// they were `given` way at the last step. The two take turns, a `frame` each, and of one that is in
     /// nothing a third is looked at when it is its turn. One who `holds` somebody has their arms between the
-    /// two of them, with nowhere to go but into the other: those are let be.
+    /// two of them, with nowhere to go but into the other: those are let be. With no frame both stay as they
+    /// gave way, which costs next to nothing.
     // ponytail: not a hand out of the other, nor a leg out of the other, for hands are clasped and legs
     // crossed on purpose; and an upper arm lies against its own side
-    pub(crate) fn keep_off_itself(&self, moves: &mut [Mat4], given: &mut [Given; 2], frame: u64, holds: bool) {
+    pub(crate) fn keep_off_itself(&self, moves: &mut [Mat4], given: &mut [Given; 2], frame: Option<u64>, holds: bool) {
         // (the one whose turn it is out of how the other has come to be)
-        let turn = (frame % 2) as usize;
+        let turn = frame.map_or(0, |frame| (frame % 2) as usize);
         for side in [1 - turn, turn] {
             let given = &mut given[side];
-            if side != turn {
+            let Some(frame) = frame.filter(|_| side == turn) else {
                 if !given.is_none() {
                     self.as_given(side, moves, given);
                     self.settle_wrists(moves, true);
                 }
                 continue;
-            }
+            };
             let Some(beside) = self.beside(side, moves) else { continue };
             let dots = beside.own.arms[side].1.iter().map(|&i| (&self.dots()[i as usize], true));
             let dots: Vec<(&Dot, bool)> = dots.filter(|d| beside.near[d.0.lump] != 0).collect();

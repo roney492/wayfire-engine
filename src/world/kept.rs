@@ -34,6 +34,8 @@ const GRIP: f32 = 0.09;
 const ASKED: usize = 96;
 /// How far apart the vertices of a skin that are looked at: enough to tell inside from out.
 const APART: f32 = 0.02;
+/// How far the hair of a body, and what else is loose of it, is from its limbs at the most.
+const HANGS: f32 = 0.35;
 /// The most of the way to where it must go that it is eased in a step.
 const EASE: f32 = 0.3;
 
@@ -213,7 +215,7 @@ impl World {
     }
 
     /// Whether this one has anything in their hands: what they carry, or what the game places there.
-    pub(super) fn has_in_hand(&self, holder: &str) -> bool {
+    pub(crate) fn has_in_hand(&self, holder: &str) -> bool {
         self.holding(holder).is_some() || self.kept.who.values().any(|(who, worn)| who == holder && !worn)
     }
 
@@ -279,6 +281,11 @@ impl World {
             .collect();
         let gripped = |p: Vec3| hands.iter().any(|&(a, b, r)| from_line(p, a, b) < r + GRIP);
         for (who, body) in skins.bodies.iter().enumerate() {
+            // (nobody who is nowhere near it, nor the hair of any of them)
+            let beside = |&(a, b, r): &(Vec3, Vec3, f32)| (a.min(b) - r - HANGS).cmple(high).all() && (a.max(b) + r + HANGS).cmpge(low).all();
+            if !body.at.iter().flatten().any(beside) {
+                continue;
+            }
             let mine = body.name == ask.holder;
             let asked = |part: &Part| !(mine && !ask.arms && (part.kind == Kind::Hand || part.name.contains("Arm")));
             // the points near any part of this body, and the part each is nearest to the middle of
@@ -459,10 +466,12 @@ impl World {
         let (to_world, from_world) = (Mat4::from_translation(pivot), Mat4::from_translation(-pivot));
         let was = kept.last.get(&key).filter(|l| self.frame <= l.0 + 3).map(|l| (l.1, to_world * l.2 * from_world));
         self.kept = kept;
-        let mut found = if sleeves { self.clear_way(&mut solids, &items, at, holder, pivot, away, was, true) } else { None };
+        let skins = self.skins();
+        let mut found = if sleeves { self.clear_way(&mut solids, &skins, &items, at, holder, pivot, away, was, true) } else { None };
         if found.is_none() {
-            found = self.clear_way(&mut solids, &items, at, holder, pivot, away, was, false);
+            found = self.clear_way(&mut solids, &skins, &items, at, holder, pivot, away, was, false);
         }
+        drop(skins);
         self.kept.solids = solids;
         for name in lent {
             self.kept.who.remove(name);
@@ -480,11 +489,10 @@ impl World {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn clear_way(&self, solids: &mut Solids, items: &[(Item, Mat4)], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, was: Option<(usize, Mat4)>, sleeves: bool) -> Option<(usize, Mat4)> {
-        let skins = self.skins();
+    fn clear_way(&self, solids: &mut Solids, skins: &Skins, items: &[(Item, Mat4)], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, was: Option<(usize, Mat4)>, sleeves: bool) -> Option<(usize, Mat4)> {
         let clear = |solids: &mut Solids, moved: Mat4| {
             let items: Vec<(Item, Mat4)> = items.iter().map(|(item, _)| (item.clone(), moved * at)).collect();
-            self.within(solids, &skins, &Asked { items: &items, holder, worn: away.is_some(), arms: away.is_some() || sleeves, soft: SNUG, own: NESTLED, arm: if sleeves { SLEEVED } else { SNUG }, touch: 0.0, fist: away.is_none().then(|| moved.transform_point3(pivot)) }).is_none()
+            self.within(solids, skins, &Asked { items: &items, holder, worn: away.is_some(), arms: away.is_some() || sleeves, soft: SNUG, own: NESTLED, arm: if sleeves { SLEEVED } else { SNUG }, touch: 0.0, fist: away.is_none().then(|| moved.transform_point3(pivot)) }).is_none()
         };
         let ways = self.ways_clear(items, holder, pivot, away);
         // as it would be, else as last time, else whichever changes least

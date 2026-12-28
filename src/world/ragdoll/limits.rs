@@ -9,6 +9,8 @@ use crate::lay::Given;
 const COMES_BACK: f32 = 5.0;
 /// So little past it, in radians, is let be, or whoever lies on a limb would never come to rest.
 const LETS: f32 = 0.01;
+/// From how far from the eye nobody sees at once that a hand is in a side, in metres.
+const FAR: f32 = 25.0;
 
 impl Build {
     /// How far past what it turns each joint is.
@@ -158,7 +160,11 @@ impl World {
         let mut now = before.clone().unwrap_or_default();
         // (and what is in a hand goes where the hand goes, into the arm that was moved after it was put there)
         let holds = self.limits.holds.get(name) == Some(&self.frame) || self.has_in_hand(name) || self.apart.iter().any(|(two, kept)| kept.frame + 1 >= self.frame && (two.0 == name || two.1 == name));
-        skin.keep_off_itself(moves, &mut now, self.frame, holds);
+        // (far from the eye each arm is looked to in one frame of eight, not in the same ones for everybody)
+        let i = self.things.iter().position(|t| t.name == name).unwrap_or(0);
+        let off = self.things.get(i).map_or(0.0, |_| crate::render::model_of(self, i).w_axis.truncate().distance(self.camera().0));
+        let turn = off < FAR * self.camera.zoom.max(1.0) || (self.frame / 2 + i as u64).is_multiple_of(4);
+        skin.keep_off_itself(moves, &mut now, turn.then_some(self.frame), holds);
         self.limits.off.insert(name.into(), (self.frame, now, before));
     }
 
@@ -508,7 +514,7 @@ mod tests {
                         let turned = |(a, b): (&Mat4, &Mat4)| Quat::from_mat4(a).angle_between(Quat::from_mat4(b)).to_degrees();
                         quickest = was.iter().zip(&now).map(turned).fold(quickest, f32::max);
                     }
-                    let past = skin.ease_arms(&now, &mut now.clone(), &mut None);
+                    let past = skin.ease_arms(&now, &mut now.clone(), &mut None, false);
                     // (a hand leant over by more than that towards its thumb leaves the upper arm twisted
                     // up to 18 degrees too far, its elbow being as far round as it is swung)
                     assert!(past < if degrees <= 110 { 1.5 } else { 20.0 }, "{what} {way} by {degrees}: {past} left");

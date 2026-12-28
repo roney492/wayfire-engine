@@ -1024,6 +1024,7 @@ pub struct World {
     pub paused: bool,
     /// The most steps of 1/60 s the world moves for one picture: 15 as at the start. Time over that
     /// is let go, so a machine too slow to keep up runs slow and does not fall ever further behind.
+    /// Steps that take long stop sooner, after 25 ms of them: rather a slower world than no pictures.
     pub most_steps: u32,
     /// How many times as fast as the clock a world with a window runs: 1 as at the start. 2 takes
     /// two steps of 1/60 s where it took one, so `most_steps` wants doubling with it. A script's run

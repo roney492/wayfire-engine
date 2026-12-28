@@ -88,14 +88,21 @@ impl Others {
 /// How far each bone of one may be in each of the other's.
 fn allowed(one: &Skin, other: &Skin, meant: &[Meant]) -> (Vec<Vec<f32>>, Vec<usize>) {
     let mut kinds: Vec<Vec<f32>> = Vec::new();
+    // (most bones are meant for the same, and that is looked up once)
+    let mut known: Vec<(Vec<bool>, usize)> = Vec::new();
     let of = one.bones.iter().map(|b| {
-        let mine: Vec<&Meant> = meant.iter().filter(|m| b.name.contains(m.0)).collect();
-        let lets = |o: &crate::Bone| mine.iter().filter(|m| o.name.contains(m.1)).map(|m| m.2 - GIVE).fold(0.0, f32::max);
+        let mine: Vec<bool> = meant.iter().map(|m| b.name.contains(m.0)).collect();
+        if let Some(same) = known.iter().find(|k| k.0 == mine) {
+            return same.1;
+        }
+        let lets = |o: &crate::Bone| meant.iter().zip(&mine).filter(|(m, mine)| **mine && o.name.contains(m.1)).map(|(m, _)| m.2 - GIVE).fold(0.0, f32::max);
         let kind: Vec<f32> = other.bones.iter().map(lets).collect();
-        kinds.iter().position(|k| *k == kind).unwrap_or_else(|| {
+        let at = kinds.iter().position(|k| *k == kind).unwrap_or_else(|| {
             kinds.push(kind);
             kinds.len() - 1
-        })
+        });
+        known.push((mine, at));
+        at
     });
     let of = of.collect();
     (kinds, of)
@@ -170,8 +177,9 @@ impl World {
         let turned = meant.iter().map(|&(a, b, deep)| (b, a, deep)).collect::<Vec<_>>();
         let lets = [allowed(two[0].skin, two[1].skin, meant), allowed(two[1].skin, two[0].skin, &turned)];
         let joints = [0, 1].map(|k| Joints::of(two[k].skin));
-        // whose turn it is to look for how to lean, both of them at first; the other goes on as it was going
-        let turns = [0, 1].map(|k| !limp[k] && (limp[1 - k] || kept.before.is_none() || frame % 2 == k as u64));
+        // whose turn it is to look for how to lean, both of them at first; the other goes on as it was going,
+        // as one does by turns who has somebody limp
+        let turns = [0, 1].map(|k| !limp[k] && (kept.before.is_none() || frame % 2 == k as u64));
         let posed = [0, 1].map(|k| two[k].moves.to_vec());
         let mut leant = [0, 1].map(|k| {
             if limp[k] || turns[k] {

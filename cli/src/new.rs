@@ -72,7 +72,8 @@ fn files(folder: &Path, name: &str, engine: Option<&Path>, plugin: bool) -> Vec<
     let engine_said = near.clone().unwrap_or_else(|| REPOSITORY.into());
     let from = match &near {
         Some(path) => format!("path = {}", toml_string(path)),
-        None => format!("git = {}", toml_string(REPOSITORY)),
+        // the release this `wayfire` is of, so a later change to the engine cannot break a game by itself
+        None => format!("git = {}, tag = \"v{}\"", toml_string(REPOSITORY), env!("CARGO_PKG_VERSION")),
     };
     let mut notes = NOTES.replace("\r\n", "\n").replace("{name}", name).replace("{engine}", &engine_said);
     let mut agents = "Read `CLAUDE.md`, and the skills in `.claude/skills/`.\n";

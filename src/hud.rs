@@ -265,12 +265,12 @@ fn star(cover: &mut [u8], width: u32, from: (f32, f32), room: f32, px: f32) {
     let unit = (room * 0.5).min(px * 0.4);
     let (middle, centre) = (from.0 + room * 0.5, from.1 - px * 0.36);
     let height = cover.len() as u32 / width;
-    // inside when it is within the five lines through the points' sides, taken two apart
+    // inside when it is nearer the middle than the star's edge is, the way it lies from there
     let inside = |u: f32, v: f32| {
         let turn = v.atan2(u) + std::f32::consts::FRAC_PI_2;
         let fifth = std::f32::consts::TAU / 5.0;
-        let off = (turn.rem_euclid(fifth) - fifth * 0.5).abs();
-        // the edge runs from a point at 1 to a notch at 0.382 a tenth of a turn on
+        let off = fifth * 0.5 - (turn.rem_euclid(fifth) - fifth * 0.5).abs();
+        // the edge runs from a point at 1, straight up, to a notch at 0.382 a tenth of a turn on
         let edge = 0.382 * (fifth * 0.5).sin() / ((fifth * 0.5 - off).sin() * 0.382 + off.sin());
         u.hypot(v) <= edge
     };

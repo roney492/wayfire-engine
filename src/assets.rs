@@ -155,11 +155,12 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
 }
 
 /// How a model's material says it shines, if it says anything: a file that leaves both factors at
-/// glTF's 1 and has no picture of them is taken to be matte, not rough metal.
-fn surface_of(material: &gltf::Material) -> Option<Surface> {
+/// glTF's 1 and has no picture of them, or names one that is not there (`mapped`), is taken to be
+/// matte, not rough metal.
+fn surface_of(material: &gltf::Material, mapped: bool) -> Option<Surface> {
     let pbr = material.pbr_metallic_roughness();
     let (rough, metal, glow) = (pbr.roughness_factor(), pbr.metallic_factor(), material.emissive_factor());
-    let shines = pbr.metallic_roughness_texture().is_some() || (rough, metal) != (1.0, 1.0);
+    let shines = mapped || (rough, metal) != (1.0, 1.0);
     let surface = if shines { Surface { rough, metal, glow } } else { Surface { glow, ..Surface::default() } };
     (shines || glow != [0.0; 3]).then_some(surface)
 }
@@ -175,7 +176,8 @@ pub(crate) fn material_of(
     let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
     let pbr = material.pbr_metallic_roughness();
     let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out));
-    let surface = surface_of(material);
+    let shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false));
+    let surface = surface_of(material, shine_map.is_some());
     if color.is_none() && surface.is_none() {
         return None;
     }
@@ -184,7 +186,7 @@ pub(crate) fn material_of(
     let found = &mut world.materials[id];
     found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
     found.surface = surface;
-    found.shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false));
+    found.shine_map = shine_map;
     found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false));
     Some(id)
 }
@@ -391,6 +393,22 @@ mod tests {
         let mapped = &world.materials[said[1].expect("a picture of its shine")];
         assert_eq!(mapped.surface, Some(Surface { rough: 1.0, metal: 1.0, glow: [1.0, 0.0, 0.0] }));
         assert!(mapped.shine_map.is_some() && said[2].is_none());
+    }
+
+    #[test]
+    fn a_model_whose_picture_of_its_shine_is_not_there_is_matte() {
+        let file = std::env::temp_dir().join(format!("wayfire-gone-{}.gltf", std::process::id()));
+        let gone = MODEL
+            .replace("{\"index\":0}}}]", "{\"index\":0},\"metallicRoughnessTexture\":{\"index\":1}}}]")
+            .replace("[{\"source\":0}]", "[{\"source\":0},{\"source\":1}]")
+            .replace("==\"}],\n\"accessors\"", "==\"},{\"uri\":\"wayfire-gone_arm_1k.jpg\"}],\n\"accessors\"");
+        std::fs::write(&file, gone).expect("written");
+        let mut world = World::new();
+        let meshes = load_model(&mut world, &file).expect("a model");
+        std::fs::remove_file(&file).expect("removed");
+        let found = &world.materials[world.mesh(meshes[1]).material.expect("a picture")];
+        assert!((found.color)().is_some() && found.shine_map.is_none());
+        assert_eq!(found.surface, None, "not bare metal: both factors are glTF's 1 with no picture of them");
     }
 
     #[test]

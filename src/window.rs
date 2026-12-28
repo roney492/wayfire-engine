@@ -79,6 +79,15 @@ fn grab<E>(free: bool, mut set: impl FnMut(CursorGrabMode) -> Result<(), E>) -> 
     set(CursorGrabMode::Confined).or_else(|_| set(CursorGrabMode::Locked))
 }
 
+/// In the middle of its screen: left to the system a window opens off to one side, and on a small
+/// screen part of it is under the taskbar.
+fn centre(window: &Window) {
+    let Some(screen) = window.current_monitor() else { return };
+    let (whole, part, from) = (screen.size(), window.outer_size(), screen.position());
+    let half = |whole: u32, part: u32| (whole.saturating_sub(part) / 2) as i32;
+    window.set_outer_position(winit::dpi::PhysicalPosition::new(from.x + half(whole.width, part.width), from.y + half(whole.height, part.height)));
+}
+
 /// Fill the screen with the window, or put it back.
 fn fill(window: &Window, full: bool) {
     window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
@@ -505,6 +514,7 @@ impl App {
         let target = Arc::new(target);
         splash.show(&mut World::new(), &target, 0);
         if let Some(window) = &window {
+            centre(window);
             window.set_visible(true);
         }
         splash.show(&mut World::new(), &target, 0);

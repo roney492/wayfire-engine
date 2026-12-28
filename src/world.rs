@@ -2407,6 +2407,18 @@ impl World {
         true
     }
 
+    /// Lay a loose thing to rest where it is, until something moves it. Things come to rest by themselves,
+    /// but a long one that rocks on two or three points may tremble on for ever, and creep along as it does.
+    pub fn rest_thing(&mut self, name: &str) -> bool {
+        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return false };
+        let body = &mut self.physics.bodies[body];
+        if !body.is_dynamic() {
+            return false;
+        }
+        body.sleep();
+        true
+    }
+
     /// A walker in the air is borne up this step: they come down at `sinks` metres a second at the most, and
     /// are carried `along` at so many, as by a parachute or the way they were going when they jumped. Say it
     /// each step it lasts; on the ground it does nothing, and all else about how they move is as ever.
@@ -4685,6 +4697,25 @@ mod tests {
         let (at, going) = fly(&mut world, 120);
         assert!(at.z < 5.1 && going.z < 0.5, "stopped by the wall: {at} {going}");
         assert!(!world.set_thing_motion("wall", Vec3::X, Vec3::ZERO) && world.thing_motion("wall").is_none());
+    }
+
+    #[test]
+    fn a_thing_laid_to_rest_lies_still_until_it_is_hit() {
+        let mut world = flat();
+        world.add_box("chest", Vec3::Y * 0.5, Vec3::splat(0.5), [1.0; 3], true);
+        world.add_box("ball", Vec3::new(0.0, 0.5, -3.0), Vec3::splat(0.4), [1.0; 3], true);
+        let run = |world: &mut World, steps: usize| {
+            (0..steps).for_each(|_| world.step(&Default::default()));
+            (world.thing_pose("chest").unwrap().translation, world.thing_motion("chest").unwrap().0)
+        };
+        world.set_thing_motion("chest", Vec3::X * 0.5, Vec3::ZERO);
+        assert!(run(&mut world, 1).1.x > 0.1 && world.rest_thing("chest"));
+        let (there, going) = run(&mut world, 30);
+        assert!(going == Vec3::ZERO, "{going}");
+        world.set_thing_motion("ball", Vec3::Z * 8.0, Vec3::ZERO);
+        let (at, _) = run(&mut world, 60);
+        assert!(at.z > there.z + 0.1, "{at} from {there}");
+        assert!(!world.rest_thing("nothing"));
     }
 
     #[test]

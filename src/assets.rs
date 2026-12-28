@@ -14,6 +14,9 @@ use crate::world::Picture;
 use crate::{Mesh, Surface, Vertex, World};
 
 pub(crate) const TEXTURE_LIMIT: u32 = 1024;
+/// And of the colours and the relief of a character, who is one picture from head to foot and is looked in the
+/// face: at the other limit a face is no more pixels across than a thumbnail.
+pub(crate) const BODY_LIMIT: u32 = 4096;
 
 /// The side models' pictures are kept to, `limit_textures`.
 static SIDE: AtomicU32 = AtomicU32::new(TEXTURE_LIMIT);
@@ -96,18 +99,18 @@ pub(crate) fn tinted<'a>(
 }
 
 /// A picture the model carries itself, read later, from the bytes that `held` gives.
-fn carried(path: &Path, held: impl Fn() -> Option<Vec<u8>> + 'static) -> Picture {
+fn carried(path: &Path, most: u32, held: impl Fn() -> Option<Vec<u8>> + 'static) -> Picture {
     let model = path.display().to_string();
     let held = std::rc::Rc::new(held);
     let bytes = held.clone();
     let read = move || match image::load_from_memory(&held()?) {
-        Ok(picture) => Some(shrunk(picture.to_rgba8())),
+        Ok(picture) => Some(within(picture.to_rgba8(), side(most))),
         Err(e) => {
             eprintln!("using a plain colour: a picture in {model}: {e}");
             None
         }
     };
-    Picture::keyed(move || Some(Key::of(&bytes()?)), read)
+    Picture::keyed(move || Some(Key::of(&bytes()?)), read).up_to(most)
 }
 
 /// Some of the bytes of a file, read when they are asked for: a model's pictures are not held in memory for as
@@ -132,18 +135,16 @@ fn binary_from(path: &Path) -> Option<u64> {
     (&head[..4] == b"glTF" && &head[16..] == b"JSON").then_some(28 + text as u64)
 }
 
-/// No side longer than `TEXTURE_LIMIT`, past which the card refuses a picture, or than the game has
-/// asked for.
-pub(crate) fn shrunk(picture: RgbaImage) -> RgbaImage {
-    within(picture, side())
+/// The side that a picture is kept to now which may be as large as `most`, unless the game has asked for less.
+pub(crate) fn side(most: u32) -> u32 {
+    match SIDE.load(Ordering::Relaxed) {
+        TEXTURE_LIMIT => most,
+        side => side.min(most),
+    }
 }
 
-/// The side that pictures are kept to now.
-pub(crate) fn side() -> u32 {
-    SIDE.load(Ordering::Relaxed)
-}
-
-fn within(picture: RgbaImage, side: u32) -> RgbaImage {
+/// No side longer than that.
+pub(crate) fn within(picture: RgbaImage, side: u32) -> RgbaImage {
     let (width, height) = picture.dimensions();
     if width <= side && height <= side {
         return picture;
@@ -153,8 +154,8 @@ fn within(picture: RgbaImage, side: u32) -> RgbaImage {
 
 /// How to read one of a model's pictures later; none when its file is not there.
 /// A cut-out picture that is a JPEG keeps its holes in a second file named like it with `_alpha_`
-/// for `_diff_`, as Poly Haven ships them.
-fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool) -> Option<Picture> {
+/// for `_diff_`, as Poly Haven ships them. No side of it is longer than `most`.
+fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool, most: u32) -> Option<Picture> {
     let folder = path.parent().unwrap_or(Path::new("."));
     match texture.source().source() {
         gltf::image::Source::View { view, .. } => {
@@ -166,16 +167,16 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
             // it is there again when it is wanted, or it is held
             let again = file.map(|(file, from)| part_of(file, from + view.offset() as u64, view.length()));
             match again.filter(|again| again().as_deref() == Some(held)) {
-                Some(again) => Some(carried(path, again)),
+                Some(again) => Some(carried(path, most, again)),
                 None => {
                     let held = held.to_vec();
-                    Some(carried(path, move || Some(held.clone())))
+                    Some(carried(path, most, move || Some(held.clone())))
                 }
             }
         }
         gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
             let held = bytes(path, uri).map_err(|e| eprintln!("using a plain colour: {e}")).ok()?;
-            Some(carried(path, move || Some(held.clone())))
+            Some(carried(path, most, move || Some(held.clone())))
         }
         gltf::image::Source::Uri { uri, .. } => {
             let file = folder.join(uri);
@@ -189,8 +190,8 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
                 let holes = files.1.as_ref().and_then(of);
                 of(&files.0).map(|key| holes.map_or(key, |h| key.and(h)))
             };
-            Some(Picture::keyed(key, move || {
-                let mut picture = shrunk(image::open(&file).ok()?.to_rgba8());
+            let read = move || {
+                let mut picture = within(image::open(&file).ok()?.to_rgba8(), side(most));
                 if let Some(holes) = holes.as_ref().and_then(|h| image::open(h).ok()) {
                     let size = picture.dimensions();
                     let holes = holes.resize_exact(size.0, size.1, image::imageops::FilterType::Triangle).to_luma8();
@@ -199,7 +200,8 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
                     }
                 }
                 Some(picture)
-            }))
+            };
+            Some(Picture::keyed(key, read).up_to(most))
         }
     }
 }
@@ -222,11 +224,14 @@ pub(crate) fn material_of(
     path: &Path,
     buffers: &[Vec<u8>],
     material: &gltf::Material,
+    // whether it is a character's
+    body: bool,
 ) -> Option<usize> {
+    let most = if body { BODY_LIMIT } else { TEXTURE_LIMIT };
     let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
     let pbr = material.pbr_metallic_roughness();
-    let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out));
-    let shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false));
+    let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out, most));
+    let shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false, TEXTURE_LIMIT));
     let surface = surface_of(material, shine_map.is_some());
     if color.is_none() && surface.is_none() {
         return None;
@@ -234,10 +239,10 @@ pub(crate) fn material_of(
     // with no picture it is white, and the colour is all in the vertices
     let id = world.add_material_later(color.unwrap_or_else(|| Picture::new(|| None)));
     let found = &mut world.materials[id];
-    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
+    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false, most));
     found.surface = surface;
     found.shine_map = shine_map;
-    found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false));
+    found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false, TEXTURE_LIMIT));
     Some(id)
 }
 
@@ -271,7 +276,7 @@ pub fn load_parts(world: &mut World, path: &Path) -> Result<Vec<Part>, Box<dyn E
             let Some((more, order)) = read(&buffers, &primitive, Mat4::from_scale(scale)) else { continue };
             indices.extend(order.iter().map(|i| i + vertices.len() as u32));
             if vertices.is_empty() {
-                picture = material_of(world, path, &buffers, &primitive.material());
+                picture = material_of(world, path, &buffers, &primitive.material(), false);
             }
             vertices.extend(more);
         }
@@ -321,7 +326,7 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
             let material = primitive.material();
             let picture = *materials
                 .entry(material.index())
-                .or_insert_with(|| material_of(world, path, &buffers, &material));
+                .or_insert_with(|| material_of(world, path, &buffers, &material, false));
             meshes.push(world.add_mesh(Mesh::new(vertices, indices, picture)));
         }
     }

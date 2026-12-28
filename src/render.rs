@@ -1453,19 +1453,20 @@ impl Renderer {
 
     /// A picture on the card, and whether it has no holes: one there already serves every material that has it.
     fn on_card(&self, picture: &Picture, kind: pack::Kind, srgb: bool) -> Option<(wgpu::TextureView, bool)> {
+        let side = crate::assets::side(picture.most);
         let mut pixels = None;
         let key = picture.key().or_else(|| {
             // made by the game as it runs: what is in it tells it apart
-            let made = crate::assets::shrunk(picture()?);
+            let made = crate::assets::within(picture()?, side);
             let key = Key::of(&made).and(Key::of(&made.width().to_le_bytes()));
             pixels = Some(made);
             Some(key)
         })?;
-        let key = key.and(Key::of(&crate::assets::side().to_le_bytes()));
+        let key = key.and(Key::of(&side.to_le_bytes()));
         if let Some(there) = self.there.borrow().get(&(key, kind, srgb)) {
             return Some(there.clone());
         }
-        let read = || pixels.or_else(|| picture().map(crate::assets::shrunk));
+        let read = || pixels.or_else(|| picture().map(|p| crate::assets::within(p, side)));
         let packed = if self.blocks { pack::packed(key, kind, read)? } else { Packed::new(read()?, kind, false) };
         let view = texture(&self.device, &self.queue, std::slice::from_ref(&packed), srgb, wgpu::TextureViewDimension::D2);
         self.there.borrow_mut().insert((key, kind, srgb), (view.clone(), packed.whole));

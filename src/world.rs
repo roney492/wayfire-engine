@@ -917,16 +917,22 @@ pub(crate) struct Picture {
     read: Rc<dyn Fn() -> Option<RgbaImage>>,
     /// What tells it apart by what it is read from, for less than reading it.
     key: Option<Rc<dyn Fn() -> Option<Key>>>,
+    /// Pixels a side that it may have on the card.
+    pub(crate) most: u32,
 }
 
 impl Picture {
     pub(crate) fn new(read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
-        Picture { read: Rc::new(read), key: None }
+        Picture { read: Rc::new(read), key: None, most: crate::assets::TEXTURE_LIMIT }
     }
 
     /// One whose pixels follow from what `key` tells apart, as the bytes of its file.
     pub(crate) fn keyed(key: impl Fn() -> Option<Key> + 'static, read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
-        Picture { read: Rc::new(read), key: Some(Rc::new(key)) }
+        Picture { key: Some(Rc::new(key)), ..Picture::new(read) }
+    }
+
+    pub(crate) fn up_to(self, most: u32) -> Picture {
+        Picture { most, ..self }
     }
 
     pub(crate) fn key(&self) -> Option<Key> {
@@ -1275,15 +1281,19 @@ impl World {
         relief: impl Fn(&mut RgbaImage) + 'static,
         shine: impl Fn(&mut RgbaImage) + 'static,
     ) -> usize {
-        // both materials read the one picture the first had
-        fn painted(picture: &Picture, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
-            let picture = picture.clone();
+        // both materials read the one picture the first had. (Of a character's, which are large, it is a small
+        // part that is painted anew, and it may be coarser than what is round it.)
+        const MOST: u32 = crate::assets::BODY_LIMIT / 2;
+        fn painted(picture: &Picture, most: u32, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
+            let (picture, most) = (picture.clone(), picture.most.min(most));
             Picture::new(move || {
-                picture().map(|mut p| {
+                picture().map(|p| {
+                    let mut p = crate::assets::within(p, crate::assets::side(most));
                     paint(&mut p);
                     p
                 })
             })
+            .up_to(most)
         }
         let count = self.materials.len();
         let Some(of) = self.materials.get(material) else {
@@ -1291,10 +1301,10 @@ impl World {
             return self.add_material_later(Picture::new(|| None));
         };
         let copy = Material {
-            color: painted(&of.color, colour),
-            normal: of.normal.as_ref().map(|n| painted(n, relief)),
+            color: painted(&of.color, MOST, colour),
+            normal: of.normal.as_ref().map(|n| painted(n, MOST / 2, relief)),
             surface: of.surface,
-            shine_map: of.shine_map.as_ref().map(|s| painted(s, shine)),
+            shine_map: of.shine_map.as_ref().map(|s| painted(s, MOST, shine)),
             glow_map: of.glow_map.clone(),
         };
         self.materials.push(copy);

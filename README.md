@@ -256,8 +256,8 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`; the default is
-1, true, `Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`; the default
+is 1, true, `Shadows::High`, 1.0, true, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
 another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
@@ -468,6 +468,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
+| `repaint(&mut patch, colour, relief, shine)` | the same for a patch cut from a mesh (`garment`), with only the pieces of the pictures that it shows, so it takes little memory: a face with its eyes shut |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |

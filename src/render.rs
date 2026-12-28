@@ -36,6 +36,8 @@ const HIT: u32 = 256;
 /// Bent by a wave as it is drawn: its vertices say which way and how much, where others have the
 /// middle of their piece.
 const WAVES: u32 = 512;
+/// Near enough for hairs to be drawn over its hair, which is darker under them.
+const STRANDS: u32 = 1024;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -162,7 +164,7 @@ fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 
 /// The shader of a scene, for so many samples to a pixel.
 fn scene_code(samples: u32) -> String {
-    let mut code = concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
+    let mut code = concat!(include_str!("shader.wgsl"), include_str!("strands.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
     if samples == 1 {
         // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
         code = code.replace("if cover <= 0.0 ", "if cover < 0.5 ");
@@ -243,6 +245,7 @@ pub(crate) struct Sampled {
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
     skinned: wgpu::RenderPipeline,
+    strands: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
     lid: wgpu::RenderPipeline,
@@ -346,6 +349,7 @@ impl Forge<'_> {
             sky: scene("vs_sky", "fs_sky", &[], colour, false, always, false),
             solid: scene("vs", "fs_solid", buffers, colour, true, less, false),
             skinned: scene("vs_skinned", "fs_skinned", &pulled, colour, true, less, true),
+            strands: scene("vs_strand", "fs_strand", &pulled, spray, false, less, false),
             glass: scene("vs", "fs_glass", buffers, see_through, false, less, false),
             water: scene("vs_water", "fs_water", buffers, wet, true, less, false),
             // what keeps the water out of a hull leaves its depth, and neither colour nor id
@@ -383,9 +387,9 @@ type Bodies = ([u32; 4], [[f32; 4]; PEOPLE], [[u32; 4]; PEOPLE], [[[f32; 4]; 2];
 /// A vertex as the card has it: what a mesh says of it, and the middle of the piece it is part of.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Drawn {
-    vertex: Vertex,
-    piece: [f32; 3],
+pub(crate) struct Drawn {
+    pub(crate) vertex: Vertex,
+    pub(crate) piece: [f32; 3],
 }
 
 /// The piece each vertex is of, by one vertex of it: what hangs together by its triangles, vertices in
@@ -519,6 +523,8 @@ struct Uploaded {
     /// pull each vertex of a skinned one.
     buffers: Option<(wgpu::Buffer, wgpu::Buffer, Option<wgpu::Buffer>)>,
     count: u32,
+    /// The same three of the hairs that grow on it, and how many indices, once it is near enough for them.
+    strands: Option<([wgpu::Buffer; 3], u32)>,
     /// Distance of the farthest vertex from the mesh's origin.
     radius: f32,
     /// The heights of its lowest vertex and its highest.
@@ -723,6 +729,8 @@ pub struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     /// The same two for skinned things.
     skinned_pipelines: [wgpu::RenderPipeline; 2],
+    /// The hairs over a character's hair.
+    strand_pipeline: wgpu::RenderPipeline,
     bones: wgpu::Buffer,
     frame_layout: wgpu::BindGroupLayout,
     picture_layout: wgpu::BindGroupLayout,
@@ -1319,6 +1327,7 @@ impl Renderer {
             water: water_pipeline,
             lid: lid_pipeline,
             spray: spray_pipeline,
+            strands: strand_pipeline,
             smoke: smoke_pipeline,
             clear: clear_pipelines,
             unlit: unlit_pipelines,
@@ -1405,6 +1414,7 @@ impl Renderer {
             rain_pipelines,
             shadow_pipeline,
             skinned_pipelines,
+            strand_pipeline,
             solid_pipelines,
             bones,
             frame_layout,
@@ -1453,19 +1463,20 @@ impl Renderer {
 
     /// A picture on the card, and whether it has no holes: one there already serves every material that has it.
     fn on_card(&self, picture: &Picture, kind: pack::Kind, srgb: bool) -> Option<(wgpu::TextureView, bool)> {
+        let side = crate::assets::side(picture.most);
         let mut pixels = None;
         let key = picture.key().or_else(|| {
             // made by the game as it runs: what is in it tells it apart
-            let made = crate::assets::shrunk(picture()?);
+            let made = crate::assets::within(picture()?, side);
             let key = Key::of(&made).and(Key::of(&made.width().to_le_bytes()));
             pixels = Some(made);
             Some(key)
         })?;
-        let key = key.and(Key::of(&crate::assets::side().to_le_bytes()));
+        let key = key.and(Key::of(&side.to_le_bytes()));
         if let Some(there) = self.there.borrow().get(&(key, kind, srgb)) {
             return Some(there.clone());
         }
-        let read = || pixels.or_else(|| picture().map(crate::assets::shrunk));
+        let read = || pixels.or_else(|| picture().map(|p| crate::assets::within(p, side)));
         let packed = if self.blocks { pack::packed(key, kind, read)? } else { Packed::new(read()?, kind, false) };
         let view = texture(&self.device, &self.queue, std::slice::from_ref(&packed), srgb, wgpu::TextureViewDimension::D2);
         self.there.borrow_mut().insert((key, kind, srgb), (view.clone(), packed.whole));
@@ -1487,7 +1498,10 @@ impl Renderer {
         let surface = material.and_then(|m| m.surface);
         let said = surface.unwrap_or_default();
         let [r, g, b] = said.glow;
-        let told = [r, g, b, surface.is_some() as u8 as f32, said.rough, said.metal, 0.0, 0.0];
+        // (as it is painted, not as light is counted)
+        let [skin, hair] = material.and_then(|m| m.tints).map_or([[0.0; 4]; 2], |t| t.map(|c| c.powf(2.2).extend(1.0).to_array()));
+        let eyes = material.and_then(|m| m.eyes).unwrap_or([[0.0; 4], [0.0; 4], [-1.0; 4]]);
+        let told = [[r, g, b, surface.is_some() as u8 as f32], [said.rough, said.metal, 0.0, 0.0], skin, hair, eyes[0], eyes[1], eyes[2]];
         let told = filled(&self.device, &self.queue, bytemuck::cast_slice(&told), wgpu::BufferUsages::UNIFORM);
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1591,6 +1605,7 @@ impl Renderer {
                 self.meshes.push(Uploaded {
                     buffers: None,
                     count: mesh.indices.len() as u32,
+                    strands: None,
                     radius: radius(&mesh.vertices),
                     span: span(&mesh.vertices),
                     wide: wide(&mesh.vertices),
@@ -1603,6 +1618,7 @@ impl Renderer {
                 if self.meshes[i].made != mesh.made {
                     let held = &mut self.meshes[i];
                     (held.buffers, held.count, held.made) = (None, mesh.indices.len() as u32, mesh.made);
+                    held.strands = None;
                     held.pieces = None;
                 }
                 let held = &mut self.meshes[i];
@@ -1629,6 +1645,25 @@ impl Renderer {
         let indices = put(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
         let pulled = (!mesh.pulled.is_empty()).then(|| put(bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
         self.meshes[id].buffers = Some((vertices, indices, pulled));
+    }
+
+    /// The hairs of those people near enough for them to be seen: which mesh's, and whose instance.
+    fn hairs_near(&mut self, world: &World, visible: &[Run], instances: &[Instance]) -> Vec<(usize, u32)> {
+        let mut near = Vec::new();
+        for run in visible.iter().filter(|r| r.skinned && r.sheer.is_none() && !r.unlit) {
+            let Some(strands) = &world.meshes[run.mesh].strands else { continue };
+            near.extend((run.from..run.to).filter(|&i| instances[i as usize].look & STRANDS != 0).map(|i| (run.mesh, i)));
+            if near.last().is_some_and(|n| n.0 == run.mesh) && self.meshes[run.mesh].strands.is_none() {
+                let put = |data: &[u8], usage| of_kind(MESH, || filled(&self.device, &self.queue, data, usage));
+                let put = [
+                    put(bytemuck::cast_slice(&strands.drawn), wgpu::BufferUsages::VERTEX),
+                    put(bytemuck::cast_slice(&strands.pulled), wgpu::BufferUsages::VERTEX),
+                    put(bytemuck::cast_slice(&strands.indices), wgpu::BufferUsages::INDEX),
+                ];
+                self.meshes[run.mesh].strands = Some((put, strands.indices.len() as u32));
+            }
+        }
+        near
     }
 
     /// The tiles of broken rock that are asked for, put on the card: made as they are come near, so
@@ -1723,6 +1758,7 @@ impl Renderer {
         let lit = lit.map(sides);
         let low = world.graphics == Graphics::Low;
         let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
+        let hairs = crate::quality::of(world).hair && !low;
         // what casts into square `k`; low, only what is also near what the square is round
         let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
             shadows && seen(side, center, radius) && (!low || center.distance(at) < reach[k] * 1.5 + radius)
@@ -1763,6 +1799,10 @@ impl Renderer {
             if world.flashing(&thing.name) {
                 one.look |= HIT;
             }
+            // (its hair is some way from where it stands)
+            if hairs && world.meshes[thing.mesh].strands.is_some() && model.w_axis.truncate().distance(eye) < crate::strands::FAR + 2.0 {
+                one.look |= STRANDS;
+            }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
@@ -1771,10 +1811,8 @@ impl Renderer {
                     bones.push([worn, [low, (high - low).max(0.001), 0.0, 0.0], [0.0; 4], [0.0; 4]]);
                     one.look |= WORN;
                 }
-                if thing.sway.on && UNMOVED + bones.len() + crate::loose::CLOTHS + thing.bones.len() < BONES {
-                    let (cloth, hair) = thing.sway.told();
-                    bones.extend(cloth);
-                    bones.push(hair);
+                if thing.sway.on && UNMOVED + bones.len() + crate::loose::CLOTHS + 1 + thing.bones.len() < BONES {
+                    bones.extend(thing.sway.told());
                     one.look |= HAIR;
                 }
                 one.bones = (UNMOVED + bones.len()) as u32;
@@ -2073,6 +2111,7 @@ impl Renderer {
             self.instances = buffer(&self.device, (bytes.len() as u64).next_power_of_two(), usage);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        let hairs = self.hairs_near(world, &visible, &instances);
         self.gathered = instances;
         let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
         let sky_light = own.map_or(sky_light, |light| Vec3::from_array(light.ambient));
@@ -2349,6 +2388,16 @@ impl Renderer {
                 pass.draw(0..water[2] as u32 * DROPS * 6, 0..1);
             }
             pass.set_bind_group(1, &bound.plain, &[]);
+            if !hairs.is_empty() {
+                pass.set_pipeline(&self.strand_pipeline);
+                for &(mesh, i) in &hairs {
+                    let Some(([vertices, pulled, indices], count)) = &self.meshes[mesh].strands else { continue };
+                    pass.set_vertex_buffer(0, vertices.slice(..));
+                    pass.set_vertex_buffer(2, pulled.slice(..));
+                    pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, i..i + 1);
+                }
+            }
             self.afloat.draw(&self.queue, &mut pass, world);
             for (pipeline, count) in self.rain_pipelines.iter().zip(drops).filter(|(_, count)| *count > 0) {
                 pass.set_pipeline(pipeline);
@@ -2465,6 +2514,7 @@ impl Renderer {
         self.sky_pipeline = made.sky;
         self.solid_pipelines[0] = made.solid;
         self.skinned_pipelines[0] = made.skinned;
+        self.strand_pipeline = made.strands;
         self.glass_pipeline = made.glass;
         self.water_pipeline = made.water;
         self.lid_pipeline = made.lid;
@@ -2827,6 +2877,7 @@ mod tests {
             let pairs = [
                 from("vs", &["fs_ground", "fs_mesh", "fs_solid", "fs_glass", "fs_unlit", "fs_unlit_solid", "fs_own", "fs_own_solid"]),
                 from("vs_skinned", &["fs_skinned", "fs_own", "fs_own_solid"]),
+                from("vs_strand", &["fs_strand"]),
                 from("vs_water", &["fs_water"]),
                 from("vs_clear", &["fs_clear"]),
                 from("vs_clear_skinned", &["fs_clear"]),

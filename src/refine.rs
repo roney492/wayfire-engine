@@ -104,7 +104,7 @@ impl Skin {
                 let normal = lerp(va.normal, vb.normal).normalize_or(Vec3::from_array(va.normal));
                 let new = Vertex { pos: pos.to_array(), normal: normal.to_array(), color: lerp(va.color, vb.color).to_array(), uv: uv.to_array() };
                 let pull = halfway(self.pulls[a as usize], self.pulls[b as usize]);
-                let hair = (mesh.pulled[a as usize].hair + mesh.pulled[b as usize].hair) * 0.5;
+                let hair = crate::hair::mixed(mesh.pulled[a as usize].hair, mesh.pulled[b as usize].hair, 0.5);
                 let number = self.rest.len() as u32;
                 self.rest.push(new);
                 self.pulls.push(pull);

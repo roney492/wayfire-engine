@@ -1,14 +1,17 @@
 //! Which vertices of a character are hair, found once from the model's own picture and shape. `loose`
-//! swings them.
+//! swings them, but for a tail, which `tail` does, and `strands` grows hairs over them all.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::f32::consts::TAU;
 
-use rapier3d::glamx::Vec3;
+use image::RgbaImage;
+use rapier3d::glamx::{Vec2, Vec3};
 
-use crate::loose::{Stands, Swing, over, round, strongest};
-use crate::{Skin, World};
+use crate::loose::{Stands, Swing, TALL, over, round, strongest};
+use crate::strands::{Scalp, grow};
+use crate::tail::{LINKS, Tail};
+use crate::{Skin, Vertex, World};
 
 /// The spring of a character's hair, the same for all that is drawn with its mesh: three of them round
 /// the head, behind and before it on either side, so that each part of it lags in its own way.
@@ -48,16 +51,35 @@ impl Skin {
     /// for a model in a hat.
     pub fn grow_hair(&self, world: &mut World) -> usize {
         let Some(stands) = Stands::of(self) else { return 0 };
-        self.find_hair(world, &stands, &self.seen(world))
+        let picture = self.picture(world);
+        let colours = self.seen(world, picture.as_ref());
+        self.find_hair(world, &stands, &colours, picture.as_ref())
     }
 
-    pub(crate) fn find_hair(&self, world: &mut World, stands: &Stands, colours: &[Vec3]) -> usize {
+    /// Say where this character's eyes are, and they are wet: light glints in them. For each eye the middle
+    /// of it, in the space of its mesh as that was made (`World::mesh`), and from there, `right` is as far as its corner
+    /// on the character's right and `up` as far as its upper lid. Before the first picture is drawn, as a
+    /// material goes to the card once. False if there is no face there with a picture on it.
+    pub fn set_eyes(&self, world: &mut World, middles: [Vec3; 2], right: Vec3, up: Vec3) -> bool {
+        let mesh = &world.meshes[self.mesh];
+        let ahead = up.cross(right).normalize_or_zero();
+        let eyes = middles.map(|middle| eye(&mesh.vertices, &mesh.indices, middle, right, up, ahead));
+        let ([Some(a), Some(b)], Some(material)) = (eyes, mesh.material) else { return false };
+        world.materials[material].eyes = Some([a.0, b.0, [a.1.x, a.1.y, b.1.x, b.1.y]]);
+        true
+    }
+
+    pub(crate) fn find_hair(&self, world: &mut World, stands: &Stands, colours: &[Vec3], picture: Option<&RgbaImage>) -> usize {
         let on_head: Vec<bool> = self.pulls.iter().map(|pull| self.hangs_on(strongest(pull), stands.head)).collect();
         let points = stands.points(self);
         let joint = stands.at(self.bones[stands.head].rest);
         let mesh = &world.meshes[self.mesh];
-        let (weights, loose) = find(&points, colours, &on_head, &mesh.indices, joint, Vec3::Z);
-        let hung: Vec<(Vec3, f32)> = points.iter().copied().zip(weights.iter().copied()).filter(|p| p.1 > 0.0).collect();
+        let found = find(&points, colours, &on_head, &mesh.indices, joint, Vec3::Z);
+        if let Some(material) = mesh.material.filter(|_| found.tints.is_some()) {
+            world.materials[material].tints = found.tints;
+        }
+        let Found { weights, loose, .. } = &found;
+        let hung: Vec<(Vec3, f32)> = points.iter().copied().zip(weights.iter().copied()).filter(|p| p.1 > 0.0 && p.1 <= 1.0).collect();
         let total: f32 = hung.iter().map(|p| p.1).sum();
         if total <= 0.0 {
             return 0;
@@ -65,24 +87,121 @@ impl Skin {
         let middle = hung.iter().map(|&(p, w)| p * w).sum::<Vec3>() / total;
         let spots = round(&hung.iter().map(|p| p.0).collect::<Vec<_>>(), middle.y);
         let mesh = &mut world.meshes[self.mesh];
-        mesh.hair = Some(hair(stands.head, spots.map(|p| stands.back(self, p)), stands.axes(self), loose, stands.tall(self)));
-        for (pull, &w) in mesh.pulled.iter_mut().zip(&weights) {
+        mesh.hair = Some(hair(stands.head, spots.map(|p| stands.back(self, p)), stands.axes(self), *loose, stands.tall(self)));
+        mesh.tail = found.tail.map(|(at, thick)| {
+            let thick = thick * stands.tall(self) / TALL;
+            Tail::new(stands.head, at.map(|p| stands.back(self, p)), stands.axes(self)[1], thick, stands.tall(self), &mesh.parts).into()
+        });
+        for (pull, &w) in mesh.pulled.iter_mut().zip(weights) {
             pull.hair = if w > 0.0 { w } else { pull.hair.min(0.0) };
         }
+        let scalp = Scalp {
+            points: &points,
+            normals: &self.rest.iter().map(|v| stands.at(Vec3::from_array(v.normal)).normalize_or(Vec3::Y)).collect::<Vec<_>>(),
+            colours,
+            vertices: &mesh.vertices,
+            pulled: &mesh.pulled,
+            faces: &mesh.indices,
+            hair: &found.hair,
+            tint: found.tints.map_or(Vec3::ONE, |t| t[1]),
+            picture,
+            head: joint,
+            tall: found.tall,
+            loose: *loose,
+            tail: found.tail.map(|t| t.0),
+        };
+        mesh.strands = grow(&scalp, &|p| stands.back(self, p)).map(Into::into);
         hung.len()
     }
 }
 
-/// How much each vertex swings, 0 to 1, and how many metres the hair stands or hangs off the skull.
+/// An eye on a picture: what takes a way on it to how far across the eye and up it that goes, where half of
+/// the eye is 1, and where the middle is.
+fn eye(vertices: &[Vertex], faces: &[u32], middle: Vec3, right: Vec3, up: Vec3, ahead: Vec3) -> Option<([f32; 4], Vec2)> {
+    let place = |v: &Vertex| {
+        let off = Vec3::from_array(v.pos) - middle;
+        (Vec2::new(off.dot(right) / right.length_squared(), off.dot(up) / up.length_squared()), off.dot(ahead))
+    };
+    // the foremost triangle over the middle
+    let mut found: Option<(f32, [f32; 4], Vec2)> = None;
+    for face in faces.chunks_exact(3) {
+        let three = [0, 1, 2].map(|k| &vertices[face[k] as usize]);
+        let [(a, x), (b, y), (c, z)] = three.map(place);
+        let whole = (b - a).perp_dot(c - a);
+        let [s, t] = [(-a).perp_dot(c - a) / whole, (b - a).perp_dot(-a) / whole];
+        let deep = x + (y - x) * s + (z - x) * t;
+        if whole.abs() < 1e-6 || s < 0.0 || t < 0.0 || s + t > 1.0 || found.is_some_and(|f| f.0 >= deep) {
+            continue;
+        }
+        let [u, v, w] = three.map(|v| Vec2::from_array(v.uv));
+        let turned = (v - u).perp_dot(w - u);
+        if turned.abs() < 1e-12 {
+            continue;
+        }
+        // a way on the picture as so much of the triangle's two sides, and those as ways in the eye
+        let of = |way: Vec2| ((b - a) * way.perp_dot(w - u) + (c - a) * (v - u).perp_dot(way)) / turned;
+        let [x, y] = [of(Vec2::X), of(Vec2::Y)];
+        found = Some((deep, [x.x, y.x, x.y, y.y], u + (v - u) * s + (w - u) * t));
+    }
+    found.map(|(_, by, at)| (by, at))
+}
+
+/// How much of the swing a vertex takes that is made between two others, `share` of the way from one to the other:
+/// between hair that hangs in a tail and hair that does not there is no middle, and neither moves there.
+pub(crate) fn mixed(a: f32, b: f32, share: f32) -> f32 {
+    if (a >= 2.0) == (b >= 2.0) { a + (b - a) * share } else { a.max(b) }
+}
+
+/// What there is to a head of hair, vertex by vertex.
+struct Found {
+    /// How much each swings, 0 to 1; those of a tail by how far down it they are, 2 at its root and
+    /// 2 + `LINKS` at its end.
+    weights: Vec<f32>,
+    /// How many metres the hair stands or hangs off the skull.
+    loose: f32,
+    hair: Vec<bool>,
+    /// From the joint of the head to its top.
+    tall: f32,
+    /// Places down the middle of a tail, and how thick it is.
+    tail: Option<([Vec3; LINKS + 1], f32)>,
+    /// The colours of the face and of the hair, as seen.
+    tints: Option<[Vec3; 2]>,
+}
+
+/// Metres to each vertex from those of `from`, which are so far already, going by those that are `within`; in
+/// micrometres, and the most there is where there is no way.
+fn away(spot: &[Vec3], next: &[Vec<usize>], within: impl Fn(usize) -> bool, from: impl Iterator<Item = (u64, usize)>) -> Vec<u64> {
+    let mut far = vec![u64::MAX; spot.len()];
+    let mut queue = BinaryHeap::new();
+    for (d, v) in from {
+        far[v] = d;
+        queue.push(Reverse((d, v)));
+    }
+    while let Some(Reverse((d, v))) = queue.pop() {
+        for &n in &next[v] {
+            let through = d + step(spot, v, n);
+            if d <= far[v] && within(n) && through < far[n] {
+                far[n] = through;
+                queue.push(Reverse((through, n)));
+            }
+        }
+    }
+    far
+}
+
+fn step(spot: &[Vec3], a: usize, b: usize) -> u64 {
+    (spot[a].distance(spot[b]) * 1e6) as u64
+}
+
 /// The model stands with +Y up and faces `forward`; `head` is the head's joint, at the foot of the
 /// skull, `colours` are the vertices as seen, and `on_head` says which the head pulls most.
-fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head: Vec3, forward: Vec3) -> (Vec<f32>, f32) {
-    let none = (vec![0.0; points.len()], 0.0);
+fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head: Vec3, forward: Vec3) -> Found {
+    let none = || Found { weights: vec![0.0; points.len()], loose: 0.0, hair: vec![false; points.len()], tall: 0.0, tail: None, tints: None };
     let top = points.iter().zip(on_head).filter(|&(_, &on)| on).map(|(p, _)| p.y).fold(head.y, f32::max);
     // the measure of everything here: from the joint to the top of the head
     let tall = top - head.y;
     if tall <= 0.0 {
-        return none;
+        return none();
     }
     let right = forward.cross(Vec3::Y);
     // of each point, from the joint: ahead, up, to the side, and out from the line of the neck
@@ -122,9 +241,9 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
         Vec3::from_array(each)
     };
     if crown.is_empty() || face.is_empty() {
-        return none;
+        return none();
     }
-    let (hair, skin, cloth) = (thirds(crown), middle(&face), thirds(cloth));
+    let (shades, skin, cloth) = (thirds(crown), middle(&face), thirds(cloth));
     // how far a colour is from the nearest of these, lit between so much less and so much more
     let off = |c: Vec3, from: &[Vec3], low: f32, high: f32| {
         let each = from.iter().map(|&q| c.distance(q * (c.dot(q) / q.length_squared().max(1e-6)).clamp(low, high)));
@@ -132,15 +251,15 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
     };
     let like_skin = |c: Vec3| off(c, &[skin], 0.85, 1.15);
     // a bare crown
-    if like_skin(hair[hair.len() / 2]) < 0.12 {
-        return none;
+    if like_skin(shades[shades.len() / 2]) < 0.12 {
+        return Found { tints: Some([skin, skin]), ..none() };
     }
     let may: Vec<bool> = colours
         .iter()
         .zip(&place)
         .map(|(&c, &[ahead, up, _, out])| {
             let face_or_neck = (ahead > 0.15 && up < 0.55) || (up < 0.0 && ahead > -0.1) || (up < 0.1 && out < 0.35);
-            let to_hair = off(c, &hair, 0.3, 1.35);
+            let to_hair = off(c, &shades, 0.3, 1.35);
             up > -2.5 && out < 1.5 && !face_or_neck && to_hair < 0.3 && to_hair < like_skin(c) && to_hair < 0.7 * off(c, &cloth, 0.6, 1.25)
         })
         .collect();
@@ -184,6 +303,34 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
             }
         }
     }
+    // Then what is too dark or too pale to be told by its colour alone, joined to that: all of the back and top
+    // of the head, and what is round it as far as it is nearer to hair than to skin. The ears and the neck
+    // beside them are neither.
+    let bare = |i: usize| {
+        let [ahead, up, side, out] = place[i];
+        (ahead.abs() < 0.22 && (0.1..0.5).contains(&up) && side > 0.3 && like_skin(colours[i]) < 0.15) || (up < 0.2 && side > 0.2 && ahead > -0.12 && out < 0.5)
+    };
+    let more = |i: usize| {
+        let ([ahead, up, side, out], c) = (place[i], colours[i]);
+        let skull = on_head[i] && ((up > 0.5 && ahead < 0.15) || (up > 0.4 && ahead < -0.15) || ahead < -0.6);
+        let round = up > 0.02 && ((up > 0.5 && ahead < 0.6) || (side > 0.24 && ahead < 0.3) || ahead < -0.1);
+        let beard = up < 0.3 && ahead > 0.1;
+        out < 1.5 && (skull || (round && !beard && off(c, &shades, 0.05, 1.35) < 0.6 * off(c, &[skin], 0.45, 1.3)))
+    };
+    votes.fill(0);
+    for (i, &v) in weld.iter().enumerate() {
+        votes[v] += if !bare(i) && (hair[v] || more(i)) { 1 } else { -1 };
+    }
+    (0..count).for_each(|v| hair[v] &= votes[v] > 0);
+    // (so many steps from it and no more, and into what most of its neighbours are)
+    for ring in 0..15 {
+        hair = (0..count)
+            .map(|v| {
+                let of = next[v].iter().filter(|&&n| hair[n]).count();
+                hair[v] || if ring < 12 { of > 0 && votes[v] > 0 } else { of * 10 > next[v].len() * 7 }
+            })
+            .collect();
+    }
     // and the small holes in it, where a highlight looks like something else
     let mut seen = hair.clone();
     let mut islands = Vec::new();
@@ -213,25 +360,9 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
         }
     }
 
-    // metres along the hair from where it ends, in micrometres: the roots
-    let step = |a: usize, b: usize| (spot[a].distance(spot[b]) * 1e6) as u64;
-    let mut far = vec![u64::MAX; count];
-    let mut queue = BinaryHeap::new();
-    for v in (0..count).filter(|&v| hair[v]) {
-        if let Some(edge) = next[v].iter().filter(|&&n| !hair[n]).map(|&n| step(v, n)).min() {
-            far[v] = edge;
-            queue.push(Reverse((edge, v)));
-        }
-    }
-    while let Some(Reverse((d, v))) = queue.pop() {
-        for &n in &next[v] {
-            let through = d + step(v, n);
-            if d <= far[v] && hair[n] && through < far[n] {
-                far[n] = through;
-                queue.push(Reverse((through, n)));
-            }
-        }
-    }
+    // how far along the hair from where it ends: the roots
+    let edge = |of: &dyn Fn(usize) -> bool, v: usize| next[v].iter().filter(|&&n| of(n)).map(|&n| step(&spot, v, n)).min().map(|d| (d, v));
+    let far = away(&spot, &next, |v| hair[v], (0..count).filter(|&v| hair[v]).filter_map(|v| edge(&|n| !hair[n], v)));
 
     let smooth = |x: f32| {
         let x = x.clamp(0.0, 1.0);
@@ -262,13 +393,62 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
             })
             .collect();
     }
-    let loose = (0..count).filter(|&v| hair[v]).map(|v| out[v]).fold(0.0, f32::max) * 0.45 * tall;
-    (weld.iter().map(|&v| weights[v]).collect(), loose)
+    // a tail: what hangs off the back of it, by how far down
+    let hangs: Vec<bool> = (0..count)
+        .map(|v| {
+            let d = (spot[v] - head) / tall;
+            hair[v] && out[v] > 0.3 && d.dot(forward) < 0.05 && d.y < 0.9
+        })
+        .collect();
+    let down = away(&spot, &next, |v| hangs[v], (0..count).filter(|&v| hangs[v]).filter_map(|v| edge(&|n| hair[n] && !hangs[n], v)));
+    let down: Vec<f32> = down.into_iter().map(|d| if d == u64::MAX { 0.0 } else { d as f32 / 1e6 }).collect();
+    let long = down.iter().copied().fold(0.0, f32::max);
+    let tail = (long > 0.45 * tall).then(|| {
+        let hung = || (0..count).filter(|&v| hangs[v]);
+        let link = long / LINKS as f32;
+        let at = std::array::from_fn(|k| {
+            let (sum, n) = hung().filter(|&v| (down[v] - k as f32 * link).abs() < 0.35 * link).fold((Vec3::ZERO, 0.0), |(s, n), v| (s + spot[v], n + 1.0));
+            sum / f32::max(n, 1.0)
+        });
+        let middle = |t: f32| {
+            let k = (t as usize).min(LINKS - 1);
+            Vec3::lerp(at[k], at[k + 1], t - k as f32)
+        };
+        let thick = hung().map(|v| spot[v].distance(middle(down[v] / link))).sum::<f32>() / hung().count().max(1) as f32;
+        // it is still at its root, and so is the hair that it hangs from
+        let near = away(&spot, &next, |v| hair[v] && !hangs[v], (0..count).filter(|&v| hair[v] && !hangs[v]).filter_map(|v| edge(&|n| hangs[n], v)));
+        for v in 0..count {
+            weights[v] = if hangs[v] { 2.0 + down[v] / link } else { weights[v] * smooth(near[v] as f32 / 1e6 / (0.3 * tall)) };
+        }
+        (at, thick)
+    });
+    let loose = (0..count).filter(|&v| hair[v] && (tail.is_none() || !hangs[v])).map(|v| out[v]).fold(0.0, f32::max) * 0.45 * tall;
+    let (weights, hair): (_, Vec<bool>) = weld.iter().map(|&v| (weights[v], hair[v])).unzip();
+    let haired: Vec<Vec3> = colours.iter().zip(&hair).filter(|c| *c.1).map(|c| *c.0).collect();
+    let tints = (!haired.is_empty()).then(|| [skin, middle(&haired)]);
+    Found { weights, loose, hair, tall, tail, tints }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_eye_is_found_on_the_foremost_of_the_face() {
+        // a sheet ahead of another, its picture turned a quarter and twice as large
+        let corner = |x: f32, y: f32, z: f32| Vertex { pos: [x, y, z], normal: [0.0, 0.0, 1.0], color: [1.0; 3], uv: [y * 2.0 + z, x * 2.0] };
+        let sheet = |z: f32| [corner(-1.0, -1.0, z), corner(1.0, -1.0, z), corner(1.0, 1.0, z), corner(-1.0, 1.0, z)];
+        let all = [sheet(0.0), sheet(1.0)].concat();
+        let faces = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+        // who faces +Z has -X on the right
+        let (right, up) = (Vec3::new(-0.1, 0.0, 0.0), Vec3::new(0.0, 0.05, 0.0));
+        let (by, at) = eye(&all, &faces, Vec3::new(0.3, 0.2, 0.0), right, up, up.cross(right).normalize()).expect("an eye");
+        assert!(at.distance(Vec2::new(1.4, 0.6)) < 1e-5, "{at}");
+        // to its right corner, x less by 0.1, and up to its lid
+        let of = |way: Vec2| Vec2::new(by[0] * way.x + by[1] * way.y, by[2] * way.x + by[3] * way.y);
+        assert!(of(Vec2::new(0.0, -0.2)).distance(Vec2::X) < 1e-4 && of(Vec2::new(0.1, 0.0)).distance(Vec2::Y) < 1e-4);
+        assert!(eye(&all, &faces, Vec3::X * 5.0, right, up, Vec3::Z).is_none());
+    }
 
     #[test]
     fn hair_is_found_by_its_colour_and_not_the_face_or_the_clothes() {
@@ -294,13 +474,14 @@ mod tests {
                 }
             }
         }
-        let (weights, _) = find(&points, &colours, &on_head, &faces, Vec3::ZERO, Vec3::Z);
+        let Found { weights, tail, .. } = find(&points, &colours, &on_head, &faces, Vec3::ZERO, Vec3::Z);
+        assert!(tail.is_none(), "no more than a cap of it");
         for ((&w, &c), p) in weights.iter().zip(&colours).zip(&points) {
             assert!(c == dark || w == 0.0, "only hair moves: {p} {w}");
         }
         assert!(weights.iter().filter(|&&w| w > 0.05).count() > 100, "and it does");
         // a bald one has none
         let bare: Vec<Vec3> = colours.iter().map(|&c| if c == dark { skin } else { c }).collect();
-        assert!(find(&points, &bare, &on_head, &faces, Vec3::ZERO, Vec3::Z).0.iter().all(|&w| w == 0.0));
+        assert!(find(&points, &bare, &on_head, &faces, Vec3::ZERO, Vec3::Z).weights.iter().all(|&w| w == 0.0));
     }
 }

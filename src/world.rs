@@ -144,6 +144,9 @@ pub struct Mesh {
     pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
     /// How its hair swings, and its hem and sleeves, as `loose` found them.
     pub(crate) hair: Option<crate::loose::Swing>,
+    /// And the tail it is tied in, and the hairs over all of it, that `tail` and `strands` made.
+    pub(crate) tail: Option<Rc<crate::tail::Tail>>,
+    pub(crate) strands: Option<Rc<crate::strands::Strands>>,
     pub(crate) cloth: [Option<crate::loose::Swing>; crate::loose::CLOTHS],
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.
@@ -170,7 +173,8 @@ pub(crate) struct Wave {
 pub(crate) struct Pulled {
     pub(crate) bones: [u16; 4],
     pub(crate) weights: [f32; 4],
-    /// How much of the swing of its thing's hair it takes: 0 for what is not hair. Below nothing it is of
+    /// How much of the swing of its thing's hair it takes: 0 for what is not hair, and for a tail
+    /// 2 and how many links down it is. Below nothing it is of
     /// a piece of clothing that swings: its number, and past the point how much it does.
     pub(crate) hair: f32,
 }
@@ -186,7 +190,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -917,16 +921,22 @@ pub(crate) struct Picture {
     read: Rc<dyn Fn() -> Option<RgbaImage>>,
     /// What tells it apart by what it is read from, for less than reading it.
     key: Option<Rc<dyn Fn() -> Option<Key>>>,
+    /// Pixels a side that it may have on the card.
+    pub(crate) most: u32,
 }
 
 impl Picture {
     pub(crate) fn new(read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
-        Picture { read: Rc::new(read), key: None }
+        Picture { read: Rc::new(read), key: None, most: crate::assets::TEXTURE_LIMIT }
     }
 
     /// One whose pixels follow from what `key` tells apart, as the bytes of its file.
     pub(crate) fn keyed(key: impl Fn() -> Option<Key> + 'static, read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
-        Picture { read: Rc::new(read), key: Some(Rc::new(key)) }
+        Picture { key: Some(Rc::new(key)), ..Picture::new(read) }
+    }
+
+    pub(crate) fn up_to(self, most: u32) -> Picture {
+        Picture { most, ..self }
     }
 
     pub(crate) fn key(&self) -> Option<Key> {
@@ -952,6 +962,10 @@ pub(crate) struct Material {
     pub(crate) shine_map: Option<Picture>,
     /// Colours that scale `surface.glow`.
     pub(crate) glow_map: Option<Picture>,
+    /// The colours of a face and its hair that are painted on it, as they are seen.
+    pub(crate) tints: Option<[Vec3; 2]>,
+    /// The eyes of that face, as `Skin::set_eyes` found them on the picture and the shader takes them.
+    pub(crate) eyes: Option<[[f32; 4]; 3]>,
 }
 
 /// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
@@ -1267,7 +1281,7 @@ impl World {
     /// A copy of `material` that takes light as it does, its pictures painted over when they are
     /// read: `colour` is given its colours, `relief` its normal map and `shine` its roughness and
     /// metalness, where it has them. For the same mesh in another state, as a face with its
-    /// eyes shut or a wall that has been scorched.
+    /// eyes shut or a wall that has been scorched. For a patch cut from one, `repaint` costs far less.
     pub fn repainted(
         &mut self,
         material: usize,
@@ -1275,27 +1289,61 @@ impl World {
         relief: impl Fn(&mut RgbaImage) + 'static,
         shine: impl Fn(&mut RgbaImage) + 'static,
     ) -> usize {
-        // both materials read the one picture the first had
-        fn painted(picture: &Picture, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
-            let picture = picture.clone();
+        self.painted_anew(material, None, colour, relief, shine)
+    }
+
+    /// Paint a mesh that was cut from another (`Mesh::garment`) anew: its material becomes a copy, as from
+    /// `repainted`, with only the pieces of the pictures that the mesh shows, so its places on them move. They are
+    /// painted before they are cut out, by where things are on the whole picture.
+    pub fn repaint(
+        &mut self,
+        mesh: &mut Mesh,
+        colour: impl Fn(&mut RgbaImage) + 'static,
+        relief: impl Fn(&mut RgbaImage) + 'static,
+        shine: impl Fn(&mut RgbaImage) + 'static,
+    ) {
+        let Some(material) = mesh.material else { return self.mistake("repaint: the mesh has no material".into()) };
+        let pieces = crate::pieces::Pieces::of(mesh);
+        mesh.material = Some(self.painted_anew(material, pieces, colour, relief, shine));
+    }
+
+    fn painted_anew(
+        &mut self,
+        material: usize,
+        pieces: Option<crate::pieces::Pieces>,
+        colour: impl Fn(&mut RgbaImage) + 'static,
+        relief: impl Fn(&mut RgbaImage) + 'static,
+        shine: impl Fn(&mut RgbaImage) + 'static,
+    ) -> usize {
+        // both materials read the one picture the first had. (All of a character's, which are large, need not be
+        // there twice as fine as that: only pieces are.)
+        let most = if pieces.is_some() { u32::MAX } else { crate::assets::TEXTURE_LIMIT };
+        let painted = |picture: &Picture, paint: Rc<dyn Fn(&mut RgbaImage)>| {
+            let (picture, most, pieces) = (picture.clone(), picture.most.min(most), pieces.clone());
             Picture::new(move || {
-                picture().map(|mut p| {
-                    paint(&mut p);
-                    p
+                let mut p = crate::assets::within(picture()?, crate::assets::side(most));
+                paint(&mut p);
+                Some(match &pieces {
+                    Some(pieces) => pieces.cut(&p),
+                    None => p,
                 })
             })
-        }
+            .up_to(most)
+        };
         let count = self.materials.len();
         let Some(of) = self.materials.get(material) else {
             self.mistake(format!("repainted: there is no material {material}, of {count}"));
             return self.add_material_later(Picture::new(|| None));
         };
         let copy = Material {
-            color: painted(&of.color, colour),
-            normal: of.normal.as_ref().map(|n| painted(n, relief)),
+            color: painted(&of.color, Rc::new(colour)),
+            normal: of.normal.as_ref().map(|n| painted(n, Rc::new(relief))),
             surface: of.surface,
-            shine_map: of.shine_map.as_ref().map(|s| painted(s, shine)),
-            glow_map: of.glow_map.clone(),
+            shine_map: of.shine_map.as_ref().map(|s| painted(s, Rc::new(shine))),
+            glow_map: of.glow_map.as_ref().map(|g| if pieces.is_some() { painted(g, Rc::new(|_| ())) } else { g.clone() }),
+            tints: of.tints,
+            // (they may be shut on it)
+            eyes: None,
         };
         self.materials.push(copy);
         count
@@ -1308,7 +1356,7 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
-        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None, tints: None, eyes: None });
         self.materials.len() - 1
     }
 
@@ -3553,6 +3601,7 @@ impl World {
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
             "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.hair().length()),
+            "tail" => return found.filter(|&i| self.meshes[self.things[i].mesh].tail.is_some()).map(|i| self.things[i].sway.tail()),
             "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
             "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
@@ -4103,6 +4152,13 @@ mod tests {
         assert!(world.mistakes.is_empty());
         world.repainted(99, |_| (), |_| (), |_| ());
         assert_eq!(world.mistakes.len(), 1);
+        // a patch of it has the same painted on, of its piece alone
+        let wide = world.add_material(RgbaImage::from_pixel(1024, 1024, image::Rgba([10, 20, 30, 255])));
+        let mut patch = Mesh::new(Mesh::cuboid(Vec3::ONE, [1.0; 3]).vertices[..4].to_vec(), vec![0, 1, 2, 0, 2, 3], Some(wide));
+        patch.vertices.iter_mut().for_each(|v| v.uv = v.uv.map(|x| 0.5 + x * 0.05));
+        world.repaint(&mut patch, |p| p.get_pixel_mut(520, 520).0[0] = 200, |_| (), |_| ());
+        let made = (world.materials[patch.material.unwrap()].color)().unwrap();
+        assert!(made.width() <= 256 && made.pixels().filter(|p| p.0 == [200, 20, 30, 255]).count() == 1, "{:?}", made.dimensions());
     }
 
     #[test]

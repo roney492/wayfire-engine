@@ -2286,7 +2286,8 @@ impl World {
         if let Some(w) = self.walkers.iter().find(|w| w.body == thing.body) {
             return Some(Pose::from_parts(body.translation() - Vec3::Y * MIDDLE, Quat::from_rotation_y(w.facing)));
         }
-        if body.is_dynamic() {
+        // (a car or a bike is parked as what is moved by hand is, and a bike is drawn leaning in its body)
+        if body.is_dynamic() || self.car(name).is_some() {
             return Some(*body.position());
         }
         let (_, turned, at) = thing.local.to_scale_rotation_translation();

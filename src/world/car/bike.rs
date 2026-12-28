@@ -26,6 +26,8 @@ const TYRE: f32 = 0.05;
 const ON_STAND: f32 = 0.17;
 const ON_FOOT: f32 = 0.07;
 const MOST: f32 = 0.8;
+/// How high the head of its rider is, from the line it leans about.
+const HEAD_AT: f32 = 1.6;
 /// How upright it still is when it counts as fallen.
 const LIES: f32 = 0.5;
 /// How much of its way it loses all at once, m/s, that has its rider off, and what counts as at once: the share of a
@@ -288,8 +290,8 @@ impl World {
         if !car.down && ((pose.rotation * Vec3::Y).y < LIES || ridden && car.jar > FALLS) {
             return self.lay_over(i, velocity - car.push);
         }
-        let car = &mut self.cars.list[i];
         if car.down {
+            let car = &mut self.cars.list[i];
             (car.wheels, car.skid) = (0, (velocity.length() / 6.0).min(0.6));
             return;
         }
@@ -298,7 +300,18 @@ impl World {
         let pull = pose.rotation.inverse() * (Vec3::Y * 9.81 + left * car.speed * body.angvel().y);
         let slow = (1.0 - car.speed.abs() / 1.5).max(0.0);
         let rest = slow * if ridden { ON_FOOT } else { ON_STAND };
-        let want = pull.x.atan2(pull.y).clamp(-MOST, MOST) + rest;
+        let mut want = pull.x.atan2(pull.y).clamp(-MOST, MOST);
+        // and no further than there is room for its rider's head and shoulders, by a wall or beside a car
+        if want.abs() > 0.1 {
+            let solid = |c: ColliderHandle, other: &Collider| !self.is_walker(c) && other.parent() != Some(car.body);
+            let filter = QueryFilter::default().exclude_sensors().predicate(&solid);
+            let ray = Ray::new(pose.translation + Vec3::Y * (1.1 - RIDE), left * want.signum());
+            if let Some((_, far)) = self.physics.cast_ray(&ray, HEAD_AT + 0.25, true, filter) {
+                want = want.signum() * want.abs().min(((far - 0.25) / HEAD_AT).clamp(0.0, 1.0).asin());
+            }
+        }
+        let car = &mut self.cars.list[i];
+        want += rest;
         car.lean += (want - car.lean) * (1.0 - (-9.0 * DT).exp());
     }
 
@@ -380,6 +393,10 @@ mod tests {
         assert!(get(&world, "bike.parked") == 1.0 && (get(&world, "bike.y") - RIDE).abs() < 0.03, "{}", get(&world, "bike.y"));
         assert!((get(&world, "bike.lean") - 9.7).abs() < 1.0, "on its stand: {}", get(&world, "bike.lean"));
         assert!(world.cars.list.iter().all(|c| c.idle), "and costs nothing there");
+        let put = world.thing_pose("bike").unwrap();
+        assert!(world.move_thing("bike", put));
+        play(&mut world, Input::default(), 90);
+        assert!(world.thing_pose("bike").unwrap().translation.distance(put.translation) < 0.01, "put back where it was");
         // no doors, no boot, nobody behind
         assert!(!world.open_door("bike", "fl", true) && !world.ride("bike", "player") && world.door_near("player").is_none());
 
@@ -397,6 +414,13 @@ mod tests {
         assert!(lean > 20.0 && (get(&world, "bike.lean") + lean).abs() < 6.0, "{lean} {}", get(&world, "bike.lean"));
         assert!(get(&world, "bike.wheels") == 4.0 && get(&world, "bike.skid") < 0.3 && get(&world, "bike.facing") < -15.0);
         assert!(world.astride("player").unwrap().saddle.y < 0.78, "its rider with it");
+        // but not into what stands there
+        let (at, lean) = (world.car("bike").unwrap().at, get(&world, "bike.lean"));
+        let by = at * Pose::from_translation(Vec3::new(-0.9, 0.0, 4.0));
+        world.add_static("side", 0, Mat4::from_scale(Vec3::ZERO), Some((SharedShape::cuboid(0.2, 2.0, 5.0), by)));
+        play(&mut world, Input { right: 0.3, ..Default::default() }, 12);
+        assert!(get(&world, "bike.lean") > lean + 5.0, "{lean} {}", get(&world, "bike.lean"));
+        world.remove_thing("side");
         play(&mut world, Input { forward: -1.0, ..Default::default() }, 150);
         assert!((-1.6..0.1).contains(&get(&world, "bike.speed")), "walked back: {}", get(&world, "bike.speed"));
 

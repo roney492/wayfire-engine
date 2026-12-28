@@ -37,7 +37,7 @@ jobs:
           (cd dist && 7z a -tzip "$zip" wayfire-engine)
           gh release create "$GITHUB_REF_NAME" "dist/$zip" --verify-tag \
             --title "Wayfire Engine $GITHUB_REF_NAME" \
-            --notes 'Windows: unzip and run `valley.exe` (if SmartScreen stops it: "More info", then "Run anyway"). Linux: unpack the tar.gz and run `./valley`. The `wayfire` tool is in both. Made with ♥ by Roney Dsilva.'
+            --notes 'Windows: unzip and run `valley.exe` (if SmartScreen stops it: "More info", then "Run anyway"). Linux: unpack the tar.gz and run `./valley`. The `wayfire` tool is in both. Made by Roney Dsilva.'
 
   linux:
     needs: windows   # which makes the release

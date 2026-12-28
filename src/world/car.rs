@@ -665,6 +665,11 @@ impl World {
         })
     }
 
+    /// Every car: where it is, which way it faces and how fast it goes that way.
+    pub(crate) fn car_places(&self) -> Vec<(Vec2, f32, f32)> {
+        self.cars.list.iter().map(|c| (self.physics.bodies[c.body].position(), c.speed)).map(|(at, speed)| (Vec2::new(at.translation.x, at.translation.z), yaw_of(at.rotation), speed)).collect()
+    }
+
     /// Drive a car that the player does not: what is given holds until the next call. For the
     /// player's own car it adds to the keys.
     pub fn drive(&mut self, name: &str, drive: Drive) -> bool {

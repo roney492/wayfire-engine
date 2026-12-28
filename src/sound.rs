@@ -143,6 +143,19 @@ impl World {
         self.sounds.known.insert(name.into(), Sound { files: Vec::new(), made, played: 0, last: None, group: Group::Effects });
     }
 
+    /// Whether there is a sound by this name.
+    pub fn has_sound(&self, name: &str) -> bool {
+        self.sounds.known.contains_key(name)
+    }
+
+    /// The same sound under a second name, so that two of it can be heard at once. False without it.
+    pub fn copy_sound(&mut self, name: &str, other: &str) -> bool {
+        let Some(sound) = self.sounds.known.get(name) else { return false };
+        let copy = Sound { files: sound.files.clone(), made: sound.made.clone(), played: 0, last: None, group: sound.group };
+        self.sounds.known.insert(other.into(), copy);
+        true
+    }
+
     /// How fast the loop of a made sound goes round, and so how high it is: 1 as it was made.
     /// A script reads it as `pitch.name`. Recorded loops are left as they are.
     pub fn set_pitch(&mut self, name: &str, pitch: f32) {

@@ -6,7 +6,7 @@
 
 <p align="center"><b>A small 3D game engine in Rust, made to be built with a coding agent and tested without watching it.</b></p>
 
-<p align="center">Made with ♥ by Roney Dsilva</p>
+<p align="center">Made by Roney Dsilva</p>
 
 <p align="center">
   <a href="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/roney492/wayfire-engine/actions/workflows/ci.yml/badge.svg"></a>
@@ -653,4 +653,4 @@ and so is the hand built into the engine, from MPFB2's base mesh ([where from](s
 The font built into the engine, Fira Sans Medium, is under the [SIL Open Font License](src/font/OFL.txt), not
 Apache. If you give a game to others, give them that file with it.
 
-<p align="center">Made with ♥ by Roney Dsilva</p>
+<p align="center">Made by Roney Dsilva</p>

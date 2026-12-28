@@ -309,7 +309,7 @@ impl Skin {
     /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
     /// `pose` for a mesh, not both. No joint of a person, their wrists too, is bent further than such a
     /// joint goes unless `World::limit_poses` says otherwise: `NAME.asked` tells a script by how much the
-    /// pose asked. That is done once a frame: not again to what a game has made of `jointed` or `gives`.
+    /// pose asked. (Over 45 m from both the camera and the player nobody could see it, and it is let be.) That is done once a frame: not again to what a game has made of `jointed` or `gives`.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
         let mut moves: Vec<Mat4> = moves.iter().map(|&m| m * self.by).collect();
         if world.flinches(name)
@@ -323,7 +323,7 @@ impl Skin {
             }
         }
         if !world.held_already(name) {
-            let at = world.things.iter().position(|t| t.name == name).map(|i| crate::render::model_of(world, i));
+            let at = world.thing_at(name).map(|i| crate::render::model_of(world, i));
             self.hold_joints(world, name, at, &mut moves, false);
         }
         world.set_bones(name, moves);
@@ -332,6 +332,9 @@ impl Skin {
     /// No joint past what it does, no head or trunk in a wall they are stood by, and no arm in the rest of
     /// them, of moves as the card has them of one who is drawn `at` a place.
     fn hold_joints(&self, world: &mut World, name: &str, at: Option<Mat4>, moves: &mut [Mat4], before: bool) {
+        if at.is_some_and(|at| world.far_off(at.w_axis.truncate())) {
+            return;
+        }
         let asked = moves.to_vec();
         let arms = self.has_arms();
         let Some(mut past) = world.jointed(name, moves, !arms) else { return };

@@ -161,9 +161,9 @@ impl World {
         // (and what is in a hand goes where the hand goes, into the arm that was moved after it was put there)
         let holds = self.limits.holds.get(name) == Some(&self.frame) || self.has_in_hand(name) || self.apart.iter().any(|(two, kept)| kept.frame + 1 >= self.frame && (two.0 == name || two.1 == name));
         // (far from the eye each arm is looked to in one frame of eight, not in the same ones for everybody)
-        let i = self.things.iter().position(|t| t.name == name).unwrap_or(0);
-        let off = self.things.get(i).map_or(0.0, |_| crate::render::model_of(self, i).w_axis.truncate().distance(self.camera().0));
-        let turn = off < FAR * self.camera.zoom.max(1.0) || (self.frame / 2 + i as u64).is_multiple_of(4);
+        let i = self.thing_at(name);
+        let off = i.map_or(0.0, |i| self.how_far(crate::render::model_of(self, i).w_axis.truncate()));
+        let turn = off < FAR || (self.frame / 2 + i.unwrap_or(0) as u64).is_multiple_of(4);
         skin.keep_off_itself(moves, &mut now, turn.then_some(self.frame), holds);
         self.limits.off.insert(name.into(), (self.frame, now, before));
     }
@@ -175,7 +175,7 @@ impl World {
         if self.limits.free {
             return None;
         }
-        let thing = self.things.iter().find(|t| t.name == name)?;
+        let thing = &self.things[self.thing_at(name)?];
         let mesh = &self.meshes[thing.mesh];
         let build = self.limits.builds.entry((thing.mesh, mesh.revision));
         let build = build.or_insert_with(|| Build::of(mesh).filter(|b| b.upright).map(std::sync::Arc::new));
@@ -375,6 +375,26 @@ mod tests {
         let deep = world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth);
         println!("{told:?}, {quickest:.2} in a step; {deep:.3} in as it is posed");
         assert!(deep > 0.03, "this pose is in it: {deep}");
+    }
+
+    #[test]
+    fn a_pose_too_far_off_to_be_seen_is_let_be_and_put_right_once_it_is_come_to() {
+        let mut world = level();
+        let skin = person_with_hands(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        let bone = |name: &str| skin.bones.iter().position(|b| b.name.ends_with(name)).expect("a bone");
+        let mut pose = stood(&skin);
+        let thigh = skin.joint(&pose, bone("LeftUpLeg")).lerp(skin.joint(&pose, bone("LeftLeg")), 0.4);
+        skin.bend_arm(0, &mut pose, thigh + Vec3::new(0.03, 0.0, 0.04), Vec3::new(1.0, 0.0, -0.5));
+        let deep = [60.0, 10.0].map(|far| {
+            world.camera.fixed = Some((Vec3::new(0.0, 2.0, far), Vec3::Y));
+            for _ in 0..60 {
+                world.step(&Input::default());
+                skin.bend(&mut world, "anna", &pose);
+            }
+            world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth)
+        });
+        assert!(deep[0] > 0.03 && deep[1] < 0.012, "{deep:?}");
     }
 
     #[test]

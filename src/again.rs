@@ -52,8 +52,10 @@ mod tests {
 
     #[test]
     fn a_world_gives_way_to_another() {
-        let script = "wait 10\nexpect second 0\nexpect first.there 1\nEnter 1\nwait 2\nexpect second 1\nexpect first.there 0\nexpect other.there 1\nwait 10";
+        let script = "wait 10\nexpect second 0\nexpect first.there 1\nEnter 1\nwait 2\nexpect second 1\nexpect other.there 1\nwait 10";
         assert_eq!(run_script(place("first", Some("other")), script), 0);
+        let after = place("first", Some("other")).followed_by(Box::new(|| place("other", None)));
+        assert!(after.thing_pose("first").is_none() && after.thing_pose("other").is_some());
     }
 
     #[test]

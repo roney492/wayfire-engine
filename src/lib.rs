@@ -97,6 +97,8 @@ pub use world::shot::{Matter, Struck};
 pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
+pub use world::convoy::{Convoy, Underway, Vehicle};
+pub use world::throng::{Cycle, Errand, Passer, Throng, Told};
 pub use world::{
     Meant, Posed,
     Astride, Batch, Berth, Bike, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,

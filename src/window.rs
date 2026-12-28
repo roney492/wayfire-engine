@@ -757,6 +757,8 @@ impl ApplicationHandler for App {
             return;
         }
         self.started = Instant::now();
+        #[cfg(windows)]
+        own_taskbar_button(&self.front.title);
         // no more pixels than they are shown at, so that an icon can leave out what would only blur
         let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
         // unseen until the splash is on it, so that it does not open blank
@@ -1047,6 +1049,20 @@ fn unseen(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> Resul
     app.splash_up(None, Target::Unseen(unseen), card, config);
     app.begin(build);
     Ok(app)
+}
+
+/// Give the game a taskbar button of its own, which shows its window's icon: by the program's path
+/// alone Windows keeps an icon it once read, as from a program that was being written over.
+#[cfg(windows)]
+fn own_taskbar_button(title: &str) {
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SetCurrentProcessExplicitAppUserModelID(id: *const u16) -> i32;
+    }
+    let name: String = title.chars().filter(char::is_ascii_alphanumeric).take(100).collect();
+    let id: Vec<u16> = format!("Wayfire.{name}").encode_utf16().chain([0]).collect();
+    // SAFETY: a string that ends in a nought, read before the call returns
+    unsafe { SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
 }
 
 #[cfg(test)]

@@ -26,10 +26,10 @@ only when they say it is still their game without that.
 | Web, iOS, console or macOS builds | none. Android builds with `wayfire apk`, tried on one phone; played only on Windows, CI builds Linux too |
 | People who build levels in the editor | no editor: placing is numbers in code, each change a rebuild |
 | Ragdolls, `Joint3D`, `VehicleBody3D`, `SoftBody3D` | walkers with a skeleton fall limb by limb (`tumble`, `faint`) and `add_car` drives; no free joints (hinges and `tether` only) or soft bodies |
-| `.gdshader`, `ShaderMaterial` | no custom shaders or screen effects |
+| `.gdshader`, `ShaderMaterial` | no custom shaders or screen effects. What they are mostly used for is there: unlit, see-through and added looks, a tint and a glow per thing, a wave that bends a mesh as it swims or sways (`Mesh::waving`, `set_wave`), light that dances under water (`Light::caustics`) |
 | `AnimationTree`, blending, IK, root motion, blend shapes | none |
 | Animals or people of other sizes that walk | walkers are 1.8 m people only: move others yourself (`move_thing`, `place_thing`) |
-| `GPUParticles3D`, `Decal`, `Label3D`, `SubViewport`, `SpotLight3D` | none |
+| `GPUParticles3D`, `Decal`, `Label3D`, `SubViewport`, `SpotLight3D` | none. Particles: move a `Batch` of `Mesh::card`s yourself (`move_batch`, `tint_batch`) |
 | Glow, reflections | none. Light does come off what it falls on, and `world.quality` sets MSAA, shadows, scale and that bounced light; frame rate on integrated graphics is untested |
 
 While Godot still runs, take references to check against:
@@ -87,18 +87,18 @@ Godot's physics and Rapier differ: tune weights, friction and pushes here rather
 
 | Godot | Wayfire |
 |---|---|
-| `Camera3D` | one camera: behind the player (`camera.yaw`, `pitch`, `distance`, `height`) or `camera.fixed`. No screen-to-world or world-to-screen call |
-| `DirectionalLight3D`, `WorldEnvironment` | `sky` (an `.hdr`), `hour`, `day_seconds`, `weather`; you do not set the sun's direction or colour |
+| `Camera3D` | one camera: behind the player (`camera.yaw`, `pitch`, `distance`, `height`) or `camera.fixed`; `camera.ortho` for one with no perspective (Godot's `size`). `to_screen`, `screen_ray` |
+| `DirectionalLight3D`, `WorldEnvironment` | `sky` (an `.hdr`), `hour`, `day_seconds`, `weather`. Or `world.light = Some(Light { .. })`: your own sun, second light, ambient, rim, fog, background and film curve (`white` is Godot's Filmic `tonemap_white`), in place of all of those |
 | `OmniLight3D` | `lamps.push(Lamp { .. })`: lights only inside a box, no shadow, the 8 nearest at once |
-| `StandardMaterial3D` | a picture, `set_normal_map`, `set_surface` (rough, metal, glow). No alpha blending: holes are cut out; `Look::Glass` (a batch) for panes |
+| `StandardMaterial3D` | a picture, `set_normal_map`, `set_surface` (rough, metal, glow). `set_look`: `Look::Unlit` (unshaded), `Look::Sheer` (alpha blended), `Look::Shine` (added); `set_tint` with alpha blends any thing; `set_glow`. Colours are linear: `linear([r, g, b])` of a Godot `Color` |
 | `MultiMeshInstance3D`, LOD | `add_batch` with `levels`; `simplified` makes a lighter mesh; `grass` for grass |
 
 ### UI, input, sound, saving
 
 | Godot | Wayfire |
 |---|---|
-| `Control`, themes, containers | draw every step: `draw_rect`, `draw_round_rect`, `draw_border`, `draw_text`, `draw_image` on a screen 720 units high. `button`, `toggle` and `slider` are the only widgets (mouse and pad). No containers, text wrapping, text fields or fonts of your own |
-| `InputMap` | `controls.forward`, `jump` and the like for moving; your own list of key names with `pressed` and `held`; `mouse`, `wheel`, `left_stick`, `right_stick`. No "just released", analogue triggers, typed characters or vibration. `Escape` closes the window unless `keeps_escape`; `F8` is the bug key (`bug_key`) |
+| `Control`, themes, containers | draw every step: `draw_rect`, `draw_round_rect`, `draw_border`, `draw_text`, `draw_image` on a screen 720 units high. `draw_gradient`, `draw_shadow`, `draw_image_turned`, `clip_to` (a scrolling list). `button`, `toggle` and `slider` are the only widgets (mouse and pad). `add_font` and `set_font` for fonts of your own, shaped by their script; `wrap_text`, `draw_text_outlined`. No containers or text fields |
+| `InputMap` | `controls.forward`, `jump` and the like for moving; your own list of key names with `pressed` and `held`; `mouse`, `wheel`, `left_stick`, `right_stick`, `released`; a finger is the mouse, and `touches` has them all; `buzz` shakes a phone. No analogue triggers or typed characters. `Escape` closes the window unless `keeps_escape`; `F8` is the bug key (`bug_key`) |
 | `AudioStreamPlayer`, `3D` | `add_sound`, `play(name, at, volume)`, `play_varied`, `set_loop`. Volume is 0 to 1, not decibels (`db_to_linear`); a sound is placed by left, right and distance only. A one-shot cannot be stopped |
 | audio buses | `audio.volumes`: all, effects, ambience, music. No effects or reverb. Music that never stops is a `set_loop` (`audio.music` leaves quiet between pieces) |
 | `user://`, `ConfigFile`, `FileAccess` | your own files under `data_dir(name)` (create the folder); `thing_pose` and `move_thing`; save on `closing()`. To keep players' old saves, have Godot export them as text |

@@ -88,7 +88,9 @@ struct Surface {
 var<private> fair: f32 = 0.0;
 var<private> under: vec3f;
 var<private> dull: f32 = 0.0;
-// And how much of it is under other hair, which leaves it dark: `fs_skinned` does.
+// Whether it is of what is pulled by bones, as all of that is, and how much of it is under other hair, which
+// leaves it dark: `fs_skinned` does. (For the others the card's compiler leaves all of this out.)
+var<private> posed: bool = false;
 var<private> hidden: f32 = 0.0;
 
 // How far across an eye and up it a way on the picture goes.
@@ -1162,6 +1164,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 
 @fragment
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
+    posed = true;
     hidden = in.hair;
     return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0), in.glow), front, in.worn, in.height);
 }
@@ -1245,7 +1248,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
         }
         var glance = 0.0;  // the bright spot in an eye
-        if surface.skin.w > 0.5 && white <= 0.5 {
+        if posed && surface.skin.w > 0.5 && white <= 0.5 {
             // skin is what has the tint of the face: a shirt of that colour is taken for it, which hardly shows
             let much = dot(texel, vec3f(1.0));
             let tint = texel / max(much, 0.001);

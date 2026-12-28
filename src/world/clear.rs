@@ -368,6 +368,7 @@ impl World {
                         *turned_by = turn;
                         let wrist = hold.map_or(to + *lifted, |h| to + (h - end) + turn * (end - h));
                         let along = (wrist - from).normalize_or(Vec3::NEG_Y);
+                        #[allow(unused_assignments)] // what is read is what the closure below sets
                         let mut pole = Vec3::ZERO;
                         let (bent, stop) = stand::reaches(from, wrist, long, {
                             // an elbow or a knee is swung round no quicker than one is

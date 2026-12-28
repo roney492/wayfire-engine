@@ -97,9 +97,14 @@ fn centre(window: &Window) {
     window.set_outer_position(winit::dpi::PhysicalPosition::new(from.x + half(whole.width, part.width), from.y + half(whole.height, part.height)));
 }
 
-/// Fill the screen with the window, or put it back.
-fn fill(window: &Window, full: bool) {
+/// Fill the screen with the window, or put it back: at `size` pixels, in the middle, if one is asked.
+fn fill(window: &Window, full: bool, size: Option<[u32; 2]>) {
     window.set_fullscreen(full.then_some(Fullscreen::Borderless(None)));
+    if let (false, Some([width, height])) = (full, size) {
+        window.set_maximized(false);
+        let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        centre(window);
+    }
 }
 
 /// A key going down or up. True closes the window.
@@ -455,6 +460,8 @@ struct App {
     /// Whether the pointer was last left free, and the window filling the screen.
     freed: bool,
     filled: bool,
+    /// The resolution the window was last shaped for.
+    sized: Option<[u32; 2]>,
     /// Minimised.
     away: bool,
     pads: Option<Gilrs>,
@@ -496,6 +503,7 @@ impl App {
             instance: None,
             freed: false,
             filled: false,
+            sized: None,
             away: false,
             pads: None,
             audio: None,
@@ -617,10 +625,10 @@ impl App {
                 point(window, self.freed);
             }
         }
-        if self.world.fullscreen != self.filled {
-            self.filled = self.world.fullscreen;
+        if (self.world.fullscreen, self.world.resolution) != (self.filled, self.sized) {
+            (self.filled, self.sized) = (self.world.fullscreen, self.world.resolution);
             if let Some(window) = window {
-                fill(window, self.filled);
+                fill(window, self.filled, self.sized);
             }
         }
         let heard = std::mem::take(&mut self.world.sounds.new);
@@ -691,7 +699,7 @@ impl App {
         }
         let Some(screen) = &mut self.screen else { return };
         self.freed = self.world.free_mouse;
-        self.filled = self.world.fullscreen;
+        (self.filled, self.sized) = (self.world.fullscreen, self.world.resolution);
         let size = (screen.config.width, screen.config.height);
         self.world.resized(size.0, size.1);
         // after the window, which must be the first to set up COM on this thread
@@ -713,7 +721,7 @@ impl App {
             if self.stop_after.is_none() {
                 // a check run leaves the mouse and the screen alone
                 point(&window, self.freed);
-                fill(&window, self.filled);
+                fill(&window, self.filled, self.sized);
                 // lost while the world was being made
                 if !window.has_focus() {
                     self.world.focus(false);

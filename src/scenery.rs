@@ -191,7 +191,17 @@ impl World {
         others.into_iter().for_each(|body| self.physics.wake_up(body, true));
     }
 
-    /// Whether a shape would be clear of all that never moves, the ground too.
+    /// Let `clear_at`, `first_hit` and the like find what has been added so far. A step does this by itself, and
+    /// before the first of them nothing is found: for a game that puts things where there is room for them.
+    pub fn find_solids(&mut self) {
+        let physics = &mut self.physics;
+        for (solid, collider) in physics.colliders.iter() {
+            physics.broad_phase.set_aabb(&physics.integration_parameters, solid, collider.compute_aabb());
+        }
+    }
+
+    /// Whether a shape would be clear of all that never moves, the ground too. Nothing is found before the
+    /// first step or `find_solids`.
     pub fn clear_at(&self, shape: &SharedShape, at: Pose) -> bool {
         let fixed = |_: ColliderHandle, c: &Collider| c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed());
         let filter = QueryFilter::default().predicate(&fixed);
@@ -355,6 +365,19 @@ mod tests {
 
     fn steps(world: &mut World, count: usize) {
         (0..count).for_each(|_| world.step(&Input::default()));
+    }
+
+    #[test]
+    fn what_has_just_been_added_can_be_found() {
+        let mut world = flat();
+        world.add_solid("post", SharedShape::cylinder(1.0, 0.2), Pose::from_translation(Vec3::new(3.0, 1.0, 0.0)));
+        let free = |world: &World| world.clear_at(&SharedShape::ball(0.5), Pose::from_translation(Vec3::new(3.0, 1.0, 0.0)));
+        assert!(free(&world), "not before");
+        world.find_solids();
+        assert!(!free(&world));
+        assert_eq!(world.first_hit(Vec3::Y, Vec3::X, 9.0).map(|h| h.0), Some("post"));
+        world.step(&Input::default());
+        assert!(!free(&world), "nor lost by a step");
     }
 
     #[test]

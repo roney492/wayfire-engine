@@ -54,6 +54,8 @@ pub(crate) use car::keep::is_skirt;
 pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
+pub(crate) mod convoy;
+pub(crate) mod throng;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod vault;
@@ -1034,6 +1036,9 @@ pub struct World {
     pub frame_seconds: f32,
     /// True fills the screen with the window.
     pub fullscreen: bool,
+    /// The resolution asked for, width and height in pixels: a window is made that size, and on a
+    /// full screen the scene is drawn that many pixels high and stretched. None leaves both alone.
+    pub resolution: Option<[u32; 2]>,
     pub(crate) closing: bool,
     pub(crate) quitting: bool,
     /// The left and right stick, past their dead zone.

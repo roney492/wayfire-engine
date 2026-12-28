@@ -56,7 +56,8 @@ impl Watch {
         let mut now = HashMap::new();
         for body in posed(world) {
             // one at the wheel is carried: their legs are meant to be still
-            if world.riding(body.name).is_some() {
+            // (and one far off, who is posed at only some of the steps, is not seen as closely as this)
+            if world.riding(body.name).is_some() || world.allowed("gait", body.name) {
                 self.gaits.remove(body.name);
                 continue;
             }

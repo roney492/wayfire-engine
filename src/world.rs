@@ -54,6 +54,8 @@ pub(crate) use car::keep::is_skirt;
 pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
+pub(crate) mod convoy;
+pub(crate) mod throng;
 mod tumble;
 pub use tumble::{Sent, Tumble};
 mod vault;

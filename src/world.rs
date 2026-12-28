@@ -52,7 +52,7 @@ pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
-pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
+pub use car::{Astride, Bike, Car, CarCrash, CarHit, CarState, Drive, Seat, Thrown};
 mod ragdoll;
 pub(crate) mod convoy;
 pub(crate) mod throng;
@@ -2305,7 +2305,8 @@ impl World {
         if let Some(w) = self.walkers.iter().find(|w| w.body == thing.body) {
             return Some(Pose::from_parts(body.translation() - Vec3::Y * MIDDLE, Quat::from_rotation_y(w.facing)));
         }
-        if body.is_dynamic() {
+        // (a car or a bike is parked as what is moved by hand is, and a bike is drawn leaning in its body)
+        if body.is_dynamic() || self.car(name).is_some() {
             return Some(*body.position());
         }
         let (_, turned, at) = thing.local.to_scale_rotation_translation();

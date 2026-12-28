@@ -101,8 +101,8 @@ pub use world::convoy::{Convoy, Underway, Vehicle};
 pub use world::throng::{Cycle, Errand, Passer, Throng, Told};
 pub use world::{
     Meant, Posed,
-    Batch, Berth, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
-    Swim, Terrain, Tumble, Vault, Vertex, World,
+    Astride, Batch, Berth, Bike, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Swim, Terrain, Thrown, Tumble, Vault, Vertex, World,
 };
 
 /// A colour as a screen has it (a Godot `Color`, a web colour) as the light it stands for: what a mesh's

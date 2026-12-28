@@ -1,0 +1,50 @@
+# The reef: what a tap finds, what is on the screen, and what each effect costs to draw.
+wait 30
+read
+expect text "Reef ★"
+expect jelly.on_screen > 200
+expect jelly.on_screen < 420
+
+# a finger at the middle of the screen is over the middle of the world
+touch 1 640 360
+wait 1
+expect taps 1
+expect tap.x 0
+expect tap.y 0
+expect buzzes 1
+expect image "sparkle"
+# dragged, it is still the one tap, until it is lifted
+touch 1 1140 110
+wait 2
+expect taps 1
+touch 1 off
+wait 1
+expect lifted 1
+wait 1
+expect lifted 0
+# 500 to the right of the middle and 250 above it, a unit of the world being a unit of the screen
+mouse 1140 110
+MouseLeft 1
+expect tap.x 500
+expect tap.y 250
+expect taps 2
+shot reef.png
+
+# what the whole of it costs, then with one thing less each time
+stats 1280x720
+tell rays off
+wait 1
+stats 1280x720
+tell caustics off
+wait 1
+stats 1280x720
+tell rim off
+wait 1
+stats 1280x720
+tell fog off
+wait 1
+stats 1280x720
+tell msaa off
+wait 1
+stats 1280x720
+expect warnings 0

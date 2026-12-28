@@ -175,18 +175,10 @@ fn pieces(mesh: &Mesh) -> Vec<u32> {
     (0..up.len()).map(|i| root(&mut up, i) as u32).collect()
 }
 
-/// Where a mesh that waves begins along its line, and how long it is.
-fn wave_span(mesh: &Mesh, along: Vec3) -> (f32, f32) {
-    let at = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos).dot(along));
-    let (low, high) = at.fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a), h.max(a)));
-    (low, (high - low).max(1e-6))
-}
-
 /// Each vertex with the middle of its piece, or with its own place in a mesh with none; one that waves
 /// has in its place the way it swings, as long as its share of the way to the end that swings most.
 fn drawn(mesh: &Mesh, pieces: &[u32]) -> Vec<Drawn> {
-    if let Some((along, across)) = mesh.wave {
-        let (low, long) = wave_span(mesh, along);
+    if let Some(crate::world::Wave { along, across, low, long }) = mesh.wave {
         return mesh
             .vertices
             .iter()
@@ -538,7 +530,12 @@ fn adapter(
 ) -> Result<wgpu::Adapter, String> {
     let ask = |force_fallback_adapter| {
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            // `WAYFIRE_CARD=low` takes the weaker card of two, to measure what a frame costs on it
+            power_preference: if std::env::var("WAYFIRE_CARD").is_ok_and(|said| said == "low") {
+                wgpu::PowerPreference::LowPower
+            } else {
+                wgpu::PowerPreference::HighPerformance
+            },
             compatible_surface: surface,
             force_fallback_adapter,
             ..Default::default()
@@ -675,6 +672,25 @@ pub(crate) fn halved(picture: &RgbaImage) -> RgbaImage {
 }
 
 /// Pictures of one size as the layers of a texture, with mip levels.
+/// Give each pixel that is wholly see-through the colour of the solid ones round it. It is still
+/// not seen, but where the card blends it with a neighbour to draw the picture larger, the edge of a
+/// shape then fades in its own colour and not through a dark rim.
+pub(crate) fn bleed(picture: &mut RgbaImage) {
+    let (width, height) = picture.dimensions();
+    let before = picture.clone();
+    for (x, y, pixel) in picture.enumerate_pixels_mut().filter(|(_, _, p)| p.0[3] == 0) {
+        let (mut sum, mut weight) = ([0u32; 3], 0u32);
+        for (nx, ny) in (y.saturating_sub(1)..(y + 2).min(height)).flat_map(|ny| (x.saturating_sub(1)..(x + 2).min(width)).map(move |nx| (nx, ny))) {
+            let [r, g, b, a] = before.get_pixel(nx, ny).0.map(u32::from);
+            sum = [sum[0] + r * a, sum[1] + g * a, sum[2] + b * a];
+            weight += a;
+        }
+        if weight > 0 {
+            *pixel = image::Rgba([(sum[0] / weight) as u8, (sum[1] / weight) as u8, (sum[2] / weight) as u8, 0]);
+        }
+    }
+}
+
 fn texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -698,6 +714,9 @@ fn texture(
     for (layer, first) in layers.iter().enumerate() {
         let cut_out = first.pixels().any(|p| p.0[3] < 250);
         let mut picture = first.clone();
+        if cut_out {
+            bleed(&mut picture);
+        }
         for level in 0..levels {
             let (w, h) = picture.dimensions();
             let mut data = picture.clone();
@@ -1485,9 +1504,9 @@ impl Renderer {
             let mut one = instance(model, i + 1, thing.look, bends);
             one.tint = thing.tint;
             one.wave = thing.wave;
-            if let Some((along, _)) = world.meshes[thing.mesh].wave {
+            if let Some(wave) = world.meshes[thing.mesh].wave {
                 // the card is told how far in the mesh's units, of a share of its length
-                one.wave[1] *= wave_span(&world.meshes[thing.mesh], along).1;
+                one.wave[1] *= wave.long;
                 one.look |= WAVES;
             }
             let sheer = thing.look.sheer() || thing.tint[3] < 1.0;
@@ -1613,7 +1632,7 @@ impl Renderer {
             let mut reflected = Vec::new();
             let tints = world.batch_tints.get(&batch.name);
             let waves = world.batch_waves.get(&batch.name);
-            let long = world.meshes[batch.levels[0].0].wave.map(|(along, _)| wave_span(&world.meshes[batch.levels[0].0], along).1);
+            let long = world.meshes[batch.levels[0].0].wave.map(|wave| wave.long);
             let instance = |j: usize, model: Mat4, bends: bool| {
                 let mut one = instance(model, id, batch.look, bends);
                 one.tint = tints.and_then(|t| t.get(j)).copied().unwrap_or([1.0; 4]);

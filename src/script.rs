@@ -1023,10 +1023,10 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
     let (counts, ms, parts) = r.measure_passes(world, width, height, 30);
-    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
+    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.2}")).collect();
     let software = if r.software.is_some() { " software=true" } else { "" };
     let line = format!(
-        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{parts}{software}",
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.2} size={width}x{height} samples={}{parts}{software}",
         world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
     );
     Some((counts, line))

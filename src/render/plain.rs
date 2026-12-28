@@ -126,6 +126,35 @@ fn a_wave_swings_the_far_end_of_a_mesh_and_leaves_the_near_end() {
 }
 
 #[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn what_has_bones_can_wave_as_well() {
+    let mut world = seen_flat();
+    let mesh = Mesh::card(Vec2::new(2.0, 0.25), [1.0; 3], None).waving(Vec3::X, Vec3::Y);
+    let bones = vec![crate::Bone { name: "root".into(), parent: None, rest: Vec3::ZERO }];
+    let skin = crate::Skin::new(&mut world, bones, mesh, vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); 4]);
+    world.add_static("fin", skin.mesh, Mat4::IDENTITY, None);
+    // its one bone lifts all of it by a unit, and the wave its far end by two more
+    skin.bend(&mut world, "fin", &[Mat4::from_translation(Vec3::Y)]);
+    world.set_wave("fin", -std::f32::consts::FRAC_PI_2, 0.5, 0.0);
+    let frame = capture(&world);
+    let white = |x: f32, y: f32| pixel(&frame, x, y)[0] > 200;
+    assert!(white(-1.9, 1.0) && white(1.9, 2.9) && !white(1.9, 1.0) && !white(-1.9, 0.0));
+}
+
+#[test]
+fn a_see_through_pixel_takes_the_colour_beside_it_and_a_lighter_copy_waves_as_its_mesh_does() {
+    let mut picture = image::RgbaImage::from_pixel(3, 1, image::Rgba([0, 0, 0, 0]));
+    picture.put_pixel(0, 0, image::Rgba([200, 100, 0, 255]));
+    super::bleed(&mut picture);
+    assert_eq!([picture.get_pixel(1, 0).0, picture.get_pixel(2, 0).0], [[200, 100, 0, 0], [0, 0, 0, 0]]);
+    let mesh = Mesh::capsule(1.0, 0.5, [1.0; 3]).waving(Vec3::Y, Vec3::X);
+    let light = crate::simplified(&mesh, 0.25);
+    let (whole, lighter) = (mesh.wave.unwrap(), light.wave.unwrap());
+    assert!(light.indices.len() < mesh.indices.len() / 2 && (whole.low, whole.long) == (lighter.low, lighter.long));
+    assert_eq!((whole.low, whole.long), (-1.5, 3.0));
+}
+
+#[test]
 fn what_pulses_goes_straight_out_from_its_line_and_most_at_the_far_end() {
     let mesh = Mesh::capsule(1.0, 0.5, [1.0; 3]).pulsing(-Vec3::Y);
     for v in drawn(&mesh, &[]) {

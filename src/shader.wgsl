@@ -525,6 +525,9 @@ fn far_off(pos: vec3f) -> f32 {
 
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
     if frame.own.x > 0.5 {
+        if frame.own.y <= 0.0 {
+            return color;
+        }
         return mix(color, toned(frame.mist.rgb), 1.0 - exp(-far_off(pos) * frame.own.y));
     }
     return fogged(through_air(color, pos), pos);

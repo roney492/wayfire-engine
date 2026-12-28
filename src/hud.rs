@@ -61,6 +61,7 @@ impl Hud {
     pub(crate) fn fade(&mut self, solid: f32) {
         for draw in &mut self.draws {
             draw.color[3] *= solid;
+            draw.to[3] *= solid;
         }
     }
 }
@@ -353,9 +354,10 @@ fn cut(text: &str, px: f32) -> (Vec<u8>, u32, u32, u32) {
     for (letter, mut glyph) in letters.zip(glyphs) {
         glyph.position.x += pad as f32;
         glyph.position.y += pad as f32;
-        if letter == '♥' {
+        if DRAWN.contains(&letter) {
             let room = font.as_scaled(glyph.scale).h_advance(glyph.id);
-            heart(&mut cover, width, (glyph.position.x, glyph.position.y), room, px);
+            let draw = if letter == '★' { star } else { heart };
+            draw(&mut cover, width, (glyph.position.x, glyph.position.y), room, px);
             continue;
         }
         let Some(outline) = font.outline_glyph(glyph) else { continue };
@@ -522,11 +524,13 @@ impl World {
         }
     }
 
-    fn keep_image(&mut self, name: &str, picture: RgbaImage) {
+    fn keep_image(&mut self, name: &str, mut picture: RgbaImage) {
         let (width, height) = picture.dimensions();
         if width == 0 || height == 0 || width.max(height) > WIDEST {
             return self.mistake(format!("add_image {name}: {width}x{height} is not between 1 and {WIDEST} a side"));
         }
+        // drawn larger than it is, its edges fade in their own colour
+        crate::render::bleed(&mut picture);
         self.hud.images.insert(name.into(), Arc::new(picture));
     }
 

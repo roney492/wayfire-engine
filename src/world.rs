@@ -138,9 +138,20 @@ pub struct Mesh {
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.
     pub(crate) lighter: Vec<(usize, f32)>,
-    /// How it bends when it is waved: from the end that stays to the end that swings, and the way it
-    /// swings, or none for one that swells about that line. From `waving` and `pulsing`.
-    pub(crate) wave: Option<(Vec3, Option<Vec3>)>,
+    /// How it bends when it is waved, from `waving` and `pulsing`.
+    pub(crate) wave: Option<Wave>,
+}
+
+/// How a mesh bends when it is waved.
+#[derive(Clone, Copy)]
+pub(crate) struct Wave {
+    /// From the end that stays to the end that swings most.
+    pub(crate) along: Vec3,
+    /// The way it swings; none for one that swells about that line.
+    pub(crate) across: Option<Vec3>,
+    /// Where the mesh begins along that line, and how long it is: lighter copies of it keep these.
+    pub(crate) low: f32,
+    pub(crate) long: f32,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -206,17 +217,23 @@ impl Mesh {
     /// Say how this mesh bends when it is waved by `World::set_wave`, a fish as it swims or a plant in
     /// a current: `along` goes from the end that stays still (the nose, the root) to the end that
     /// swings most (the tail, the tip), and `across` is the way it swings, both in the mesh's own space.
-    /// The card bends it as it is drawn, each thing of this mesh in its own time.
-    pub fn waving(mut self, along: Vec3, across: Vec3) -> Mesh {
-        self.wave = Some((along.normalize_or(Vec3::Z), Some(across.normalize_or(Vec3::X))));
+    /// The card bends it as it is drawn, each thing of this mesh in its own time. Say it of the mesh as
+    /// it will stay: its length is measured now.
+    pub fn waving(self, along: Vec3, across: Vec3) -> Mesh {
+        self.waved(along.normalize_or(Vec3::Z), Some(across.normalize_or(Vec3::X)))
+    }
+
+    fn waved(mut self, along: Vec3, across: Option<Vec3>) -> Mesh {
+        let at = self.vertices.iter().map(|v| Vec3::from_array(v.pos).dot(along));
+        let (low, high) = at.fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a), h.max(a)));
+        self.wave = Some(Wave { along, across, low, long: (high - low).max(1e-6) });
         self
     }
 
     /// The same for one that swells and narrows about the line `along`, least at the end that goes
     /// from and most at the end it goes to: a jellyfish's bell, something that breathes.
-    pub fn pulsing(mut self, along: Vec3) -> Mesh {
-        self.wave = Some((along.normalize_or(Vec3::Y), None));
-        self
+    pub fn pulsing(self, along: Vec3) -> Mesh {
+        self.waved(along.normalize_or(Vec3::Y), None)
     }
 
     /// A box; its picture repeats every two metres.
@@ -2389,7 +2406,9 @@ impl World {
 
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
-        self.keys_down.retain(|k| keys.contains(k));
+        // (a finger a script has laid down stays down until it is lifted, and is the mouse's button)
+        let finger = self.pointer.is_some();
+        self.keys_down.retain(|k| keys.contains(k) || (finger && k == "MouseLeft"));
         self.keys_dropped.retain(|k| keys.contains(k));
         keys.iter().for_each(|k| self.hold(k));
     }

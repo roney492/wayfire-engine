@@ -76,7 +76,10 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 
 ## As a Claude Code plugin
 
-No clone needed. With [Rust](https://rustup.rs) 1.96 or newer, install the `wayfire` program:
+No clone needed. The `wayfire` program comes ready-built, for Windows and Linux, in the
+[latest release](https://github.com/roney492/wayfire-engine/releases/latest): put the unzipped folder on your PATH.
+A game is Rust code, so building one still needs [Rust](https://rustup.rs) 1.96 or newer. To build the program
+yourself instead, or on another system:
 
 ```sh
 cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire

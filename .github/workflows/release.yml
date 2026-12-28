@@ -1,4 +1,4 @@
-# A tag such as v0.1.0 publishes the Windows download: the valley demo and the `wayfire` tool.
+# A tag such as v0.1.0 publishes the Windows and Linux downloads: the valley demo and the `wayfire` tool.
 name: Release
 
 on:
@@ -37,4 +37,28 @@ jobs:
           (cd dist && 7z a -tzip "$zip" wayfire-engine)
           gh release create "$GITHUB_REF_NAME" "dist/$zip" --verify-tag \
             --title "Wayfire Engine $GITHUB_REF_NAME" \
-            --notes 'Unzip and run `valley.exe`. If Windows SmartScreen stops it: "More info", then "Run anyway". Made with ♥ by Roney Dsilva.'
+            --notes 'Windows: unzip and run `valley.exe` (if SmartScreen stops it: "More info", then "Run anyway"). Linux: unpack the tar.gz and run `./valley`. The `wayfire` tool is in both. Made with ♥ by Roney Dsilva.'
+
+  linux:
+    needs: windows   # which makes the release
+    # an old system, so that the programs run on newer ones too
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo build --release --locked --workspace --bin wayfire
+      - run: cargo build --release --locked --example valley
+      - run: bash .github/package.sh dist/wayfire-engine target/release
+      - name: The packed demo plays its script
+        run: |
+          dist/wayfire-engine/wayfire --version
+          dist/wayfire-engine/valley --run examples/valley/walk.txt --no-pictures | grep -F 'failed=0 warnings=0'
+      - name: Pack and add to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tar="wayfire-engine-$GITHUB_REF_NAME-linux.tar.gz"
+          (cd dist && tar czf "$tar" wayfire-engine)
+          gh release upload "$GITHUB_REF_NAME" "dist/$tar"

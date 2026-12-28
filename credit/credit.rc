@@ -1,0 +1,26 @@
+// The name in the file properties of the programs built from this repository, not of games made with
+// the engine. After a change: rc /fo credit/credit.res credit/credit.rc
+#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION 0,2,1,0
+PRODUCTVERSION 0,2,1,0
+FILEOS 0x40004
+FILETYPE 0x1
+{
+  BLOCK "StringFileInfo"
+  {
+    BLOCK "040904B0"
+    {
+      VALUE "CompanyName", "Roney Dsilva"
+      VALUE "FileDescription", "Wayfire Engine, by Roney Dsilva"
+      VALUE "FileVersion", "0.2.1"
+      VALUE "LegalCopyright", "Made with ♥ by Roney Dsilva"
+      VALUE "ProductName", "Wayfire Engine by Roney Dsilva"
+      VALUE "ProductVersion", "0.2.1"
+    }
+  }
+  BLOCK "VarFileInfo"
+  {
+    VALUE "Translation", 0x409, 1200
+  }
+}

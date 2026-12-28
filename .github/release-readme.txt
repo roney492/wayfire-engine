@@ -1,7 +1,11 @@
 Wayfire Engine, made with ♥ by Roney Dsilva
 https://github.com/roney492/wayfire-engine
 
-PLAY
+ON LINUX
+Run ./valley and ./wayfire in a terminal here. The demo needs a Vulkan driver. The Linux build is
+checked automatically and has not been played by a person yet: tell us what goes wrong.
+
+PLAY (Windows)
 Double-click valley.exe. Keep it beside the assets and textures folders.
 If Windows SmartScreen stops it: "More info", then "Run anyway".
 If nothing happens, run  valley.exe 2> error.txt  in a terminal here and read that file.

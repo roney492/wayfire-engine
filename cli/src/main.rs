@@ -420,7 +420,8 @@ fn git(folder: &Path, args: &[&str]) -> Option<String> {
 /// What `folder` holds now, as a commit git can compare with later: HEAD, or one made of the work not
 /// yet committed, which leaves that work as it is. None where git cannot say.
 fn version(folder: &Path) -> Option<String> {
-    let mut made = git(folder, &["stash", "create"])?;
+    // the commit this makes needs a name, which a machine nobody has committed on has none of
+    let mut made = git(folder, &["-c", "user.name=wayfire", "-c", "user.email=wayfire@localhost", "stash", "create"])?;
     if made.trim().is_empty() {
         made = git(folder, &["rev-parse", "HEAD"])?;
     }

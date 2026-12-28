@@ -1,8 +1,8 @@
 //! Clothes over a character: a mesh cut from the character's own, which the same bones pull.
 
-use std::collections::BTreeMap;
 
 use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::parry::utils::hashmap::HashMap;
 
 use crate::world::Pulled;
 use crate::{Mesh, Vertex};
@@ -60,7 +60,8 @@ impl Mesh {
         // where the picture has a seam there are two vertices with a normal each, and moved out along
         // those they would come apart
         let place = |v: &Vertex| v.pos.map(|x| (x + 0.0).to_bits());
-        let mut normals: BTreeMap<[u32; 3], Vec3> = BTreeMap::new();
+        let mut normals: HashMap<[u32; 3], Vec3> = HashMap::default();
+        normals.reserve(self.vertices.len());
         for v in &self.vertices {
             *normals.entry(place(v)).or_default() += Vec3::from_array(v.normal);
         }

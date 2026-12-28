@@ -1,8 +1,6 @@
 //! Bodies against each other: laying one on another so that no light shows between them, and bending a
 //! limb round a body where the straight way there is through it.
 
-use std::collections::HashMap;
-
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::parry::query::ClosestPoints;
 use rapier3d::parry::query::details::closest_points_segment_segment;
@@ -30,30 +28,47 @@ pub fn rest_on(above: &[Vec3], below: &[Vec3], down: Vec3) -> Option<f32> {
 #[derive(Clone)]
 pub struct Tops {
     down: Vec3,
-    /// How far along `down` the first of it is, square by square.
-    top: HashMap<(i32, i32), f32>,
+    /// The low corner of the squares it is over, how many there are each way, and how far along `down`
+    /// the first of it is in each: without end where there is none of it.
+    low: [i32; 2],
+    size: [usize; 2],
+    top: Vec<f32>,
 }
 
 impl Tops {
     pub fn of(below: &[Vec3], down: Vec3) -> Tops {
-        let mut tops = Tops { down, top: HashMap::new() };
+        let mut tops = Tops { down, low: [i32::MAX; 2], size: [0; 2], top: Vec::new() };
         let cell = tops.cells();
-        for &p in below {
-            let at = p.dot(down);
-            tops.top.entry(cell(p)).and_modify(|t| *t = t.min(at)).or_insert(at);
+        let below: Vec<_> = below.iter().filter(|p| p.is_finite()).map(|&p| (cell(p), p.dot(down))).collect();
+        let mut high = [i32::MIN; 2];
+        for (at, _) in &below {
+            (tops.low, high) = ([0, 1].map(|k| tops.low[k].min(at[k])), [0, 1].map(|k| high[k].max(at[k])));
+        }
+        if !below.is_empty() {
+            tops.size = [0, 1].map(|k| (high[k] - tops.low[k]) as usize + 1);
+            tops.top = vec![f32::INFINITY; tops.size[0] * tops.size[1]];
+        }
+        for (at, far) in below {
+            let i = tops.index(at).expect("it is over these");
+            tops.top[i] = tops.top[i].min(far);
         }
         tops
     }
 
-    fn cells(&self) -> impl Fn(Vec3) -> (i32, i32) + use<> {
+    fn index(&self, at: [i32; 2]) -> Option<usize> {
+        let [u, v] = [0, 1].map(|k| usize::try_from(at[k].wrapping_sub(self.low[k])).ok().filter(|&x| x < self.size[k]));
+        Some(u? * self.size[1] + v?)
+    }
+
+    fn cells(&self) -> impl Fn(Vec3) -> [i32; 2] + use<> {
         let (u, v) = self.down.any_orthonormal_pair();
-        move |p| ((p.dot(u) / CELL).floor() as i32, (p.dot(v) / CELL).floor() as i32)
+        move |p| [u, v].map(|along| (p.dot(along) / CELL).floor() as i32)
     }
 
     /// How far the points of `above` have to go to lie on it, as [`rest_on`] says.
     pub fn rest(&self, above: &[Vec3]) -> Option<f32> {
         let cell = self.cells();
-        let mut gaps: Vec<f32> = above.iter().filter_map(|&p| self.top.get(&cell(p)).map(|t| t - p.dot(self.down))).collect();
+        let mut gaps: Vec<f32> = above.iter().filter_map(|&p| self.index(cell(p)).map(|i| self.top[i] - p.dot(self.down))).filter(|gap| gap.is_finite()).collect();
         if gaps.is_empty() {
             return None;
         }

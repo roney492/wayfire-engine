@@ -87,7 +87,13 @@ impl Skin {
     pub fn surface(&self, world: &World, moves: &[Mat4], at: Mat4, words: &[&str], middle: Vec3, within: f32) -> Flank {
         let mesh = world.mesh(self.mesh);
         let by: Vec<Mat4> = moves.iter().map(|&m| at * m * self.by).collect();
-        let parts = mesh.parts.iter().filter(|part| words.iter().any(|w| part.name.contains(w)));
+        // (none of a part whose limb is well out of reach: the skin about a joint is pulled a little off it)
+        let near = |part: &&crate::body::Part| {
+            let [a, b] = [part.a, part.b].map(|p| by[part.bone].transform_point3(p));
+            let along = ((middle - a).dot(b - a) / (b - a).length_squared().max(1e-9)).clamp(0.0, 1.0);
+            middle.distance(a.lerp(b, along)) < within + part.radius * 1.5 + 0.1
+        };
+        let parts = mesh.parts.iter().filter(|part| words.iter().any(|w| part.name.contains(w))).filter(near);
         // (a vertex is of one part)
         Flank::new(parts.flat_map(|part| &part.vertices).filter_map(|&i| {
             let (vertex, pull) = (&mesh.vertices[i as usize], &mesh.pulled[i as usize]);
@@ -129,12 +135,16 @@ impl Skin {
             // in one even curve
             let curve = |k: f32| if k < 0.0 { [k, 0.0, 0.0] } else { [k, 0.9 * k, 0.5 * k] };
             let steps = (-5..=42).map(|k| k as f32 * 0.2 * BACK);
-            let Some(met) = steps.clone().find(|&k| deep(f + 1, &with(curve(k))) > PRESS) else { continue };
+            // (by threes, and then the first of the three)
+            let past = |bend: [f32; 3]| self.finger_skin(side, f + 1, &with(bend), moves[hand]).into_iter().any(|p| on.depth(p).is_some_and(|deep| deep > PRESS));
+            let in_it = |&k: &f32| past(curve(k));
+            let Some(third) = steps.clone().step_by(3).position(|k| in_it(&k)) else { continue };
+            let met = steps.clone().skip((3 * third).saturating_sub(2)).find(in_it).expect("the third is in it");
             // (to a quarter of a degree, or it would twitch as they move)
             let (mut clear, mut into) = ((met - 0.2 * BACK).max(-BACK), met);
             for _ in 0..3 {
                 let half = (clear + into) * 0.5;
-                *(if deep(f + 1, &with(curve(half))) > PRESS { &mut into } else { &mut clear }) = half;
+                *(if past(curve(half)) { &mut into } else { &mut clear }) = half;
             }
             let mut bend = curve(clear);
             // and then the joints past the one that has come to it
@@ -143,7 +153,7 @@ impl Skin {
                 while step > 0.4 && bend[k] < MOST[k] {
                     let mut next = bend;
                     next[k] += step;
-                    if deep(f + 1, &with(next)) > PRESS {
+                    if past(next) {
                         step *= 0.5;
                     } else {
                         bend = next;

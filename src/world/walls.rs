@@ -112,7 +112,7 @@ impl World {
     // ponytail: each bone of them is kept off the face it is nearest to as if that had no edges
     pub(crate) fn keep_trunk_out(&mut self, name: &str, skin: &Skin, at: Mat4, moves: &mut [Mat4]) {
         let was = self.limits.leant.remove(name).and_then(|(frame, now, before)| if frame == self.frame { before } else { (frame + 1 == self.frame).then_some(now) });
-        let held = self.walker(name).is_some_and(|w| w.held || w.reels);
+        let held = self.walker(name).is_some_and(|w| w.held || w.reels) && !self.is_carried(name);
         if !held && was.is_none() {
             return;
         }
@@ -323,7 +323,10 @@ mod tests {
                 skin.bend(&mut world, "anna", &drawn);
                 worst = worst.max(world.trunk_in_walls("anna").expect("she is there"));
                 moved = moved.max(head(&drawn).distance(head(&asked)));
-                off = off.max(skin.joint(&drawn, bone("LeftHand")).distance(skin.joint(&asked, bone("LeftHand"))));
+                // (by this alone: so bent, her chest comes to where the hand is, and it is kept out of that as well)
+                let mut alone = asked.clone();
+                world.keep_trunk_out("anna", &skin, Mat4::IDENTITY, &mut alone);
+                off = off.max(skin.joint(&alone, bone("LeftHand")).distance(skin.joint(&asked, bone("LeftHand"))));
                 jump = jump.max(last.replace(head(&drawn)).map_or(0.0, |was| was.distance(head(&drawn))));
                 // and as it is with nothing done to it
                 let i = world.things.iter().position(|t| t.name == "anna").expect("she is there");

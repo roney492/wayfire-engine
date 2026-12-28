@@ -212,6 +212,11 @@ impl World {
         self.had(thing, holder, true);
     }
 
+    /// Whether this one has anything in their hands: what they carry, or what the game places there.
+    pub(super) fn has_in_hand(&self, holder: &str) -> bool {
+        self.holding(holder).is_some() || self.kept.who.values().any(|(who, worn)| who == holder && !worn)
+    }
+
     fn had(&mut self, thing: &str, holder: Option<&str>, worn: bool) {
         match holder {
             Some(holder) => _ = self.kept.who.insert(thing.into(), (holder.into(), worn)),
@@ -381,15 +386,26 @@ impl World {
     /// is, 0 once it touches. `parts` and `of` say which parts, by any of the words in their names.
     /// None when either is not there. It is many times the work of `keep_clear`: for checks.
     pub fn skin_against(&self, who: &str, parts: &[&str], other: &str, of: &[&str]) -> Option<(f32, f32)> {
-        let drawn = |name: &str, words: &[&str]| {
+        // (of the other no more than the parts that are anywhere near it)
+        let drawn = |name: &str, words: &[&str], by: Option<(Vec3, f32)>| {
             let thing = self.things.iter().position(|t| t.name == name && !t.bones.is_empty())?;
             let mesh = &self.meshes[self.things[thing].mesh];
-            let of = mesh.parts.iter().filter(|p| words.iter().any(|w| p.name.contains(w)));
-            let vertices: std::collections::BTreeSet<u32> = of.flat_map(|p| p.vertices.iter().copied()).collect();
-            let skin = skinned(self, thing, vertices.into_iter());
+            let model = model_of(self, thing);
+            let near = |p: &&crate::body::Part| by.is_none_or(|(middle, within)| {
+                let at = model * *self.things[thing].bones.get(p.bone).unwrap_or(&Mat4::IDENTITY);
+                let [a, b] = [p.a, p.b].map(|p| at.transform_point3(p));
+                from_line(middle, a, b) < within + p.radius * at.x_axis.truncate().length() * 1.5 + 0.1
+            });
+            let of = mesh.parts.iter().filter(|p| words.iter().any(|w| p.name.contains(w))).filter(near);
+            // (a vertex is of one part)
+            let mut skin = skinned(self, thing, of.flat_map(|p| p.vertices.iter().copied()));
+            skin.retain(|v| by.is_none_or(|(middle, within)| v.0.distance(middle) < within));
             (!skin.is_empty()).then_some(skin)
         };
-        let (mine, theirs) = (drawn(who, parts)?, drawn(other, of)?);
+        let mine = drawn(who, parts, None)?;
+        let middle = mine.iter().map(|v| v.0).sum::<Vec3>() / mine.len() as f32;
+        let round = mine.iter().map(|v| v.0.distance(middle)).fold(0.0, f32::max);
+        let theirs = drawn(other, of, Some((middle, round + 0.12)))?;
         // by cells, so that each looks only at what is by it
         const CELL: f32 = 0.06;
         let cell = |p: Vec3| (p / CELL).to_array().map(|x| x.floor() as i32);

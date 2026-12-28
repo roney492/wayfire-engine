@@ -20,7 +20,7 @@ struct Frame {
     zenith: vec4f,        // w is 1 when the sky is worked out from the hour
     horizon: vec4f,       // w is how far into the night it is
     glow: vec4f,          // toward a low sun; w is how much of it leaves and blades let through
-    real_sun: vec4f,
+    real_sun: vec4f,      // w is 1 when the picture is graded after
     people: vec4u,        // whom leaves give way to: x is how many
     balls: array<vec4f, 8>,  // round each of them
     spans: array<vec4u, 8>,  // where each one's limbs are: first, count
@@ -2039,6 +2039,12 @@ fn fs_sky(in: SkyOut) -> Targets {
     }
     if eye_under() {
         color = sunk_sky(color, d);
+    }
+    if frame.real_sun.w > 0.0 {
+        // half a step of eight bits up or down, or the grading pulls the steps apart into bands (grade.wgsl);
+        // a step is so much light the more of it there is, by about its root
+        let grain = (fract(dot(in.clip.xy, vec2f(0.7548777, 0.5698403))) - 0.5) / 255.0;
+        color = max(color + grain * 2.0 * sqrt(max(color, vec3f(0.0))), vec3f(0.0));
     }
     var out: Targets;
     out.color = vec4f(color, 1.0);

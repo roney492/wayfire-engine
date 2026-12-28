@@ -256,8 +256,8 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow`; the default is
-1, true, `Shadows::High`, 1.0, true, true, 0.7), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow`, `grade`; the default is
+1, true, `Shadows::High`, 1.0, true, true, 0.7, false), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
 another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
@@ -265,6 +265,12 @@ so no picture waits. Other `shadows` build the renderer anew, which a player see
 `leaf_glow` is how much of a sun behind them `Look::Foliage` and `Look::Grass` let through to the eye, warmer and deeper
 in colour; in shade they let none through, and 0 is without it. In a script `quality leaf_glow=0 bounce=off` sets any of
 these, and `expect quality.leaf_glow > 0` reads them.
+
+`world.grade` colours the finished scene, and not the text and pictures a game draws over it: `Grade { exposure, contrast,
+saturation, warmth, shadows, highlights }`. It needs `world.quality.grade = true`, and the one it starts
+with changes nothing and costs no pass; any other takes about a third of a millisecond at 1920x1080 on an RX 550. To fade by the hour
+or the weather, set `world.grade = clear.toward(storm, 0.3)` each step. `quality grade=on` switches it in a script, and scripts
+read `grade.warmth`, `grade.shadows.b` and the rest.
 
 ## The valley
 

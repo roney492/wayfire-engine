@@ -51,7 +51,7 @@ Remove-Item Env:WAYFIRE_FRAMES
   another size: the window is 1280x720 times the screen's scaling, so 1600x900 at 125%.
   `expect triangles < 3000000` keeps a scene within budget. Where the card can time them, the parts follow:
   `cpu_ms` (this side's work), `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms`, `smooth_ms`,
-  `bounce_ms` (the rays of the light that comes off things). A window waits
+  `bounce_ms` (the rays of the light that comes off things), `grade_ms` (0 without a grade). A window waits
   for the screen, so on a 60 Hz one a frame a little over 16.7 ms can show as 30 a second: go by `stats`.
 - **The window's loop with no window:** `--smoke 600` prints `fps` with no screen to wait for, so it is not held
   at the screen's rate.

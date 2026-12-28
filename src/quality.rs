@@ -48,17 +48,20 @@ pub struct Quality {
     /// How much of a sun behind them leaves and grass let through to the eye, 0 to 2: 0 is none, and 1
     /// about as light as they are with the sun on them. In shadow they let none through.
     pub leaf_glow: f32,
+    /// Whether the scene is graded as `world.grade` says. Not unless a game asks, as it takes a pass (a third of
+    /// a millisecond at 1920x1080 on a weak card), though none while the grade changes nothing.
+    pub grade: bool,
 }
 
 impl Default for Quality {
     fn default() -> Quality {
         // a phone has no frames to spare for it
-        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android"), hair: !cfg!(target_os = "android"), leaf_glow: 0.7 }
+        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android"), hair: !cfg!(target_os = "android"), leaf_glow: 0.7, grade: false }
     }
 }
 
 impl Quality {
-    /// Set `msaa`, `edges`, `shadows`, `scale`, `bounce`, `hair` or `leaf_glow` from words; false if they are not one of those and its value.
+    /// Set `msaa`, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow` or `grade` from words; false if they are not one of those and its value.
     pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
             ("msaa", "1") => self.msaa = 1,
@@ -76,6 +79,8 @@ impl Quality {
                 Ok(scale) if (0.25..=2.0).contains(&scale) => self.scale = scale,
                 _ => return false,
             },
+            ("grade", "off") => self.grade = false,
+            ("grade", "on") => self.grade = true,
             ("leaf_glow", value) => match value.parse() {
                 Ok(glow) if (0.0..=2.0).contains(&glow) => self.leaf_glow = glow,
                 _ => return false,
@@ -94,6 +99,7 @@ impl Quality {
             "scale" => self.scale,
             "bounce" => self.bounce as u8 as f32,
             "leaf_glow" => self.leaf_glow,
+            "grade" => self.grade as u8 as f32,
             _ => return None,
         })
     }
@@ -141,6 +147,8 @@ pub(crate) struct Scaled {
     /// With many samples to a pixel, what is drawn into and then averaged into `one`.
     many: Option<wgpu::TextureView>,
     one: wgpu::TextureView,
+    /// `one` without sRGB, as the grading draws into it.
+    held: wgpu::TextureView,
     depth: wgpu::TextureView,
     stretch: wgpu::util::TextureBlitter,
     /// In its place with one sample a pixel: the same, with the edges smoothed.
@@ -215,22 +223,42 @@ impl Renderer {
             _ => (color, resolve),
         };
         let Quality { scale, edges, .. } = of(world);
-        let edges = edges && self.samples == 1;
+        let grade = crate::grade::of(world);
         // what each pixel is, is told at the size asked for
-        if (scale == 1.0 && !edges) || ids.is_some() {
-            return self.draw_scene(world, size, color, resolve, ids, depth);
+        let whole = ids.is_some();
+        let edges = edges && self.samples == 1 && !whole;
+        if (scale == 1.0 && !edges) || whole {
+            let Some(grade) = grade else { return self.draw_scene(world, size, color, resolve, ids, depth) };
+            let grader = self.grader(size, grade);
+            let (into, averaged) = match resolve {
+                Some(_) => (color, Some(grader.takes())),
+                None => (grader.takes(), None),
+            };
+            self.draw_scene(world, size, into, averaged, ids, depth);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.grade(&mut encoder, &grader, resolve.unwrap_or(color), false);
+            self.queue.submit([encoder.finish()]);
+            self.grader = Some(grader);
+            return;
         }
         let most = self.device.limits().max_texture_dimension_2d;
         let share = |side: u32| ((side as f32 * scale).round() as u32).clamp(1, most);
         let small = (share(size.0), share(size.1));
         let kept = self.scaled.take().filter(|kept| kept.size == small && kept.smooth.is_some() == edges);
         let kept = kept.unwrap_or_else(|| self.scaled_to(small, edges));
+        let grader = grade.map(|grade| self.grader(small, grade));
+        let drawn = grader.as_ref().map_or(&kept.one, |grader| grader.takes());
         let (into, averaged) = match &kept.many {
-            Some(many) => (many, Some(&kept.one)),
-            None => (&kept.one, None),
+            Some(many) => (many, Some(drawn)),
+            None => (drawn, None),
         };
         self.draw_scene(world, small, into, averaged, None, &kept.depth);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // before the edges are smoothed, which goes by what is seen
+        if let Some(grader) = grader {
+            self.grade(&mut encoder, &grader, &kept.held, true);
+            self.grader = Some(grader);
+        }
         let onto = resolve.unwrap_or(color);
         match &kept.smooth {
             Some((pipeline, group)) => {
@@ -297,12 +325,15 @@ impl Renderer {
 
     fn scaled_to(&self, size: (u32, u32), edges: bool) -> Scaled {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let one = crate::render::target(&self.device, size, self.format, usage).create_view(&Default::default());
+        let picture = crate::render::target(&self.device, size, self.format, usage);
+        let one = picture.create_view(&Default::default());
+        let held = picture.create_view(&wgpu::TextureViewDescriptor { format: Some(self.format.remove_srgb_suffix()), ..Default::default() });
         Scaled {
             size,
             smooth: edges.then(|| self.smoother(&one)),
             many: (self.samples > 1).then(|| self.color_view(size.0, size.1)),
             one,
+            held,
             depth: self.depth_view(size.0, size.1),
             stretch: wgpu::util::TextureBlitterBuilder::new(&self.device, self.format)
                 .sample_type(wgpu::FilterMode::Linear)
@@ -317,10 +348,10 @@ mod tests {
 
     #[test]
     fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
-        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true, hair: true, leaf_glow: 9.0 };
-        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true, hair: true, leaf_glow: 2.0 });
-        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off hair=off edges=off leaf_glow=0.5 leaf_glow=-1");
-        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false, hair: false, leaf_glow: 0.5 });
+        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true, hair: true, leaf_glow: 9.0, grade: true };
+        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true, hair: true, leaf_glow: 2.0, grade: true });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off hair=off edges=off leaf_glow=0.5 leaf_glow=-1 grade=off");
+        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false, hair: false, leaf_glow: 0.5, grade: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
     }
 

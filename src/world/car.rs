@@ -958,7 +958,9 @@ impl World {
     fn by_door(&self, i: usize, k: usize, out: f32) -> Option<Vec3> {
         let pose = *self.physics.bodies[self.cars.list[i].body].position();
         let two = self.cars.list[i].form.two;
-        let by = pose * Vec3::new(side(k) * out, 0.0, if two { bike::beside(k).z } else { seat_at(k).z });
+        let off = Vec3::new(side(k) * out, 0.0, if two { bike::beside(k).z } else { seat_at(k).z });
+        // (a bike on a bank is tipped, and is no nearer for that)
+        let by = if two { pose.translation + Quat::from_rotation_y(yaw_of(pose.rotation)) * off } else { pose * off };
         let floor = self.floor_below(by + Vec3::Y).or_else(|| self.height_at(by.x, by.z))?;
         let feet = Vec3::new(by.x, floor + 0.02, by.z);
         ((floor - by.y).abs() < 2.0 && self.room_at(feet, 0.3)).then_some(feet)
@@ -1301,16 +1303,30 @@ impl World {
         let ahead = pose.rotation * Vec3::Z;
         let ahead = if ahead.x.hypot(ahead.z) > 0.5 { ahead } else { pose.rotation * Vec3::Y };
         self.unpark(i);
+        let turned = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
         let mut to = pose.translation + Vec3::Y * 1.2;
+        let body = self.cars.list[i].body;
         if self.cars.list[i].form.two {
             self.laid(i, false);
-            // over the middle of where it lay
+            // over the middle of where it lay, or as little from that as gets it clear of what it lies against
             let middle = pose * Vec3::new(0.0, 0.5 - RIDE, 0.0);
-            let floor = self.floor_below(middle + Vec3::Y * 0.6).or_else(|| self.height_at(middle.x, middle.z));
-            to = middle.with_y(floor.map_or(to.y, |floor| floor + RIDE + 0.02));
+            let under = |c: ColliderHandle, co: &Collider| !self.is_walker(c) && co.parent() != Some(body);
+            let floor = |at: Vec3| {
+                let from = at + Vec3::Y * 0.6;
+                self.physics.cast_ray(&Ray::new(from, -Vec3::Y), 3.0, true, QueryFilter::default().predicate(&under)).map(|(_, down)| from.y - down)
+            };
+            let level = floor(middle).unwrap_or(to.y - RIDE);
+            let stood = |by: Vec3| {
+                let at = middle + turned * by;
+                let y = floor(at).filter(|y| (y - level).abs() < 0.4)?;
+                let at = at.with_y(y + RIDE + 0.02);
+                (!self.load_blocked(body, body, Pose::from_parts(at + Vec3::Y * 0.08, turned), true)).then_some(at)
+            };
+            let ways = (0..5).flat_map(|n| [Vec3::X, -Vec3::X, -Vec3::Z, Vec3::Z].map(|way| way * n as f32 * 0.3));
+            to = ways.into_iter().find_map(stood).unwrap_or(middle.with_y(level + RIDE + 0.02));
         }
-        let body = &mut self.physics.bodies[self.cars.list[i].body];
-        body.set_position(Pose::from_parts(to, Quat::from_rotation_y(ahead.x.atan2(ahead.z))), true);
+        let body = &mut self.physics.bodies[body];
+        body.set_position(Pose::from_parts(to, turned), true);
         body.set_linvel(Vec3::ZERO, true);
         body.set_angvel(Vec3::ZERO, true);
         true

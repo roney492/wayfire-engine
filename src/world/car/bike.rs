@@ -122,7 +122,7 @@ pub struct Thrown {
 
 /// Where one stands to get on, by its left or its right.
 pub(super) fn beside(k: usize) -> Vec3 {
-    Vec3::new(side(k) * 0.6, 0.0, -0.15)
+    Vec3::new(side(k) * 0.7, 0.0, -0.15)
 }
 
 /// How far the front can be turned at this speed: to a bend its tyres hold, and that can be leaned to.
@@ -446,8 +446,19 @@ mod tests {
         assert!(get(&world, "bike.health") < 95.0 && !world.get_in("bike", "player"), "it lies there");
         let up = |world: &World| (world.car("bike").unwrap().at.rotation * Vec3::Y).y;
         assert!(up(&world) < 0.4, "{}", up(&world));
+        // it lies against something, and is stood up clear of that
+        let lay = world.car("bike").unwrap().at;
+        let nose = lay.rotation * Vec3::Z;
+        let turned = Quat::from_rotation_y(nose.x.atan2(nose.z));
+        let post = Pose::from_parts(lay * Vec3::new(0.0, 0.5 - RIDE, 0.0) + turned * Vec3::X * 0.45, turned);
+        world.add_static("post", mesh, Mat4::from_scale(Vec3::ZERO), Some((SharedShape::cuboid(0.3, 2.0, 0.3), post)));
+        world.move_thing("player", Pose::from_translation(Vec3::X));
+        play(&mut world, Input::default(), 1);
+        world.clips.clear();
+        world.overlapping.clear();
         assert!(world.set_upright("bike"));
         play(&mut world, Input::default(), 120);
+        assert!(world.clips.is_empty(), "{:?}", world.clips);
         assert!(up(&world) > 0.98 && get(&world, "bike.down") == 0.0 && get(&world, "bike.wheels") == 4.0);
         // a bike left standing is no wall to a car
         world.add_car("car", Car::default(), Vec3::new(8.0, 0.0, -20.0), 0.0);

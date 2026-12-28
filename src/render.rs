@@ -136,6 +136,24 @@ struct Uniforms {
     gaze: [f32; 4],
 }
 
+const PER_VERTEX: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
+const PER_THING: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32, 14 => Float32x4, 15 => Float32x4
+];
+const PER_PULL: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
+
+/// What a pipeline is given of a mesh: its vertices, each thing drawn of it, and for one with bones
+/// what pulls each vertex.
+fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+    let layout = |array_stride: usize, step_mode, attributes| Some(wgpu::VertexBufferLayout { array_stride: array_stride as u64, step_mode, attributes });
+    [
+        layout(size_of::<Drawn>(), wgpu::VertexStepMode::Vertex, &PER_VERTEX[..]),
+        layout(size_of::<Instance>(), wgpu::VertexStepMode::Instance, &PER_THING[..]),
+        layout(size_of::<Pulled>(), wgpu::VertexStepMode::Vertex, &PER_PULL[..]),
+    ]
+}
+
 /// Those nearest the eye, as `Uniforms` takes them.
 type Bodies = ([u32; 4], [[f32; 4]; PEOPLE], [[u32; 4]; PEOPLE], [[[f32; 4]; 2]; LIMBS]);
 
@@ -932,25 +950,9 @@ impl Renderer {
 
         let mirror_layout = layout(&[entry(5, flat_picture)]);
 
-        let vertex =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
-        let per_thing = wgpu::vertex_attr_array![
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32, 14 => Float32x4, 15 => Float32x4
-        ];
-        let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Drawn>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vertex,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &per_thing,
-            }),
-        ];
-        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout], &buffers);
+        let pulled = vertex_layouts();
+        let buffers = [pulled[0].clone(), pulled[1].clone()];
+        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout]);
         let pipeline = |frame: &wgpu::BindGroupLayout,
                         vs: &str,
                         fs: &str,
@@ -1005,16 +1007,6 @@ impl Renderer {
                 cache: None,
             })
         };
-        let [vertex_layout, instance_layout] = buffers.clone();
-        let pulled = [
-            vertex_layout,
-            instance_layout,
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Pulled>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &per_pull,
-            }),
-        ];
         // ids cannot be drawn with more than one sample, so a smoothed picture goes without
         let colour = [Some(format.into()), Some(IDS.into())];
         let colour = &colour[..if ids { 2 } else { 1 }];

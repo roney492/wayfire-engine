@@ -110,8 +110,17 @@ mod app {
         }
         let _ = APP.set(app);
         window::open(front, Box::new(build));
-        // a process has one event loop: a game left and opened again starts anew
-        std::process::exit(0);
+        // A process has one event loop: a game left and opened again starts anew. Not by
+        // `std::process::exit`: that first runs what C++ has left to do at the end of a program,
+        // which takes apart what Android's own threads are still using, and the app is killed for
+        // it as it closes (`pthread_mutex_lock called on a destroyed mutex`). The game has saved
+        // what it keeps when it was told it was closing.
+        unsafe extern "C" {
+            fn _exit(code: i32) -> !;
+        }
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        // SAFETY: C's own way out of a process at once, which takes a number and never comes back
+        unsafe { _exit(0) }
     }
 
     /// Copy the APK's files into `to`, once for each build of it.

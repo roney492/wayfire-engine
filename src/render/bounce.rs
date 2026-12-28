@@ -92,8 +92,13 @@ struct Drawn {
 pub(super) struct Bounce {
     pub(super) layout: wgpu::BindGroupLayout,
     work: [wgpu::BindGroupLayout; 3],
-    cut: [wgpu::RenderPipeline; 2],
-    compute: [wgpu::ComputePipeline; 2],
+    /// What draws into the blocks and what sends out the rays, with what they are built of. Built
+    /// when light is first worked out: a game with a light of its own never has them, and a phone's
+    /// card can take many seconds over the two that only count.
+    pipelines: Option<([wgpu::RenderPipeline; 2], [wgpu::ComputePipeline; 2])>,
+    shader: wgpu::ShaderModule,
+    cut_layout: wgpu::PipelineLayout,
+    compute_layouts: [wgpu::PipelineLayout; 2],
     uniform: wgpu::Buffer,
     /// In place of the probes while they are not in use.
     none: wgpu::BindGroup,
@@ -116,7 +121,6 @@ impl Bounce {
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         [frame, picture]: [&wgpu::BindGroupLayout; 2],
-        buffers: &[Option<wgpu::VertexBufferLayout>],
     ) -> Bounce {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
@@ -153,46 +157,16 @@ impl Bounce {
             })
         };
         let cut_layout = pipeline_layout([frame, picture, &probes, &work[0]].map(Some));
-        let cut = ["fs_cut", "fs_cut_ground"].map(|fs| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&cut_layout),
-                vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_cut"), compilation_options: Default::default(), buffers },
-                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                // a pass has to be onto something, but what it finds goes into the blocks
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: SHADE, blend: None, write_mask: wgpu::ColorWrites::empty() })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        });
-        let compute = [
-            ("trace", [Some(frame), None, Some(&probes), Some(&work[1])]),
-            ("store", [None, None, None, Some(&work[2])]),
-        ]
-        .map(|(name, groups)| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: None,
-                layout: Some(&pipeline_layout(groups)),
-                module: shader,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        });
+        let compute_layouts = [[Some(frame), None, Some(&probes), Some(&work[1])], [None, None, None, Some(&work[2])]].map(pipeline_layout);
         let uniform = buffer(device, size_of::<Told>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         let none = probes_group(device, &probes, &uniform, [(1, 1); 2], 4, wgpu::TextureUsages::TEXTURE_BINDING).0;
         Bounce {
             layout: probes,
             work,
-            cut,
-            compute,
+            pipelines: None,
+            shader: shader.clone(),
+            cut_layout,
+            compute_layouts,
             uniform,
             none,
             store: None,
@@ -211,7 +185,48 @@ impl Bounce {
         self.store.as_ref().map_or(&self.none, |s| &s.read)
     }
 
+    fn make_pipelines(&self, device: &wgpu::Device) -> ([wgpu::RenderPipeline; 2], [wgpu::ComputePipeline; 2]) {
+        let cut = ["fs_cut", "fs_cut_ground"].map(|fs| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: Some(&self.cut_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader,
+                    entry_point: Some("vs_cut"),
+                    compilation_options: Default::default(),
+                    buffers: &super::vertex_layouts()[..2],
+                },
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: None,
+                multisample: Default::default(),
+                // a pass has to be onto something, but what it finds goes into the blocks
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: SHADE, blend: None, write_mask: wgpu::ColorWrites::empty() })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        let compute = [("trace", &self.compute_layouts[0]), ("store", &self.compute_layouts[1])].map(|(name, layout)| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: None,
+                layout: Some(layout),
+                module: &self.shader,
+                entry_point: Some(name),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        });
+        (cut, compute)
+    }
+
     fn make_store(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if self.pipelines.is_none() {
+            self.pipelines = Some(self.make_pipelines(device));
+        }
         use wgpu::BufferUsages as B;
         // a tile for each probe, its border included: across for x and y, down for z and the grid
         let size = |tile: u32| (240 * tile, 48 * tile);
@@ -508,7 +523,7 @@ impl Renderer {
     /// Do what was planned: before the scene is drawn, which reads it, and after the shadows, which it
     /// reads.
     pub(super) fn encode_bounce(&self, encoder: &mut wgpu::CommandEncoder, world: &World, times: Option<wgpu::ComputePassTimestampWrites>) {
-        let (Some(store), Some(bound)) = (&self.bounce.store, &self.bound) else { return };
+        let (Some(store), Some(bound), Some((cut, compute))) = (&self.bounce.store, &self.bound, &self.bounce.pipelines) else { return };
         for (k, runs) in self.bounce.runs.iter().enumerate() {
             let Some(runs) = runs else { continue };
             let bytes = BLOCK_COUNT as u64 * 4;
@@ -539,7 +554,7 @@ impl Renderer {
                 for run in runs {
                     let Some((vertices, indices, _)) = &self.meshes[run.mesh].buffers else { continue };
                     let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m].0);
-                    pass.set_pipeline(&self.bounce.cut[usize::from(run.ground)]);
+                    pass.set_pipeline(&cut[usize::from(run.ground)]);
                     pass.set_bind_group(1, picture, &[]);
                     pass.set_vertex_buffer(0, vertices.slice(..));
                     pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -552,7 +567,7 @@ impl Renderer {
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: times });
         for &(from, count) in &self.bounce.goes {
-            for (pipeline, work) in self.bounce.compute.iter().zip([&store.trace, &store.keep]) {
+            for (pipeline, work) in compute.iter().zip([&store.trace, &store.keep]) {
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(3, work, &[from * 4]);
                 if std::ptr::eq(work, &store.trace) {

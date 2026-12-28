@@ -87,6 +87,7 @@ pub use script::run_script;
 pub use sculpt::{Clay, Pulls};
 pub use spray::Spray;
 pub use fire::Fire;
+pub use skin::blend::{Fade, Mask, Play, Stance};
 pub use skin::{Bone, Clip, Skin};
 pub use skins::Sunk;
 pub use slit::Slit;

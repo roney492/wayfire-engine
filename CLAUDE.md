@@ -35,6 +35,7 @@ text script with no window and answers in text.
 - `src/assets.rs` glTF models and lighter copies
 - `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
+- `src/blend.rs` clips and poses that cross-fade, poses taken apart and mixed, a clip of another file made a model's own
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
 - `src/lay.rs` a hand laid on a drawn skin, an arm bent and a head turned out of one, by the skins as they come out last; `src/skins.rs` how deep one drawn skin is in another, for scripts (`print anna.in.ben`)
 - `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen

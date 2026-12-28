@@ -49,7 +49,7 @@ calls, so try things a few lines at a time instead of running a whole script aga
   result differs: expected where you changed behaviour, a bug anywhere else. The old world stays while the
   code does not compile. `resume: false` starts afresh.
 - `rewind`: to a frame, by playing the lines again up to it.
-- `soak`: random play that looks for bugs: see the skill `hunt-bugs`.
+- `soak`: random play that looks for bugs: see the skill `hunt-bugs`, which is in the engine's `.claude/skills/` and not among those `wayfire new` writes.
 - `open_report`: a bug a player saved with F8, played again: see the skill `fix-a-report`.
 - `status`, `stop`.
 
@@ -91,6 +91,7 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, a `loop` line for each loop and bed audible now and a `music` line for a piece that is on |
 | `tell weather rain` | a name and a word for the game to read with `told` at its next step; takes no frame. What it takes is the game's own; a name it does not ask for is a mistake |
+| `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stands a post on the ground at x and z, hangs a cable between two posts (`cable wire p0 p1 0.1` with that much slack), sets a thing burning so hard; none takes a frame. Then `expect p0.down 1`, `p0.burnt` (0 to 1), `wire.sag` and `wire.low` in metres, `wire.held` (ends still on a post), `wire.in` (metres into anything that moves) and `wire.on.car` (links touching it) |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |
 | `shot a.png raw` | the picture as the window draws it, 4x smoothed, in place of the bigger one scaled down |
@@ -105,7 +106,7 @@ broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain
 their hair has swung from where it lies, and how much of that is behind them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.doorway`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame; `warnings.wall`: something of one on their feet is over 3 cm in a wall; `warnings.sunk`: a sole of one on their feet is over 2 cm under the ground, floor or step as drawn), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame, or its joint goes over 25 cm from where the bone above holds it; `warnings.wall`: something of one on their feet is over 3 cm in a wall; `warnings.sunk`: a sole of one on their feet is over 2 cm under the ground, floor or step as drawn), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

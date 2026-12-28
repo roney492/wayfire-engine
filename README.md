@@ -142,7 +142,8 @@ claude                                  # or ask a coding agent for your game
 ```
 
 `wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
-test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the engine's skills. It writes over nothing: it refuses a folder
+test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the four of the engine's skills that are about making a game (`build-a-game`,
+`playtest`, `make-a-model`, `fix-a-report`). It writes over nothing: it refuses a folder
 that already has one of those files. With `--plugin` it leaves out `.mcp.json` and the skills, which the Claude
 Code plugin brings. Run from a clone, as above, the game builds into the engine's `target` folder with the
 engine's lock file, so what is built already is not built again, and it builds with no network once the engine
@@ -412,6 +413,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
 | `darkness = 0.8` | nights darker than one can well see in, but for the moon: 0, as at the start, to 1 |
 | `set_fire("camp", Fire::at(at, size, heat))`, `set_firelight("camp", Some(lamp))` | flames, smoke and a light that wavers, from a candle to a burning shed; the light may be your own `Lamp`, which goes out with the fire |
+| `add_post("p0", foot, Post::default())`, `add_cable("wire", "p0", "p1", Cable::default())` | a post, and a cable that sags between the tops of two: a car fast enough breaks a post off, a tree that falls on it or a fire set on it (`set_burning`) brings it down, and `fell_post("p0", way)` does it for you. The cable comes down with it, lets go of a post that falls too far, and drapes over people and cars; `post_down("p0")`, `cable_points("wire")`, `burning("p0")` say how things are (`examples/cables`) |
 | `set_thing_mesh("crate", mesh)`, `thing_mesh("crate")` | draw a thing as another mesh of its size, such as a `Mesh::dyed` of it, scorched |
 | `skip_to(7.0)`, `skipping()` | sleep or wait: the screen goes dark, the clock is turned while it is, and it lifts |
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
@@ -437,7 +439,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `set_hidden`, `room_at` | hold a loose thing, let things through one, move only what is drawn, stop drawing one that keeps its pose, ask if someone fits |
-| `report("name", value)` | a value of the game's own for scripts to `print` and `expect` |
+| `report("name", value)` | a value of the game's own for scripts to `print` and `expect`. Not under a name the engine has a value of, such as `frame`, `clips` or `broken`: scripts read the engine's |
 | `draw_rect(at, size, [r, g, b, a])`, `draw_text("Health", at, size, color)` | a flat rectangle or a line of text over the picture, for this step |
 | `draw_round_rect(at, size, radius, color)`, `draw_border(at, size, radius, width, color)` | a rectangle with round corners, or just its edge |
 | `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
@@ -583,6 +585,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
+| `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stand a post on the ground at x and z, hang a cable between two posts (a fourth word is its slack), set a thing burning; `expect` then knows `p0.down`, `p0.burnt`, `wire.sag`, `wire.low`, `wire.held`, `wire.in` and `wire.on.car` |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
 | `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |

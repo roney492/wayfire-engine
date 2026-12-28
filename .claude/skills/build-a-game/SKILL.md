@@ -15,6 +15,11 @@ Such paths are the engine's. From a game's folder with no clone of it, cargo has
 `manifest_path` that `cargo metadata --format-version 1` gives for the package `wayfire-engine`. Read signatures
 there, never guess them.
 
+What a game names is at the root of the crate: `use wayfire_engine::{World, Terrain, run, ColliderBuilder, Pose,
+SharedShape, Steer, Lamp, Mesh, load_model, load_parts};`, and vectors are `wayfire_engine::math::{Vec2, Vec3, Mat4,
+Quat}`. A `report` under a name the engine has a value of (`frame`, `clips`, `broken`, any name `print` already
+knows) is not read: scripts get the engine's value, so give the game's values names of their own.
+
 ```rust
 use wayfire_engine::math::Vec3;
 use wayfire_engine::{Terrain, World};

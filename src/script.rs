@@ -57,6 +57,12 @@ pub(crate) enum Step {
     Hour(f32),
     /// Something for the game to know at its next step, by name.
     Tell(String, String),
+    /// A post stood on the ground at x and z (see `world/cable.rs`).
+    Post { name: String, x: f32, z: f32 },
+    /// A cable hung between two posts, with so much slack if any is said.
+    Cable { line: usize, name: String, from: String, to: String, slack: Option<f32> },
+    /// A thing set burning so hard, or with 0 put out.
+    Burn(String, f32),
     /// The lines of text and the pictures on screen.
     Read,
     /// Whether some line of text on screen holds these words.
@@ -240,6 +246,12 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             ["hour", hour] => Step::Hour(number(hour)?.rem_euclid(24.0)),
             ["tell", name, what] => Step::Tell(name.to_string(), what.to_string()),
+            ["post", name, x, z] => Step::Post { name: name.to_string(), x: number(x)?, z: number(z)? },
+            ["cable", name, from, to, slack @ ..] if slack.len() <= 1 => {
+                let slack = slack.first().map(|s| number(s)).transpose()?;
+                Step::Cable { line: line_number, name: name.to_string(), from: from.to_string(), to: to.to_string(), slack }
+            }
+            ["burn", name, heat] => Step::Burn(name.to_string(), number(heat)?),
             ["shot", file, rest @ ..] => {
                 let (rest, raw) = match rest {
                     [rest @ .., "raw"] => (rest, true),
@@ -848,6 +860,18 @@ fn play_noting(
             Step::Tell(name, what) => {
                 world.tell(name, what);
             }
+            Step::Post { name, x, z } => {
+                let foot = Vec3::new(*x, world.height_at(*x, *z).unwrap_or(0.0), *z);
+                world.add_post(name, foot, crate::Post::default());
+            }
+            Step::Cable { line, name, from, to, slack } => {
+                let cable = crate::Cable::default();
+                if !world.add_cable(name, from, to, crate::Cable { slack: slack.unwrap_or(cable.slack), ..cable }) {
+                    complain!("line {line}: no two posts named {from} and {to}");
+                    return 2;
+                }
+            }
+            Step::Burn(name, heat) => world.set_burning(name, *heat),
             Step::Mouse(at) => world.mouse = *at,
             Step::Touch(id, at) => world.touch(*id, *at),
             Step::Drag(by) => world.drag_new += *by,

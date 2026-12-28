@@ -21,6 +21,8 @@ use crate::ways::Ways;
 
 mod apart;
 mod birds;
+mod cable;
+pub use cable::{Cable, Post};
 pub use apart::{Meant, Posed};
 pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
 mod car;
@@ -808,6 +810,7 @@ pub struct World {
     pub(crate) sprays: Vec<crate::spray::Spraying>,
     /// What is burning and what was hit: fire.rs.
     pub(crate) fires: crate::fire::Fires,
+    pub(crate) cables: cable::Cables,
     pub(crate) terrain: Option<Terrain>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
@@ -1955,7 +1958,7 @@ impl World {
             Some(held) => *held = value,
             None => {
                 if self.engine_value(name).is_some() {
-                    eprintln!("report {name}: the engine has a value of this name, and scripts read that one");
+                    eprintln!("error: report {name}: the engine has a value of this name, and scripts read that one");
                 }
                 self.reports.insert(name.into(), value);
             }
@@ -2350,6 +2353,7 @@ impl World {
             self.show_limbs();
             self.keep_in_range();
             self.cars_after(&input);
+            self.hang_cables();
             self.raise_camera();
             self.check_clips();
             self.find_hits();
@@ -3127,7 +3131,7 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
-        if let Some(value) = self.car_value(thing, axis) {
+        if let Some(value) = self.car_value(thing, axis).or_else(|| self.cable_value(thing, axis)) {
             return Some(value);
         }
         match axis {

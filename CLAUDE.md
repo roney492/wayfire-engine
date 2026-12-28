@@ -11,6 +11,7 @@ text script with no window and answers in text.
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet
+- `src/world/pass.rs` people getting by one another: round, giving way, out of doorways
 - `src/world/impact.rs` a blow between two bodies: both stop for a moment and the camera is nudged
 - `src/world/stand.rs` soles put on what is under them, in any pose
 - `src/world/hold.rs` picking up, carrying, setting down, throwing

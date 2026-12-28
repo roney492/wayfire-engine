@@ -359,6 +359,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `held("KeyE")`, `pressed("PadSouth")` | is it down; did it go down this frame |
 | `add_walker("anna", feet, yaw)` | another person, who collides and is checked for clips as the player is |
 | `steer("anna", Steer { go, run, face, jump, dive })` | where to walk until told otherwise, a yaw to turn to, and one jump |
+| `passing("anna")` | whom she goes round, gives way to or is held up by just now, for a word or a nod: with a `Steer::to` she does it by herself |
+| `doorway_at(feet)` | the doorway somebody there would be standing in |
 | `walker_motion("anna")` | facing, speed, grounded and where the feet are |
 | `climbing("anna")` | on ground of 40° to 79° a walker goes on hands and feet, and this is the way the face looks: the game poses them, and jump lets go |
 | `vault("anna")` | a jump at something they can get over or on to, a fence, a wall, a log, a roof, is made over it when there is room beyond: a `Step`, `Vault`, `Climb` or `Mantle` by how high it is over their feet and how thick, a `Catch` in the air, a `Perch` when they come down on a rail. The engine takes the body the way; this says how far along they are, where the edge is and where each hand is on the top, for the game to pose. Not with more than 6 kg in the hands |

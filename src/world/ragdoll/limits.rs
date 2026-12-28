@@ -190,16 +190,13 @@ impl World {
         if bones[build.links[0].bone].determinant().abs() < 1e-9 || self.dolls.iter().any(|d| d.name == name && !matches!(d.act, Act::Gives(_) | Act::Eases { .. })) {
             return None;
         }
-        // (a climber's legs are fitted to the holds: held back, the boot would come off the face)
-        let climbs = self.climbing(name).is_some();
         let (mut poses, keep) = build.read(bones, true);
         let was = poses.clone();
         let mut most = 0.0f32;
         for i in 1..poses.len() {
             let link = &build.links[i];
             let on = was[link.above].rotation.inverse() * was[i].rotation;
-            let free = climbs && matches!(link.role, Role::Thigh | Role::Shin);
-            let mut gives = if free { [f32::INFINITY; 3] } else { posed(link.role, arms) };
+            let mut gives = posed(link.role, arms);
             if link.role == Role::Arm && let Some(fore) = build.links.iter().position(|l| l.above == i && l.role == Role::Forearm) {
                 // an elbow that is nearly straight does not tell how the arm above it is twisted
                 let way = |k: usize| was[k].rotation * build.links[k].lies * Vec3::X;

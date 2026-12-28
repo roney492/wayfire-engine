@@ -46,7 +46,7 @@ mod road;
 pub(crate) mod shot;
 pub(crate) mod stand;
 mod swim;
-pub use climb::{Climb, Grip};
+pub use climb::{BentLeg, Climb, ClimbLeg, Grip};
 pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;

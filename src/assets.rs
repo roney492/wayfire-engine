@@ -352,6 +352,7 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
     }
     let mut light = Mesh::new(vertices, indices, mesh.material);
     light.pulled = pulled;
+    light.wave = mesh.wave;
     // the body the watcher knows, by the vertices that are left
     let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().filter_map(|i| kept.get(i).copied()).collect(), ..p.clone() };
     light.parts = mesh.parts.iter().map(left).collect();

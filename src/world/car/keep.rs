@@ -131,8 +131,13 @@ impl World {
 
     /// The deepest any of these is in the car's body: how far, and the way out of it.
     fn deepest(&self, car: RigidBodyHandle, flesh: &[(Pose, SharedShape)]) -> Option<(f32, Vec3, Vec3)> {
+        self.deepest_but(car, &[], flesh)
+    }
+
+    /// The same, less some of what it is solid as.
+    fn deepest_but(&self, car: RigidBodyHandle, but: &[ColliderHandle], flesh: &[(Pose, SharedShape)]) -> Option<(f32, Vec3, Vec3)> {
         let body = &self.physics.bodies[car];
-        let hulls = body.colliders().iter().map(|&c| &self.physics.colliders[c]);
+        let hulls = body.colliders().iter().filter(|c| !but.contains(c)).map(|&c| &self.physics.colliders[c]);
         let mut worst: Option<(f32, Vec3, Vec3)> = None;
         for hull in hulls {
             let at = *body.position() * hull.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
@@ -144,6 +149,14 @@ impl World {
             }
         }
         worst
+    }
+
+    /// How deep somebody who sits in this body is in what of it is solid, by their limbs as last drawn. `but`
+    /// is what the sitters themselves are solid as.
+    pub(in crate::world) fn sunk_in(&self, body: RigidBodyHandle, but: &[ColliderHandle], walker: &str) -> Option<f32> {
+        let (k, w) = self.walkers.iter().enumerate().find(|(_, w)| w.name == walker)?;
+        let one = Living { name: w.name.clone(), body: w.body, walker: Some(k), over: false, held: true };
+        Some(self.deepest_but(body, but, &self.flesh(&one)).map_or(0.0, |met| met.0))
     }
 
     /// Whether this one could be in that car, near enough to be measured.

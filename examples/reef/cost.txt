@@ -1,0 +1,28 @@
+# What the reef costs to draw, with one thing less each time. Each is timed twice: go by the second,
+# and by scene_ms, which the card measures itself. Not a test: `reef --run cost.txt -- --fish 40 --detail 140`.
+wait 30
+stats 1280x720
+stats 1280x720
+stats 1920x1080
+tell rays off
+wait 1
+stats 1280x720
+stats 1280x720
+tell caustics off
+wait 1
+stats 1280x720
+stats 1280x720
+tell rim off
+wait 1
+stats 1280x720
+stats 1280x720
+tell fog off
+wait 1
+stats 1280x720
+stats 1280x720
+stats 1920x1080
+tell msaa off
+wait 1
+stats 1280x720
+stats 1280x720
+stats 1920x1080

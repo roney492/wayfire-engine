@@ -107,7 +107,7 @@ impl World {
         self.breaks(Solid(butt), r, post.car_speed, kilos);
         self.set_matter(name, Matter::Wood);
         // (`moved`: it may fall, so it casts no far shadow)
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: true, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: true, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
         self.cables.posts.push(Stood { name: name.into(), body, post, burnt: 0.0, down: false });
     }
 

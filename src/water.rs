@@ -122,7 +122,7 @@ impl World {
         let up = -self.physics.gravity;
         for thing in &self.things {
             let Some(body) = self.physics.bodies.get(thing.body) else { continue };
-            if !body.is_dynamic() || body.is_sleeping() {
+            if !body.is_dynamic() || body.is_sleeping() || self.is_boat(thing.body) {
                 continue;
             }
             let at = body.translation();

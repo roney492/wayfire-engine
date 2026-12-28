@@ -404,7 +404,8 @@ impl World {
                     build.boxed(Mat4::from_translation(top) * Mat4::from_quat(turn.inverse()), Vec3::new(0.13, deep + 0.1, 0.13), dark);
                 }
             }
-            let mesh = self.add_mesh(build.mesh(None));
+            let mesh = build.mesh(self.bridge_material);
+            let mesh = self.add_mesh(if self.bridge_material.is_some() { mesh.grained(2.0) } else { mesh });
             let pose = Pose::from_parts(middle, turn);
             self.add_static("bridge", mesh, Mat4::from_rotation_translation(turn, middle), Some((SharedShape::compound(solids), pose)));
         }

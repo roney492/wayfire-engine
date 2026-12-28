@@ -259,6 +259,9 @@ the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire t
 A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`; the default is
 1, true, `Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
+A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
+another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
+so no picture waits. Other `shadows` build the renderer anew, which a player sees as a pause.
 
 ## The valley
 
@@ -357,6 +360,12 @@ run_with(front, || build_the_world());
 
 A game with its own lettering gives `wordmark: Some(include_bytes!("name.png"))`, a picture that is clear
 where nothing is drawn: the splash then shows it, still and alone, in place of the icon and the big words.
+
+A game that wants a loading screen all its own gives `loading: Some(paint)`, a
+`fn paint(page: &mut World, at: Loading)` that draws the whole screen for each picture of it with `draw_rect`,
+`draw_image`, `draw_text` and the rest. `at.seconds` is how long it has been up and `at.done` how far loading has
+got, 0 to 1; when `at.first` is true the page is new, and takes its pictures and fonts (`add_image`, `add_font`).
+Nothing of the engine's splash is then drawn, and it fades into the game as the splash does.
 
 So that no console window opens with the game on Windows, put
 `#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]` at the top of `main.rs`. What the game

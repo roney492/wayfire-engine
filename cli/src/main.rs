@@ -13,7 +13,8 @@
 //! the same lines again in a fresh one.
 //!
 //! `wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]`: the game's scripts,
-//! several at once and with no pictures; it ends with 1 if one failed.
+//! several at once and with no pictures; it ends with 1 if one is broken and 3 if there are only new
+//! warnings.
 //!
 //! `wayfire soak SECONDS [--seed N] [--jobs N] [--keys KeyE+KeyF] [--before FILE] [cargo build arguments]`:
 //! random play that looks for bugs, from a terminal or a CI job. It ends with 1 if it found any.
@@ -33,7 +34,7 @@ use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
@@ -179,11 +180,14 @@ fn run_game(game: &[String], build: Vec<String>) -> i32 {
 
 const TEST: &str = "wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]";
 
+const ENDS: &str = "ends with 0 if all passed, 1 if one is broken, 3 if there are only new warnings, 2 if none ran";
+
 /// `wayfire test`: every script of the game in this folder, several at once and with no pictures,
-/// the longest first by what each took last time. A run of all of them that passes notes what the
-/// game and the engine then held, in `target/wayfire-test/green`; `--changed` runs only those that
-/// cover what differs from that, and ends with 2 if that is none. `--pictures` takes the pictures
-/// too, one such script at a time. All that each said is left in `target/wayfire-test`.
+/// the longest first by what each took last time. Each script that is not broken notes what the game
+/// and the engine then held, in `target/wayfire-test/green`; `--changed` runs only those with no
+/// such note that still holds, and ends with 2 if that is none. A warning is told once, however many
+/// scripts met it. `--pictures` takes the pictures too, one such script at a time. All that each said
+/// is left in `target/wayfire-test`.
 fn test(args: &[String]) -> i32 {
     // each game holds some 450 MB
     let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
@@ -212,6 +216,8 @@ fn test(args: &[String]) -> i32 {
         return 2;
     }
     let began = Instant::now();
+    // taken before the game is looked at, so that what is written from here on counts as changed
+    let looked = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |t| t.as_millis() as u64);
     let here = Path::new(".");
     let game = version(here);
     // once, so that what does not build is told once
@@ -230,27 +236,21 @@ fn test(args: &[String]) -> i32 {
     // an engine outside git is another one when its folder is another
     let engine_now =
         engine.as_ref().map(|at| version(at).unwrap_or_else(|| at.display().to_string())).unwrap_or_default();
-    let mut whole = true;
+    let mut passes: BTreeMap<String, Pass> = text(&green).lines().filter_map(pass).collect();
     if changed {
+        let since = |(game, was, at): &Pass| {
+            let at = UNIX_EPOCH + Duration::from_millis(*at);
+            let engine_files = engine.as_ref().and_then(|folder| differs(folder, was, at));
+            let same = engine_files.map_or(*was == engine_now, |files| !files.iter().any(|f| in_the_engine(f)));
+            differs(here, game, at).filter(|_| same)
+        };
         let all = scripts.len();
-        let passed = text(&green);
-        let covered = passed.split_once('\n').and_then(|(game, was)| {
-            let was = was.trim_end();
-            let engine_files = engine.as_ref().and_then(|at| differs(at, was));
-            let same = engine_files.map_or(was == engine_now, |files| !files.iter().any(|f| in_the_engine(f)));
-            covering(&scripts, &differs(here, game).filter(|_| same)?, text)
-        });
-        match covered {
-            Some(some) if some.is_empty() => {
-                eprintln!("0 of {all} scripts run: nothing a script covers differs from the last full pass");
-                return 2;
-            }
-            Some(some) => {
-                println!("{} of {all} scripts cover what changed since the last full pass", some.len());
-                (scripts, whole) = (some, false);
-            }
-            None => println!("no full pass to compare with, or the engine or a file no script covers has changed: all run"),
+        scripts = due(&scripts, &passes, since, text);
+        if scripts.is_empty() {
+            eprintln!("0 of {all} scripts run: each has passed, and nothing it covers differs since");
+            return 2;
         }
+        println!("{} of {all} scripts to run: those with no pass that still holds", scripts.len());
     }
     if let Err(e) = std::fs::create_dir_all(logs) {
         eprintln!("cannot make {}: {e}", logs.display());
@@ -270,34 +270,145 @@ fn test(args: &[String]) -> i32 {
     scripts.sort_by_cached_key(|script| std::cmp::Reverse((long(script) * 1000.0) as u64));
     let all = scripts.len();
     let (shown, quiet): (Vec<_>, Vec<_>) = scripts.into_iter().partition(|s| pictures && takes_pictures(&text(s)));
-    let went = Mutex::new((0, known.clone()));
+    // how each script went; each warning with its worst line and the scripts that met it
+    let went = Mutex::new((Vec::new(), BTreeMap::<String, (f32, String, Vec<String>)>::new(), known.clone()));
     for (some, lanes, flags) in [(quiet, jobs, &["--no-pictures"][..]), (shown, 1, &[])] {
         let ended = |i: usize, told: &str, code: Option<i32>, seconds: f32| {
             let script: &PathBuf = &some[i];
             let log = logs.join(format!("{}.log", name(script)));
             let _ = std::fs::write(&log, told);
-            let mut line = format!("{} {} {seconds:.1}s", if code == Some(0) { "ok  " } else { "FAIL" }, script.display());
-            if code != Some(0) {
+            let how = judged(told, code);
+            let (word, why) = match how {
+                Went::Passed => ("ok    ", Vec::new()),
+                Went::Warned => ("warn  ", told.lines().filter(|l| l.starts_with("fail ")).collect()),
+                Went::Broken => ("BROKEN", why(told)),
+            };
+            let mut line = format!("{word} {} {seconds:.1}s", script.display());
+            if how != Went::Passed {
                 line += &format!(" ({})", log.display());
-                for why in why(told) {
-                    line += &format!("\n       {}", why.chars().take(200).collect::<String>());
-                }
+            }
+            for why in why {
+                line += &format!("\n       {}", why.chars().take(200).collect::<String>());
             }
             println!("{line}");
             let mut went = went.lock().expect("no panic while held");
-            went.0 += usize::from(code != Some(0));
-            went.1.insert(name(script), seconds);
+            for line in told.lines() {
+                if let Some((what, measure)) = warning(line) {
+                    let met = went.1.entry(what.to_string()).or_insert_with(|| (measure, line.to_string(), Vec::new()));
+                    if measure > met.0 {
+                        (met.0, met.1) = (measure, line.to_string());
+                    }
+                    met.2.push(name(script));
+                }
+            }
+            went.0.push((script.clone(), how));
+            went.2.insert(name(script), seconds);
         };
         side_by_side(&program, some.clone(), lanes, flags, &ended);
     }
-    let (failed, took) = went.into_inner().expect("no panic while held");
+    let (went, warnings, took) = went.into_inner().expect("no panic while held");
     let _ = std::fs::write(&times, took.iter().map(|(name, s)| format!("{name} {s:.1}\n")).collect::<String>());
-    if whole && failed == 0 && let Some(game) = game {
-        let _ = std::fs::write(&green, format!("{game}\n{engine_now}\n"));
+    for (script, how) in &went {
+        let script = script.to_string_lossy().into_owned();
+        match &game {
+            Some(game) if *how != Went::Broken => passes.insert(script, (game.clone(), engine_now.clone(), looked)),
+            _ => passes.remove(&script),
+        };
+    }
+    let noted = passes.iter().map(|(script, (game, engine, at))| format!("{script}\t{game}\t{engine}\t{at}\n"));
+    let _ = std::fs::write(&green, noted.collect::<String>());
+    // the most widespread first
+    let mut warnings: Vec<_> = warnings.into_values().collect();
+    warnings.sort_by_key(|(_, _, met)| std::cmp::Reverse(met.len()));
+    if !warnings.is_empty() {
+        println!("\nwarnings nobody has accepted ({}), each once with the scripts that met it:", warnings.len());
+    }
+    for (_, line, mut met) in warnings {
+        met.sort();
+        println!("  {line}  [{}: {}]", met.len(), met.join(" "));
+    }
+    let of = |how: Went| {
+        let mut names: Vec<_> = went.iter().filter(|(_, went)| *went == how).map(|(script, _)| name(script)).collect();
+        names.sort();
+        names
+    };
+    let (broken, warned) = (of(Went::Broken), of(Went::Warned));
+    for (what, names) in [("broken", &broken), ("only new warnings", &warned)] {
+        if !names.is_empty() {
+            println!("\n{what} ({}): {}", names.len(), names.join(" "));
+        }
     }
     let seconds = began.elapsed().as_secs_f32();
-    println!("{} of {all} scripts passed in {seconds:.0}s, {built:.0}s of it building", all - failed);
-    i32::from(failed > 0)
+    println!(
+        "\n{} of {all} scripts passed, {} broken, {} with only new warnings, in {seconds:.0}s, {built:.0}s of it building",
+        all - broken.len() - warned.len(),
+        broken.len(),
+        warned.len()
+    );
+    match (broken.is_empty(), warned.is_empty()) {
+        (false, _) => 1,
+        (true, false) => 3,
+        (true, true) => 0,
+    }
+}
+
+/// How a script went.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Went {
+    Passed,
+    /// Nothing failed but warnings: ones not accepted, or an `expect warnings`, which counts them all.
+    Warned,
+    /// An `expect` failed, the game made a mistake or crashed, or the script did not get to its end.
+    Broken,
+}
+
+/// How a script went, by what it said and the code it ended with.
+fn judged(told: &str, code: Option<i32>) -> Went {
+    let finished = told.lines().any(|l| l.starts_with("done ") && !l.contains(" errors="));
+    let failed = |l: &str| l.starts_with("fail ") && !l.contains("expect=\"warnings ");
+    match code {
+        _ if !finished || told.lines().any(failed) => Went::Broken,
+        Some(0) => Went::Passed,
+        // a 1 for no reason said here is not understood, so it is not passed over
+        Some(1) if told.lines().any(|l| l.starts_with("fail ") || warning(l).is_some()) => Went::Warned,
+        _ => Went::Broken,
+    }
+}
+
+/// What a line tells of a warning nobody accepted, or one grown worse: what it is of, and how bad.
+fn warning(line: &str) -> Option<(&str, f32)> {
+    let said = line.strip_prefix("new warning: ").or_else(|| line.strip_prefix("worse warning: "))?;
+    let said = said.split(", accepted at").next()?;
+    let measured = said.rsplit_once(' ').and_then(|(what, measure)| Some((what, measure.parse().ok()?)));
+    Some(measured.unwrap_or((said, 0.0)))
+}
+
+/// What the game and the engine held when a script was last not broken, and when that was, in
+/// milliseconds since 1970.
+type Pass = (String, String, u64);
+
+/// A line of `green`: a script and its pass, between tabs.
+fn pass(line: &str) -> Option<(String, Pass)> {
+    let [script, game, engine, at] = line.split('\t').collect::<Vec<_>>()[..] else { return None };
+    Some((script.into(), (game.into(), engine.into(), at.parse().ok()?)))
+}
+
+/// Of `scripts`, those with no pass that still holds: none yet, or what it covers has changed since.
+/// `since` says which files differ from what a pass was of; none if it cannot say.
+fn due(
+    scripts: &[PathBuf],
+    passes: &BTreeMap<String, Pass>,
+    since: impl Fn(&Pass) -> Option<Vec<String>>,
+    read: impl Fn(&Path) -> String,
+) -> Vec<PathBuf> {
+    // most passes are of one and the same run, so git is asked once for each
+    let mut asked: BTreeMap<&Pass, Option<Vec<PathBuf>>> = BTreeMap::new();
+    let still = |script: &&PathBuf| {
+        let Some(pass) = passes.get(&*script.to_string_lossy()) else { return true };
+        let covered = asked.entry(pass).or_insert_with(|| covering(scripts, &since(pass)?, &read));
+        covered.as_ref().is_none_or(|some| some.contains(script))
+    };
+    scripts.iter().filter(still).cloned().collect()
 }
 
 /// What git says in `folder`; none if it cannot say.
@@ -317,11 +428,17 @@ fn version(folder: &Path) -> Option<String> {
 }
 
 /// The files in `folder` that differ from that commit, committed since or not, and those git does not
-/// follow yet; none where git cannot say.
-fn differs(folder: &Path, commit: &str) -> Option<Vec<String>> {
+/// follow that were written after `since`; none where git cannot say.
+fn differs(folder: &Path, commit: &str, since: SystemTime) -> Option<Vec<String>> {
     let known = git(folder, &["diff", "--name-only", "--relative", commit, "--"])?;
     let new = git(folder, &["ls-files", "--others", "--exclude-standard"])?;
-    Some(known.lines().chain(new.lines()).map(String::from).collect())
+    // no commit holds these, so only their times tell; a copy keeps the time written, not the time made
+    let written = |file: &&str| {
+        let about = folder.join(file).metadata();
+        let at = about.ok().and_then(|about| [about.modified(), about.created()].into_iter().flatten().max());
+        at.is_none_or(|at| at >= since)
+    };
+    Some(known.lines().chain(new.lines().filter(written)).map(String::from).collect())
 }
 
 /// Whether a file of the engine's folder goes into a game.
@@ -375,9 +492,9 @@ fn takes_pictures(script: &str) -> bool {
     script.lines().any(|line| matches!(first(line).as_deref(), Some("look" | "shot")))
 }
 
-/// The lines of a failed run that say why, or else its last ones; 8 at most.
+/// The lines of a broken run that say why, or else its last ones; 8 at most. Warnings are told apart.
 fn why(told: &str) -> Vec<&str> {
-    let marks = ["fail ", "new warning", "worse warning", "cannot ", "line ", "no value"];
+    let marks = ["fail ", "cannot ", "line ", "no value", "error:"];
     let says = |l: &&str| marks.iter().any(|mark| l.starts_with(mark)) || l.contains("panicked at");
     let mut lines: Vec<&str> = told.lines().filter(says).take(8).collect();
     if lines.is_empty() {
@@ -388,7 +505,7 @@ fn why(told: &str) -> Vec<&str> {
 }
 
 fn help() -> String {
-    format!("{CREDIT}\n\nusage: wayfire new [--plugin] <folder>\n       {TEST}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]\n       wayfire shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1] [cargo build arguments]\n       wayfire --help | --version", apk::USAGE)
+    format!("{CREDIT}\n\nusage: wayfire new [--plugin] <folder>\n       {TEST}\n           {ENDS}\n       wayfire mcp [cargo build arguments, such as --example NAME]\n       {SOAK}\n       {}\n       wayfire bench [SCRIPT.txt] [--sizes|--msaa|--shadows|--scale|--graphics LIST] [cargo build arguments]\n       wayfire shape FILE.shape [--picture OUT.png] [--glb OUT.glb] [--open 0..1] [cargo build arguments]\n       wayfire --help | --version", apk::USAGE)
 }
 
 fn usage() -> ! {
@@ -588,7 +705,7 @@ mod tests {
         write("one");
         run(&["add", "."]);
         run(&["commit", "-qm", "one"]);
-        let since = |was: &str| differs(&folder, was).expect("a repository");
+        let since = |was: &str| differs(&folder, was, UNIX_EPOCH).expect("a repository");
         let passed = version(&folder).unwrap();
         assert_eq!(since(&passed), Vec::<String>::new());
         write("two");
@@ -601,7 +718,54 @@ mod tests {
         assert_eq!(since(&passed), Vec::<String>::new());
         write("two");
         assert_eq!(since(&passed), ["farm.rs"]);
+        // one git does not follow has changed if it was written since
+        let passed = version(&folder).unwrap();
+        std::fs::write(folder.join("stray.txt"), "old").unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        let looked = SystemTime::now();
+        assert_eq!(differs(&folder, &passed, looked).unwrap(), Vec::<String>::new());
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(folder.join("stray.txt"), "new").unwrap();
+        assert_eq!(differs(&folder, &passed, looked).unwrap(), ["stray.txt"]);
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_is_broken_is_told_from_what_only_warns() {
+        let done = "done frames=9 expects=1 failed=0 warnings=1 state=0";
+        let run = |said: &str, code| judged(&format!("{done}\n{said}"), code);
+        let new = "new warning: body a=anna.LeftHand b=anna.Hips 0.06";
+        let fail = |of: &str| format!("fail frame=3 line=2 expect=\"{of} == 0\" got=1.000\n{new}");
+        assert_eq!(run("", Some(0)), Went::Passed);
+        assert_eq!(run(new, Some(1)), Went::Warned);
+        assert_eq!(run("worse warning: slide a=anna 2.15, accepted at 0.74", Some(1)), Went::Warned);
+        assert_eq!(run(&fail("warnings"), Some(1)), Went::Warned);
+        assert_eq!(run(&fail("warnings.held"), Some(1)), Went::Broken, "one kind asked about is an expect");
+        assert_eq!(run(&fail("clips"), Some(1)), Went::Broken);
+        assert_eq!(run("", Some(1)), Went::Broken, "no reason given");
+        assert_eq!(run(new, Some(101)), Went::Broken, "a crash");
+        assert_eq!(run(new, None), Went::Broken);
+        assert_eq!(judged(new, Some(1)), Went::Broken, "no done line");
+        assert_eq!(judged("", Some(0)), Went::Broken);
+        assert_eq!(judged(&format!("{done} errors=1\n{new}"), Some(1)), Went::Broken, "the game's own mistake");
+        assert_eq!(warning(new), Some(("body a=anna.LeftHand b=anna.Hips", 0.06)));
+        assert_eq!(warning("worse warning: slide a=anna 2.15, accepted at 0.74"), Some(("slide a=anna", 2.15)));
+        assert_eq!(warning("new warning: posed"), Some(("posed", 0.0)));
+    }
+
+    #[test]
+    fn a_script_that_has_passed_runs_again_only_for_what_it_covers() {
+        let scripts: Vec<PathBuf> = ["scripts/farm.txt", "scripts/swim.txt", "scripts/walk.txt"].map(PathBuf::from).to_vec();
+        let read = |script: &Path| format!("# covers: {}", script.file_stem().unwrap().to_string_lossy());
+        let passes: BTreeMap<_, _> = ["scripts/farm.txt\ta\tb\t1", "scripts/walk.txt\ta\tb\t1", "an old line"]
+            .into_iter()
+            .filter_map(pass)
+            .collect();
+        let run = |changed: Option<&str>| due(&scripts, &passes, |_| Some(vec![changed?.to_string()]), read);
+        assert_eq!(run(Some("src/farm.rs")), scripts[..2], "farm is covered, swim never passed");
+        assert_eq!(run(Some("NOTES.md")), scripts[1..2]);
+        assert_eq!(run(Some("src/main.rs")), scripts, "covered by none");
+        assert_eq!(run(None), scripts, "git cannot say");
     }
 
     #[test]

@@ -263,6 +263,7 @@ impl Watch {
             if !(thing.moved || body.is_kinematic())
                 // it stands on its wheels, which are parts of it
                 || world.is_car(thing.body)
+                || world.is_boat(thing.body)
                 || thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water | Look::Foliage)
                 || world.is_person(thing.body)
                 || !world.meshes[thing.mesh].parts.is_empty()

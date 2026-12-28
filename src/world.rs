@@ -26,6 +26,7 @@ mod cable;
 pub use cable::{Cable, Post};
 pub use apart::{Meant, Posed};
 pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
+mod boat;
 mod car;
 mod clear;
 mod climb;
@@ -50,6 +51,7 @@ pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
+pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
 mod tumble;
@@ -466,12 +468,15 @@ pub enum Look {
     Sheer = 12,
     /// The same, but added to what is behind it and hiding none of it: a ray of light, a beam, a glow.
     Shine = 13,
+    /// Drawn as nothing, but the water behind it is not either: laid over a boat's open top, it keeps the
+    /// river out of what is lower than the river. For a batch. It casts no shadow, and `look` sees past it.
+    Lid = 14,
 }
 
 impl Look {
     /// Seen through, and drawn after all that is not.
     pub(crate) fn clear(self) -> bool {
-        matches!(self, Look::Glass | Look::Falls)
+        matches!(self, Look::Glass | Look::Falls | Look::Lid)
     }
 
     /// Mixed over what is behind it by how solid it is.
@@ -966,7 +971,7 @@ impl Default for Surface {
     }
 }
 
-fn from_file(file: PathBuf) -> Picture {
+pub(crate) fn from_file(file: PathBuf) -> Picture {
     let bytes = file.clone();
     Picture::keyed(move || Some(Key::of(&std::fs::read(&bytes).ok()?)), move || match image::open(&file) {
         Ok(picture) => Some(picture.to_rgba8()),
@@ -1075,6 +1080,9 @@ pub struct World {
     /// Moss, rock, sand and snow colour pictures for the ground, and their normal maps.
     pub textures: Option<[PathBuf; 4]>,
     pub normals: Option<[PathBuf; 4]>,
+    /// What bridges are drawn with, laid along their boards, for relief on them (`add_relief_file`). Say it
+    /// before `set_terrain`, which builds them.
+    pub bridge_material: Option<usize>,
     /// An equirectangular .hdr photograph. The sun in it lights the world.
     pub sky: Option<PathBuf>,
     pub(crate) frame: u64,
@@ -1144,6 +1152,7 @@ pub struct World {
     /// What is held or worn and must be kept out of everything: kept.rs.
     pub(crate) kept: kept::Kept,
     cars: car::Cars,
+    boats: boat::Boats,
     /// What shots have done: damage.rs.
     harm: damage::Harm,
     /// Things the game moves by hand that are off their feet for now.
@@ -2368,6 +2377,7 @@ impl World {
             self.remove_car(self.things[at].body);
             return true;
         }
+        self.remove_boat(self.things[at].body);
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -2651,6 +2661,7 @@ impl World {
             self.work_stores();
             self.float();
             self.drive_cars(&input);
+            self.work_boats(&input);
             self.limbs_over();
             self.physics.step();
             self.tumbles();
@@ -2660,6 +2671,7 @@ impl World {
             self.keep_in_range();
             self.cars_after(&input);
             self.hang_cables();
+            self.boats_after(&input);
             self.raise_camera();
             self.check_clips();
             self.find_hits();
@@ -3278,6 +3290,9 @@ impl World {
         if let Some(car) = self.riding("player").and_then(|c| self.car(c)) {
             return Some(car.at.translation + Vec3::Y * (self.camera.height + 0.7));
         }
+        if let Some(boat) = self.in_boat("player").and_then(|b| self.boat(b)) {
+            return Some(boat.at.translation + Vec3::Y * (self.camera.height + 1.0));
+        }
         Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
@@ -3412,7 +3427,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs) ...
+    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3458,10 +3473,11 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
-        if let Some(value) = self.car_value(thing, axis).or_else(|| self.cable_value(thing, axis)) {
+        if let Some(value) = self.car_value(thing, axis).or_else(|| self.cable_value(thing, axis)).or_else(|| self.boat_value(thing, axis)) {
             return Some(value);
         }
         match axis {
+            "relief" => return self.relief_value(thing),
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
             "open" => return self.opened(thing),

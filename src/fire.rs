@@ -1,11 +1,12 @@
 //! Fire: flames and smoke at a place, along a line or on a thing, the light they cast, and the
-//! blink of a thing that was hit. The drops and puffs fly as spray.rs's do, and all fires are drawn
-//! in three batches, however many there are.
+//! blink of a thing that was hit. The sparks and puffs fly as spray.rs's do, a flame is a soft
+//! sheet that shader.wgsl's `fs_flame` tears and colours, and all fires are drawn in three
+//! batches, however many there are.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use rapier3d::glamx::{Mat4, Quat, Vec3};
+use rapier3d::glamx::{Mat4, Vec3};
 
 use crate::spray::{Spray, drops};
 use crate::{Batch, DT, Lamp, Look, Mesh, Surface, World};
@@ -20,8 +21,10 @@ const BLINK: u64 = 7;
 const BLAZES: usize = 12;
 /// A fire smaller than this is the one still flame of a candle or a lighter, with no smoke to see.
 const CANDLE: f32 = 0.1;
-/// Flames, their bright hearts, and smoke.
-pub(crate) const BATCHES: [&str; 3] = ["fire.flames", "fire.hearts", "fire.smoke"];
+/// Smoke, the flames that are drawn over it, and sparks.
+pub(crate) const BATCHES: [&str; 3] = ["fire.smoke", "fire.flames", "fire.sparks"];
+/// Flames that one blaze is made of.
+const TONGUES: usize = 3;
 
 /// A fire burning at `from`, or all along from there to `to`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -59,20 +62,10 @@ pub(crate) struct Fires {
     pub(crate) drawn: bool,
 }
 
-/// A tongue of flame: a metre in half width, with its point up +Y.
-fn tongue(color: [f32; 3]) -> Mesh {
-    let (top, low) = (Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, -1.0, 0.0));
-    let round = [Vec3::X, Vec3::NEG_Z, Vec3::NEG_X, Vec3::Z];
-    let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
-    for i in 0..4 {
-        let (a, b) = (round[i], round[(i + 1) % 4]);
-        for face in [[a, b, top], [b, a, low]] {
-            let normal = (face[1] - face[0]).cross(face[2] - face[0]).normalize().to_array();
-            let first = mesh.vertices.len() as u32;
-            mesh.vertices.extend(face.map(|p| crate::Vertex { pos: p.to_array(), normal, color, uv: [0.0; 2] }));
-            mesh.indices.extend([first, first + 1, first + 2]);
-        }
-    }
+/// A sheet that `fs_smoke` draws as a flame and not as a puff: its `uv` says so.
+fn flame() -> Mesh {
+    let mut mesh = Mesh::sheet([1.0; 3]);
+    mesh.vertices.iter_mut().for_each(|v| v.uv = [1.0, 0.0]);
     mesh
 }
 
@@ -140,17 +133,15 @@ impl World {
         }
         if !self.fires.drawn {
             self.fires.drawn = true;
-            let glows = [[1.2, 0.17, 0.0], [1.9, 0.75, 0.05]];
-            for ((batch, color), glow) in BATCHES.into_iter().zip([[0.85, 0.1, 0.01], [1.0, 0.5, 0.04]]).zip(glows) {
-                let mut mesh = tongue(color);
-                mesh.material = Some(self.add_surface(Surface { glow, ..Surface::default() }));
+            let mut spark = Mesh::cuboid(Vec3::new(1.0, 2.5, 1.0), [1.0, 0.4, 0.05]);
+            spark.material = Some(self.add_surface(Surface { glow: [2.4, 0.9, 0.12], ..Surface::default() }));
+            let kinds = [(Mesh::sheet([0.09, 0.085, 0.08]), Look::Smoke), (flame(), Look::Smoke), (spark, Look::Plain)];
+            for (batch, (mesh, look)) in BATCHES.into_iter().zip(kinds) {
                 let mesh = self.add_mesh(mesh);
-                self.add_batch(Batch { name: batch.into(), levels: vec![(mesh, 90.0)], instances: Vec::new(), look: Look::Plain, shadows: false });
-                // flames go through whatever they are on
+                self.add_batch(Batch { name: batch.into(), levels: vec![(mesh, 90.0)], instances: Vec::new(), look, shadows: false });
+                // they go through whatever they are on
                 self.allow("through", batch);
             }
-            let mesh = self.add_mesh(Mesh::sheet([0.09, 0.085, 0.08]));
-            self.add_batch(Batch { name: BATCHES[2].into(), levels: vec![(mesh, 90.0)], instances: Vec::new(), look: Look::Smoke, shadows: false });
         }
         self.fires.lit.insert(name.into(), (fire, on));
     }
@@ -193,12 +184,7 @@ impl World {
             let (size, heat) = (fire.size, fire.heat.min(1.0));
             if size < CANDLE {
                 if heat >= FLAMES {
-                    let at = (fire.from + fire.to) * 0.5;
-                    let (lean, wide) = (Quat::from_rotation_z(0.12 * (now * 5.3).sin()) * Quat::from_rotation_x(0.1 * (now * 4.1).sin()), 0.25 * size);
-                    let tall = wide * (0.7 + 0.5 * heat) * (1.0 + 0.12 * (now * 13.0).sin());
-                    for (flames, share) in out.iter_mut().zip([1.0, 0.55]) {
-                        flames.push(Mat4::from_scale_rotation_translation(Vec3::new(wide, tall, wide) * share, lean, at + Vec3::Y * tall));
-                    }
+                    out[1].push(Batch::puff((fire.from + fire.to) * 0.5, 0.3 * size, heat, 0.0));
                 }
                 continue;
             }
@@ -206,14 +192,17 @@ impl World {
                 let seed = (seed * BLAZES + k + 1) as u64;
                 // blazes do not beat together
                 let now = now + seed as f32 * 0.137;
-                let base = Spray { from: at, mouth: 0.4 * size, way: Vec3::Y * 1.5 * size, spread: Vec3::new(0.35, 0.5, 0.35) * size, fall: -1.4 * size, life: 0.55, count: 14, size: [(0.12 + 0.14 * heat) * size, 0.02 * size], thick: 0.0 };
                 if heat >= FLAMES {
-                    let heart = Spray { mouth: 0.22 * size, way: Vec3::Y * 0.9 * size, life: 0.4, count: 8, size: [(0.07 + 0.08 * heat) * size, 0.02 * size], ..base };
-                    out[0].extend(drops(&base, false, now, seed, ALWAYS).0);
-                    out[1].extend(drops(&heart, false, now, seed, ALWAYS).0);
+                    // round its middle, each lower than the last, and the lower the less it burns
+                    out[1].extend((0..TONGUES).map(|i| {
+                        let (round, own) = (i as f32 * 2.1 + seed as f32, (seed as f32 * 0.37 + i as f32 * 0.29).fract());
+                        Batch::puff(at + Vec3::new(round.sin(), 0.0, round.cos()) * 0.22 * size, (0.62 - 0.1 * i as f32) * size, heat, own)
+                    }));
+                    let sparks = Spray { from: at + Vec3::Y * 0.4 * size, mouth: 0.35 * size, way: Vec3::Y * 1.6 * size.sqrt(), spread: Vec3::new(0.6, 0.6, 0.6) * size.sqrt(), fall: -0.5, life: 1.2, count: 2 + (size * 5.0).min(6.0) as u32, size: [0.004 + 0.004 * size, 0.001], thick: 0.0 };
+                    out[2].extend(drops(&sparks, false, now, seed, ALWAYS).0);
                 }
                 let smoke = Spray { from: at + Vec3::Y * size, mouth: 0.3 * size, way: Vec3::Y * 0.9, spread: Vec3::new(0.25, 0.2, 0.25), fall: -0.3, life: 2.2, count: 9, size: [0.3 * size, 1.1 * size], thick: 0.3 + 0.4 * heat };
-                out[2].extend(drops(&smoke, true, now, seed, ALWAYS).0);
+                out[0].extend(drops(&smoke, true, now, seed, ALWAYS).0);
             }
         }
         for (name, instances) in BATCHES.into_iter().zip(out) {
@@ -287,6 +276,37 @@ mod tests {
         world.step(&Default::default());
         assert!(world.lit().is_empty());
         let drawn = |name: &str| world.batches.iter().find(|b| b.name == name).map_or(0, |b| b.instances.len());
-        assert_eq!([drawn("fire.flames"), drawn("fire.hearts"), drawn("fire.smoke")], [1, 1, 0]);
+        assert_eq!([drawn("fire.flames"), drawn("fire.sparks"), drawn("fire.smoke")], [1, 0, 0]);
+    }
+
+    /// Bright in its middle, thinning out to nothing at its edges, and never the same for long.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_flame_is_soft_and_moves() {
+        let mut world = World::new();
+        world.add_box("wall", Vec3::new(0.0, 0.0, 6.0), Vec3::new(9.0, 6.0, 0.1), [0.0, 0.05, 0.0], false);
+        world.camera.fixed = Some((Vec3::ZERO, Vec3::Z));
+        let mut renderer = crate::Renderer::offscreen();
+        world.step(&Default::default());
+        let red = |world: &World, renderer: &mut crate::Renderer| -> Vec<i32> {
+            renderer.capture(world, 320, 180).rgba.chunks_exact(4).map(|p| i32::from(p[0])).collect()
+        };
+        let clear = red(&world, &mut renderer);
+        world.set_fire("camp", Fire::at(Vec3::new(0.0, -0.8, 3.0), 0.8, 1.0));
+        // its light on the wall is not what is looked for
+        world.set_firelight("camp", Some(Lamp { at: Vec3::ZERO, color: [0.0; 3], reach: 1.0, room: [Vec3::ZERO; 2], sky: 1.0 }));
+        world.step(&Default::default());
+        let first = red(&world, &mut renderer);
+        (0..20).for_each(|_| world.step(&Default::default()));
+        let then = red(&world, &mut renderer);
+        let count = |f: &dyn Fn(usize) -> bool| (0..clear.len()).filter(|&i| f(i)).count();
+        let bright = count(&|i| first[i] > clear[i] + 120);
+        let faint = count(&|i| (clear[i] + 6..clear[i] + 60).contains(&first[i]));
+        let moved = count(&|i| (first[i] - then[i]).abs() > 60);
+        assert!(bright > 800 && bright < 12000, "{bright} bright");
+        assert!(faint > bright / 4, "{faint} faint about {bright} bright");
+        assert!(moved > bright / 10, "{moved} moved of {bright}");
+        // the corners of its sheets do not show
+        assert!(first[180 * 320 - 1] == clear[180 * 320 - 1] && first[0] == clear[0]);
     }
 }

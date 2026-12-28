@@ -531,8 +531,9 @@ fn start(mut args: Vec<String>) -> i32 {
             let go = if std::env::current_dir().is_ok_and(|at| at == game) { String::new() } else { format!("  cd {folder}\n") };
             println!(
                 "made {}\n\n{go}  cargo run --release -- --run test.txt   # its test, with no window\n  \
-                 cargo run --release                     # play it\n  claude                                  \
-                 # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
+                 cargo run --release                     # play it\n  \
+                 wayfire test                            # that and every scripts/*.txt (cargo install wayfire)\n  \
+                 claude                                  # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
                  minutes, unless the engine is built already.",
                 game.display()
             );

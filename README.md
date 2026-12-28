@@ -76,7 +76,10 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 
 ## As a Claude Code plugin
 
-No clone needed. With [Rust](https://rustup.rs) 1.96 or newer, install the `wayfire` program:
+No clone needed. The `wayfire` program comes ready-built, for Windows and Linux, in the
+[latest release](https://github.com/roney492/wayfire-engine/releases/latest): put the unzipped folder on your PATH.
+A game is Rust code, so building one still needs [Rust](https://rustup.rs) 1.96 or newer. To build the program
+yourself instead, or on another system:
 
 ```sh
 cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire
@@ -186,6 +189,23 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
 ```
 
 This is made for coding agents and CI: no screenshots to read, and a failed `expect` gives a failing exit code.
+
+`wayfire test`, in a game's folder, builds once and runs `test.txt` and every `scripts/*.txt`, several at once and with
+no pictures. A script is **broken** if an `expect` failed, it crashed or stopped before its `done` line, or the game
+made a mistake. One that is not broken may still have **new warnings**, ones not listed in the `.warnings` file beside
+it; an `expect warnings`, which counts them all, is judged with these. Each warning is told once, with the scripts that
+met it, and the exit code says how the run went:
+
+| Exit code | |
+|---|---|
+| 0 | every script passed |
+| 1 | at least one script is broken |
+| 3 | none is broken, some have new warnings |
+| 2 | none ran: there are none, the game did not build, or `--changed` found nothing to run |
+
+Each script that is not broken is remembered, with what the game and the engine then held, and `--changed` skips it
+until it, or something it covers, changes. A script names the source files under `src` that it covers on a line among its
+first, `# covers: farm chop`. A change to the engine, or to a file that no script covers, runs them all again.
 
 `state=` is the fingerprint: where everything is and how it is drawn, the game's camera, the hour, which way
 walkers face, text and rectangles on screen, lamps, `set_loop`s, every sound of `play` so far and what the game reports.

@@ -1,7 +1,7 @@
 """Writes the licences of the crates built into the two exes of the Windows download, read from
 cargo's own list and each crate's folder, so that they are never out of date.
 
-    python .github/notices.py THIRD-PARTY.txt"""
+    python .github/notices.py THIRD-PARTY.txt [target triple]"""
 import json
 import subprocess
 import sys
@@ -14,8 +14,10 @@ def run(*command):
     return subprocess.check_output(command, encoding='utf-8')
 
 
+TARGET = sys.argv[2] if len(sys.argv) > 2 else 'x86_64-pc-windows-msvc'
+SYSTEM, EXE = ('Windows', '.exe') if 'windows' in TARGET else ('Linux', '')
 meta = json.loads(run('cargo', 'metadata', '--format-version', '1', '--locked',
-                      '--filter-platform', 'x86_64-pc-windows-msvc'))
+                      '--filter-platform', TARGET))
 packages = {p['id']: p for p in meta['packages']}
 nodes = {n['id']: n for n in meta['resolve']['nodes']}
 # what the two programs depend on to run, not what only builds or tests them
@@ -68,7 +70,7 @@ for p in crates:
 if bare:
     sys.exit(f"no licence text and no SPDX line: {', '.join(bare)}")
 
-head = f"""Wayfire Engine for Windows: what others wrote that is built into valley.exe and wayfire.exe.
+head = f"""Wayfire Engine for {SYSTEM}: what others wrote that is built into valley{EXE} and wayfire{EXE}.
 
 Wayfire Engine itself is under the licence in LICENSE, and its font under OFL.txt. The Rust standard
 library is in both programs: its notices are in THIRD-PARTY-rust-std.html. Below are the

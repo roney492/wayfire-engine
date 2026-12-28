@@ -1,5 +1,5 @@
 //! Two bodies kept out of each other, all of each of them, when either is posed: `World::keep_apart`, once
-//! a frame for a pair that is near, the last thing done to their moves before they are smoothed or
+//! a frame for a pair that is near, the last thing done to their moves before they are smoothed (`Steady`) or
 //! `Skin::bend`. It goes by the skin that is drawn and not by capsules, so what is meant to touch does:
 //! what is in the other comes out until it is on it, and nothing that is not in it is moved.
 //!
@@ -168,13 +168,14 @@ impl World {
 
         // the backs and the necks, each half of it if both can; and where they will have come to
         let mut comes = [0, 1].map(|k| two[k].moves.to_vec());
+        // (what each of them was kept out of, to go by again while the other has not leant)
+        let (mut bodies, mut leant) = ([None, None], [false; 2]);
         for k in 0..2 {
             if limp[k] {
                 continue;
             }
             let body = others(&two, &comes[1 - k], k, limp[1 - k]);
             let (skin, at) = (two[k].skin, two[k].at);
-            let mut leant = false;
             for (part, bones) in joints[k].turn.iter().enumerate() {
                 let dots: Vec<&Dot> = skin.dots_of(|b| joints[k].of[b] == part).collect();
                 let deep = |bone: usize, p: Vec3| body.deep(bone, p);
@@ -187,10 +188,11 @@ impl World {
                 done[k].turns[part] = to;
                 if to.angle_between(Quat::IDENTITY) > 1e-4 {
                     skin.turn_by(bones, two[k].moves, to);
-                    leant = true;
+                    leant[k] = true;
                 }
             }
-            if leant {
+            bodies[k] = Some(body);
+            if leant[k] {
                 // no further than a back and a neck go
                 let mut on: Vec<Mat4> = two[k].moves.iter().map(|&m| m * skin.by).collect();
                 self.jointed(two[k].name, &mut on, false);
@@ -202,12 +204,14 @@ impl World {
         // where that is not enough, they stand too near
         let mut steps = [Vec3::ZERO; 2];
         if let Some(k) = (0..2).find(|&k| !limp[k]) {
-            let body = others(&two, &comes[1 - k], k, limp[1 - k]);
+            let body = bodies[k].take().filter(|_| !leant[1 - k]);
+            let body = body.unwrap_or_else(|| others(&two, &comes[1 - k], k, limp[1 - k]));
             let dots: Vec<&Dot> = two[k].skin.dots_of(|b| joints[k].of[b] != 3).collect();
             let (deep, way) = two[k].skin.deepest(&dots, two[k].at, &comes[k], &|bone, p| body.deep(bone, p));
             let step = way * (deep - GIVE - STANDS).clamp(0.0, STEP);
             steps[k] = if limp[1 - k] { step } else { step * 0.5 };
             steps[1 - k] = if limp[1 - k] { Vec3::ZERO } else { step * -0.5 };
+            bodies[k] = Some(body);
         }
 
         // the arms last, for they hang from the rest: of whoever has hold of the other out of the body of
@@ -220,7 +224,8 @@ impl World {
                 continue;
             }
             let all = k != first || limp[1 - k];
-            let body = others(&two, two[1 - k].moves, k, all);
+            let body = bodies[k].take().filter(|_| all == limp[1 - k] && !leant[1 - k]);
+            let body = body.unwrap_or_else(|| others(&two, two[1 - k].moves, k, all));
             // (by the core of each: the skin of them settles the rest, and leaves no gap)
             let core = |k: usize| two[k].skin.limbs(self, two[k].moves, two[k].at).map(|(b, (p, q, thick))| (b, (p, q, thick * CORE)));
             let round: Vec<Limb> = core(1 - k).filter(|&(b, _)| all && joints[1 - k].of[b] == 3).map(|l| l.1).collect();
@@ -248,7 +253,7 @@ impl World {
 mod tests {
     use super::super::ragdoll::tests::{level, person_with_hands, stood, with};
     use super::*;
-    use crate::Input;
+    use crate::{Input, Steady};
     use std::f32::consts::PI;
 
     /// Turn a bone and what hangs on it, for the poses of these.
@@ -394,5 +399,45 @@ mod tests {
         let (deep, off) = (deepest(&world, ""), world.skins_off("anna", "LeftHand", "ben").unwrap_or(9.0));
         println!("{deep:.3} in him, {off:.4} off");
         assert!(deep < 0.01 && off < 0.02, "{off} off, {:?}", world.skins_in("anna", "ben"));
+    }
+
+    // (two real people who wrestle are put back by it for a step or two now and then, by up to 6 cm. Kept apart
+    // after they are smoothed they are not, but are as deep in each other over the whole of it, for an arm
+    // gives way no quicker, and then it is seen to snap: a forearm by 93 degrees in a step)
+    #[test]
+    fn smoothing_them_afterwards_hardly_puts_them_back_in_each_other() {
+        let mut world = level();
+        let skin = person_with_hands(&mut world);
+        let at = [0, 1].map(|k| Mat4::from_rotation_translation(Quat::from_rotation_y(k as f32 * PI), Vec3::Z * 0.3 * k as f32));
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        with(&mut world, &skin, "ben", Vec3::Z * 0.3, PI);
+        // an arm of each flung into the other and back, quicker than anything is let turn
+        let stands = stood(&skin);
+        let mut into = stands.clone();
+        turn(&skin, &mut into, "LeftArm", Quat::from_rotation_x(-0.9));
+        turn(&skin, &mut into, "LeftForeArm", Quat::from_rotation_y(-0.7));
+        let mut steady = [Steady::default(), Steady::default()];
+        let (mut last, mut quickest, mut put_back, mut held) = (None::<[Vec<Mat4>; 2]>, 0.0f32, 0.0f32, 0);
+        for step in 0..32 {
+            world.step(&Input::default());
+            let pose = if (6..26).contains(&step) { &into } else { &stands };
+            let mut moves = ["anna", "ben"].map(|name| skin.jointed(&mut world, name, pose.clone()));
+            let [a, b] = &mut moves;
+            let one = Posed { name: "anna", skin: &skin, at: at[0], moves: a, lies: [0.0; 2] };
+            world.keep_apart([one, Posed { name: "ben", skin: &skin, at: at[1], moves: b, lies: [0.0; 2] }], &[]);
+            let drawn = |world: &mut World, moves: &[Vec<Mat4>; 2]| {
+                (0..2).for_each(|k| skin.bend(world, ["anna", "ben"][k], &moves[k]));
+                deepest(world, "")
+            };
+            let apart = drawn(&mut world, &moves);
+            let smooth = [0, 1].map(|k| steady[k].keep(step + 1, &skin.bones, at[k], moves[k].clone()));
+            held += usize::from(smooth != moves);
+            put_back = put_back.max(drawn(&mut world, &smooth) - apart);
+            let turned = |(a, b): (&Mat4, &Mat4)| Quat::from_mat4(a).angle_between(Quat::from_mat4(b));
+            quickest = last.iter().flatten().flatten().zip(smooth.iter().flatten()).map(turned).fold(quickest, f32::max);
+            last = Some(smooth);
+        }
+        println!("held back in {held} steps, {put_back:.4} deeper for it at the most, {quickest:.2} in a step");
+        assert!(held >= 2 && put_back < 0.003 && quickest < 0.53, "{held} {put_back} {quickest}");
     }
 }

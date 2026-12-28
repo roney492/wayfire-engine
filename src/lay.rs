@@ -54,10 +54,11 @@ const RESTS: f32 = 1.0;
 const SPRING: f32 = 0.03;
 const PULLS: f32 = 0.1;
 /// How far a hand that is laid on something is turned from how its pose has it, in radians; how far its
-/// fingers lie back where that rises under them; and how deep in it they may be.
+/// fingers lie back where that rises under them; how deep in it they may be, and the hand before it comes off.
 const TILT: f32 = 0.8;
 const LIES_BACK: f32 = 0.35;
 const PRESSED: f32 = 0.003;
+const SUNK: f32 = 0.006;
 
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
 /// the last step, for how many seconds it has lain there, and how each trembles: the next goes on from there.
@@ -719,11 +720,11 @@ impl Skin {
         let dots: Vec<&Dot> = self.dots_of(|b| self.hangs(b, hand)).collect();
         for _ in 0..3 {
             let (deep, way) = self.deepest(&dots, at, moves, &|_, p| other.deep(p));
-            if deep <= PRESSED {
+            if deep <= SUNK {
                 break;
             }
             let [s, e, w] = [upper, fore, hand].map(|i| self.joint(moves, i));
-            self.bend_arm(side, moves, w + turn_in * way * (deep - PRESSED) * share, e - s);
+            self.bend_arm(side, moves, w + turn_in * way * (deep - SUNK) * share, e - s);
         }
         wrist
     }

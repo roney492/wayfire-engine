@@ -56,8 +56,12 @@ impl Build {
 pub(in crate::world) struct Limits {
     builds: HashMap<(usize, u32), Option<std::sync::Arc<Build>>>,
     asked: HashMap<String, f32>,
-    /// Whether poses are held to the limits too: `World::limit_poses`.
-    poses: bool,
+    /// The frame a pose of each was last held to the limits before it was drawn.
+    held: HashMap<String, u64>,
+    /// How far each of their elbows is swung, the frame that was, and how far the frame before.
+    swung: HashMap<String, (u64, [f32; 2], Option<[f32; 2]>)>,
+    /// Whether a pose may ask for anything: `World::limit_poses`.
+    free: bool,
 }
 
 impl Limits {
@@ -66,47 +70,78 @@ impl Limits {
     }
 }
 
-/// How far past each way of turning in a joint a pose may be, that a game gives: how a wrist is turned
-/// is for `Skin::settle_wrists`, how a limb is twisted about its length is hardly told by a pose, and a
-/// boot is on what it stands on or holds by, which it would come off.
-fn posed(role: Role) -> [f32; 3] {
+/// How far past each way of turning in a joint a pose may be, that a game gives: how a limb is twisted
+/// about its length is hardly told by a pose, and a boot is on what it stands on or holds by, which it
+/// would come off. `arms` for a body whose arms are not seen to by `Skin::ease_arms`.
+fn posed(role: Role, arms: bool) -> [f32; 3] {
     const ANY: f32 = f32::INFINITY;
-    // (some degrees more than one who is limp: a hand or a boot is on something, and would come off it)
+    // (some degrees more than one who is limp: they put themselves into it)
     const GIVES: f32 = 0.17;
     // (in a run the hips tip and the shoulders go with it: a thigh is 37 degrees behind, an arm 69)
     const SWINGS: f32 = 0.44;
     match role {
-        Role::Trunk | Role::Neck | Role::Head => [LETS; 3],
-        // (told by the way the elbow bends, and only roughly)
-        Role::Arm => [0.6, GIVES, SWINGS],
+        Role::Trunk | Role::Neck | Role::Head => [0.1; 3],
         // (drawn up, as by one who climbs, a thigh goes further out than one that hangs)
         Role::Thigh => [ANY, 0.3, SWINGS],
-        Role::Shin | Role::Forearm => [ANY, GIVES, GIVES],
+        Role::Shin => [ANY, GIVES, GIVES],
+        // (told by the way the elbow bends, and only roughly)
+        Role::Arm if arms => [0.6, GIVES, SWINGS],
+        Role::Forearm if arms => [ANY, GIVES, GIVES],
+        Role::Hand if arms => [ANY, GIVES, 0.35],
         _ => [ANY; 3],
     }
 }
 
 impl World {
-    /// Hold posed people to the limits of their joints as well as limp ones. Off until a game's poses keep
-    /// within them: a hand or a boot that is fitted to something comes off it when a joint is held back.
+    /// Posed people go no further in any joint than a body does, as limp ones do not: that is so from the
+    /// start, for whoever has the legs of a person by the names of their bones, and `false` here has every
+    /// pose drawn as it is given. Animals and things are never held to anything.
     pub fn limit_poses(&mut self, on: bool) {
-        self.limits.poses = on;
+        self.limits.free = !on;
+    }
+
+    /// Whether the pose of this one was held to the limits already in this frame, and what has been done
+    /// to it since is meant.
+    pub(crate) fn held_already(&self, name: &str) -> bool {
+        self.limits.held.get(name) == Some(&self.frame)
+    }
+
+    /// It has been, `before` it is drawn or as it is, and was so many degrees past them.
+    pub(crate) fn held_to_limits(&mut self, name: &str, past: f32, before: bool) {
+        let asked = self.limits.asked.entry(name.into()).or_default();
+        *asked = asked.max(past.to_radians());
+        if before {
+            self.limits.held.insert(name.into(), self.frame);
+        }
+    }
+
+    /// How far their elbows were swung to spare their wrists in the frame before this one.
+    pub(crate) fn elbows_swung(&self, name: &str) -> Option<[f32; 2]> {
+        let &(frame, now, before) = self.limits.swung.get(name)?;
+        // (posed twice in a frame, only the last is seen)
+        if frame == self.frame { before } else { (frame + 1 == self.frame).then_some(now) }
+    }
+
+    pub(crate) fn elbows_have_swung(&mut self, name: &str, now: [f32; 2]) {
+        let before = self.elbows_swung(name);
+        self.limits.swung.insert(name.into(), (self.frame, now, before));
     }
 
     /// Bring the joints of a person who is posed, by what takes each bone from the mesh to where it is
-    /// drawn, back to what they do.
-    pub(crate) fn jointed(&mut self, name: &str, bones: &mut Vec<Mat4>) {
-        if !self.limits.poses {
-            return;
+    /// drawn, back to what they do, their `arms` too or all but those. Gives the most degrees one of them
+    /// was past it; None for whoever is no person, or whose limbs the engine has.
+    pub(crate) fn jointed(&mut self, name: &str, bones: &mut [Mat4], arms: bool) -> Option<f32> {
+        if self.limits.free {
+            return None;
         }
-        let Some(thing) = self.things.iter().find(|t| t.name == name) else { return };
-        let key = (thing.mesh, self.meshes[thing.mesh].revision);
+        let thing = self.things.iter().find(|t| t.name == name)?;
         let mesh = &self.meshes[thing.mesh];
-        let build = self.limits.builds.entry(key).or_insert_with(|| Build::of(mesh).filter(|b| b.upright).map(std::sync::Arc::new));
-        let Some(build) = build.clone().filter(|b| b.of.len() == bones.len()) else { return };
+        let build = self.limits.builds.entry((thing.mesh, mesh.revision));
+        let build = build.or_insert_with(|| Build::of(mesh).filter(|b| b.upright).map(std::sync::Arc::new));
+        let build = build.clone().filter(|b| b.of.len() == bones.len())?;
         // (hidden, or the engine has their limbs)
         if bones[build.links[0].bone].determinant().abs() < 1e-9 || self.dolls.iter().any(|d| d.name == name && !matches!(d.act, Act::Gives(_) | Act::Eases { .. })) {
-            return;
+            return None;
         }
         // (a climber's legs are fitted to the holds: held back, the boot would come off the face)
         let climbs = self.climbing(name).is_some();
@@ -117,7 +152,13 @@ impl World {
             let link = &build.links[i];
             let on = was[link.above].rotation.inverse() * was[i].rotation;
             let free = climbs && matches!(link.role, Role::Thigh | Role::Shin);
-            let to = build.within(i, on, if free { [f32::INFINITY; 3] } else { posed(link.role) });
+            let mut gives = if free { [f32::INFINITY; 3] } else { posed(link.role, arms) };
+            if link.role == Role::Arm && let Some(fore) = build.links.iter().position(|l| l.above == i && l.role == Role::Forearm) {
+                // an elbow that is nearly straight does not tell how the arm above it is twisted
+                let way = |k: usize| was[k].rotation * build.links[k].lies * Vec3::X;
+                gives[0] += std::f32::consts::PI * (1.0 - awake::smooth(0.2, 0.45, way(i).cross(way(fore)).length()));
+            }
+            let to = build.within(i, on, gives);
             most = most.max(to.angle_between(on));
             // (each joint stays where it is on the part above)
             let hung = was[link.above].inverse_transform_point(was[i].translation);
@@ -125,13 +166,12 @@ impl World {
             poses[i] = Pose::from_parts(above * hung, (above.rotation * to).normalize());
         }
         if most > 1e-3 {
-            let asked = self.limits.asked.entry(name.into()).or_default();
-            *asked = asked.max(most);
             let on: Vec<Mat4> = poses.iter().map(|p| p.to_mat4()).collect();
             for (bone, (k, &l)) in bones.iter_mut().zip(keep.iter().zip(&build.of)) {
                 *bone = on[l] * *k;
             }
         }
+        Some(most.to_degrees())
     }
 }
 
@@ -246,7 +286,6 @@ mod tests {
     #[test]
     fn a_pose_that_asks_too_much_is_drawn_as_far_as_a_body_goes_and_any_other_as_it_is() {
         let mut world = level();
-        world.limit_poses(true);
         let skin = person(&mut world);
         with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
         world.step(&Input::default());
@@ -291,6 +330,74 @@ mod tests {
             }
             world.limits.asked.clear();
         }
+    }
+
+    /// Nothing is asked for: a wrist turned too far comes back by itself, the hand staying where it was by
+    /// the middle of its palm, for it may be on something, and nothing jumps as it is turned further.
+    #[test]
+    fn a_wrist_that_is_turned_too_far_comes_back_and_the_hand_stays_on_what_it_holds() {
+        let mut world = level();
+        let skin = person_with_hands(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        let place = |of: &str| skin.bones.iter().position(|b| b.name.ends_with(of)).expect("a bone");
+        let [upper, fore, hand, middle] = ["LeftArm", "LeftForeArm", "LeftHand", "LeftHandMiddle1"].map(place);
+        // the upper arm down, the forearm to the front, thumb up; and the hand turned from there
+        let pose = |turn: Quat| {
+            let mut moves = stood(&skin);
+            let arm = Quat::from_rotation_z(-1.4);
+            for (top, turn) in [(upper, arm), (fore, Quat::from_rotation_x(-1.4)), (hand, turn)] {
+                let joint = moves[top].transform_point3(skin.bones[top].rest);
+                let by = if top == upper { turn * Quat::from_mat4(&moves[top]).inverse() } else { turn };
+                let by = Mat4::from_translation(joint) * Mat4::from_quat(by) * Mat4::from_translation(-joint);
+                (top..moves.len()).filter(|&b| skin.hangs(b, top)).for_each(|b| moves[b] = by * moves[b]);
+            }
+            moves
+        };
+        let palm = |moves: &[Mat4]| moves[hand].transform_point3(skin.bones[hand].rest.lerp(skin.bones[middle].rest, 0.85));
+        for (about, what) in [(Vec3::Z, "rolled"), (Vec3::X, "bent"), (Vec3::Y, "leant")] {
+            for way in [1.0f32, -1.0] {
+                let mut was: Option<Vec<Mat4>> = None;
+                let (mut most, mut quickest, mut left, mut off) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+                // (from how she stands, and no pose of the sweep before)
+                (0..2).for_each(|_| world.step(&Input::default()));
+                for degrees in 0..=130 {
+                    let given = pose(Quat::from_axis_angle(about, way * (degrees as f32).to_radians()));
+                    world.limits.asked.clear();
+                    world.step(&Input::default());
+                    skin.bend(&mut world, "anna", &given);
+                    most = most.max(world.value("anna.asked").expect("asked"));
+                    let now = drawn(&world, "anna").1;
+                    // (past a right angle no hand is on anything)
+                    if degrees <= 90 {
+                        off = off.max(palm(&now).distance(palm(&given)));
+                    }
+                    if let Some(was) = &was {
+                        let turned = |(a, b): (&Mat4, &Mat4)| Quat::from_mat4(a).angle_between(Quat::from_mat4(b)).to_degrees();
+                        quickest = was.iter().zip(&now).map(turned).fold(quickest, f32::max);
+                    }
+                    let past = skin.ease_arms(&now, &mut now.clone(), &mut None);
+                    // (a hand leant over by more than that towards its thumb leaves the upper arm twisted
+                    // up to 18 degrees too far, its elbow being as far round as it is swung)
+                    assert!(past < if degrees <= 110 { 1.5 } else { 20.0 }, "{what} {way} by {degrees}: {past} left");
+                    left = left.max(past);
+                    was = Some(now);
+                }
+                println!("{what} {way}: asked {most:.0}, left {left:.1}, the palm {off:.3} off, {quickest:.1} degrees in a step");
+                assert!(most > 15.0, "{what} {way}: {most} past");
+                assert!(off < 0.02, "{what} {way}: the palm is {off} m from where it was");
+                assert!(quickest < 13.0, "{what} {way}: something turns {quickest} degrees for one");
+            }
+        }
+        // what a game does after it has asked for it is meant, and one that wants its poses as they are has them
+        let given = pose(Quat::from_rotation_z(1.9));
+        let moves = skin.jointed(&mut world, "anna", given.clone());
+        assert_ne!(moves, given);
+        skin.bend(&mut world, "anna", &given);
+        assert_eq!(drawn(&world, "anna").1, given, "held a second time in a frame");
+        world.step(&Input::default());
+        world.limit_poses(false);
+        skin.bend(&mut world, "anna", &given);
+        assert_eq!(drawn(&world, "anna").1, given, "not asked for");
     }
 
     #[test]

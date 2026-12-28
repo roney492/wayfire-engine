@@ -29,20 +29,48 @@ const LEAN: [f32; 2] = [20.0, 35.0];
 /// share up again, so that nothing jumps where one way round meets the other.
 const GIVEN_UP: f32 = 170.0;
 
-/// The bones of one arm that has its twist bones.
+/// The bones of one arm.
 #[derive(Clone, Copy)]
 pub(crate) struct Arm {
     /// 0 is the left and 1 the right.
     side: usize,
     upper: usize,
     fore: usize,
-    twists: [usize; 2],
+    twists: Option<[usize; 2]>,
     hand: usize,
     /// Unit, of the hand as the model stands: along it, out of its palm, towards its thumb.
     along: Vec3,
     palm: Vec3,
     thumb: Vec3,
+    /// From the wrist to the middle of what the hand closes on.
+    grip: Vec3,
 }
+
+/// A wrist as it is turned, and what is to be turned about it for it to be no further than one goes.
+struct Turned {
+    wrist: Wrist,
+    /// The forearm with no roll of its own, which way it goes, and the middle of what it rolls.
+    plain: Quat,
+    way: Vec3,
+    middle: f32,
+    /// The hand's roll about it, as it is and as far as it goes, and the hand turned so far and no further.
+    spin: f32,
+    held_spin: f32,
+    held: Quat,
+}
+
+/// An elbow is swung no further than this many steps, of so many degrees, to spare a wrist; how many
+/// degrees past what a joint does each degree of that has to be worth; and how much of the best of them
+/// counts beside it, in degrees, so that nothing jumps from one to the other.
+const SWUNG: i32 = 12;
+const STEPS: f32 = 7.5;
+const WORTH: f32 = 0.4;
+const BESIDE: f32 = 2.5;
+/// No elbow is swung by more degrees than this further, or back, than it was the frame before: two ways
+/// round are as good as each other when a hand is turned far enough, and it would jump between them.
+const FURTHER: f32 = 10.0;
+/// What it costs an elbow to go into the ribs, in the same degrees, for half the width of the shoulders.
+const RIBS: f32 = 150.0;
 
 impl Skin {
     /// Two bones along each forearm, half way and at the wrist, which take the forearm's own pull
@@ -62,7 +90,8 @@ impl Skin {
                 self.bones.push(Bone { name: format!("{name}Twist{n}"), parent: Some(fore), rest: elbow.lerp(wrist, share) });
                 self.bones.len() - 1
             });
-            self.wrists[side] = Some(Arm { side, upper, fore, twists, hand, along, palm, thumb: -across });
+            let grip = self.grip_of(side);
+            self.wrists[side] = Some(Arm { side, upper, fore, twists: Some(twists), hand, along, palm, thumb: -across, grip });
             given += 1;
 
             let (reach, chain) = (wrist - elbow, [fore, twists[0], twists[1]]);
@@ -104,17 +133,37 @@ impl Skin {
         }))
     }
 
-    fn settle(&self, arm: Arm, moves: &mut [Mat4], limited: bool) -> Wrist {
-        let Arm { side, upper, fore, twists, hand, along, palm, thumb } = arm;
+    /// The middle of the palm, from the wrist.
+    fn grip_of(&self, side: usize) -> Vec3 {
+        self.hand_bones(side).map_or(Vec3::ZERO, |h| {
+            let knuckles = (1..5).map(|f| self.bones[h.fingers[f][0]].rest).sum::<Vec3>() / 4.0;
+            (knuckles - self.bones[h.hand].rest) * 0.85
+        })
+    }
+
+    /// The bones of an arm, with its twist bones or without; none unless they are named as Mixamo names them.
+    fn arm(&self, side: usize) -> Option<Arm> {
+        let plain = || {
+            let HandBones { upper, fore, hand, along, across, palm, .. } = self.hand_bones(side)?;
+            (upper != fore).then(|| Arm { side, upper, fore, twists: None, hand, along, palm, thumb: -across, grip: self.grip_of(side) })
+        };
+        self.wrists[side].or_else(|| *self.arms[side].get_or_init(plain))
+    }
+
+    pub(crate) fn has_arms(&self) -> bool {
+        (0..2).all(|side| self.arm(side).is_some())
+    }
+
+    /// How a wrist is turned with the shoulder, the elbow and itself at `joints`, the upper arm turned as
+    /// `above` and the hand as `was`.
+    fn turned(&self, arm: &Arm, [shoulder, elbow, wrist]: [Vec3; 3], above: Quat, was: Quat) -> Turned {
+        let Arm { side, fore, hand, along, palm, thumb, .. } = *arm;
         let rest = |i: usize| self.bones[i].rest;
-        let [shoulder, elbow, wrist] = [upper, fore, hand].map(|i| moves[i].transform_point3(rest(i)));
         let way = (wrist - elbow).normalize_or(Vec3::Y);
         let made = (rest(hand) - rest(fore)).normalize_or(Vec3::Y);
         // the forearm with no roll of its own: turned as the upper arm is, and swung to where it is
-        let above = Quat::from_mat4(&moves[upper]);
         let plain = (Quat::from_rotation_arc((above * made).normalize(), way) * above).normalize();
         // the hand from there: a roll about the forearm, and a bend before it
-        let was = Quat::from_mat4(&moves[hand]);
         let turned = plain.inverse() * was;
         let turned = if turned.w < 0.0 { -turned } else { turned };
         let spin = 2.0 * Vec3::new(turned.x, turned.y, turned.z).dot(made).atan2(turned.w);
@@ -145,36 +194,121 @@ impl Skin {
         let [most, least] = [ROLL[0] + slack, -ROLL[1] - slack];
         let over = bent_over.max(roll - most).max(least - roll).max(0.0);
 
-        let mut spin = spin;
-        if limited && over > 1e-3 {
-            spin += (roll.clamp(least, most) - roll).to_radians() * sign;
+        let (mut held_spin, mut held) = (spin, was);
+        if over > 1e-3 {
+            held_spin += (roll.clamp(least, most) - roll).to_radians() * sign;
             let [flex, lean] = [flex, lean].map(|a| (a / out.max(1.0)).to_radians());
             let to = (made * flex.cos() + down * flex.sin()) * lean.cos() + aside * lean.sin();
-            let now = plain * Quat::from_axis_angle(made, spin) * Quat::from_rotation_arc(points, to.normalize()) * bend;
-            // the hand and all that hangs from it, about the wrist
-            let pivot = Mat4::from_translation(wrist) * Mat4::from_quat(now * was.inverse()) * Mat4::from_translation(-wrist);
-            for (i, moved) in moves.iter_mut().enumerate() {
-                let mut bone = Some(i);
-                while bone.is_some_and(|b| b != hand) {
-                    bone = bone.and_then(|b| self.bones[b].parent);
-                }
-                if bone.is_some() {
-                    *moved = pivot * *moved;
-                }
-            }
+            held = plain * Quat::from_axis_angle(made, held_spin) * Quat::from_rotation_arc(points, to.normalize()) * bend;
         }
-
-        // the skin's share is of the roll from where the forearm has none, taken the way round that
-        // a forearm goes: the middle of that way is up to a quarter turn towards neutral
+        // the middle of the way a forearm goes is up to a quarter turn towards neutral
         let middle = neutral.sin() * sure * FRAC_PI_2;
+        Turned { wrist: Wrist { roll, flex, lean, over }, plain, way, middle, spin, held_spin, held }
+    }
+
+    fn settle(&self, arm: Arm, moves: &mut [Mat4], limited: bool) -> Wrist {
+        let Arm { upper, fore, hand, .. } = arm;
+        let joints = [upper, fore, hand].map(|i| self.joint(moves, i));
+        let [above, was] = [upper, hand].map(|i| Quat::from_mat4(&moves[i]));
+        let Turned { wrist: told, plain, way, middle, mut spin, held_spin, held } = self.turned(&arm, joints, above, was);
+        if limited && told.over > 1e-3 {
+            spin = held_spin;
+            // the hand and all that hangs from it, about the wrist
+            self.swing(moves, hand, held * was.inverse());
+        }
+        let Some(twists) = arm.twists else { return told };
+        // the skin's share is of the roll from where the forearm has none, taken the way round that
+        // a forearm goes
         let from = (spin - middle + PI).rem_euclid(TAU) - PI;
         let given = GIVEN_UP.to_radians();
         let shared = middle + if from.abs() > given { from * (PI - from.abs()) / (PI - given) } else { from };
+        let [_, elbow, wrist] = joints;
         for (bone, far, angle) in [(fore, 0.0, shared * 0.25), (twists[0], 0.5, shared * 0.625), (twists[1], 1.0, spin)] {
             let turn = Quat::from_axis_angle(way, angle) * plain;
-            moves[bone] = Mat4::from_rotation_translation(turn, elbow.lerp(wrist, far) - turn * rest(bone));
+            moves[bone] = Mat4::from_rotation_translation(turn, elbow.lerp(wrist, far) - turn * self.bones[bone].rest);
         }
-        Wrist { roll, flex, lean, over }
+        told
+    }
+
+    /// Both arms brought back to what a shoulder, an elbow and a wrist do. A hand stays where `asked` has
+    /// it, by the middle of its palm, for it may be on something: the elbow is swung about the line from
+    /// the shoulder to the wrist as far as that helps, and only what is left of it turns the hand on what
+    /// it holds. `swung` is how far each elbow was swung the frame before, if they were seen then, and comes
+    /// to be how far it is. Gives by how many degrees the worse of them was past it.
+    pub(crate) fn ease_arms(&self, asked: &[Mat4], moves: &mut [Mat4], swung: &mut Option<[f32; 2]>) -> f32 {
+        let mut worst = 0.0f32;
+        let before = swung.replace([0.0; 2]);
+        for side in 0..2 {
+            let (Some(arm), Some(shoulder)) = (self.arm(side), self.shoulder(side, moves)) else { continue };
+            let bones = [arm.upper, arm.fore, arm.hand];
+            let was = Quat::from_mat4(&asked[arm.hand]);
+            let mut to = self.joint(asked, arm.hand);
+            let holds = to + was * arm.grip;
+            let past = |[s, e, w]: [Vec3; 3], above: Quat| {
+                self.turned(&arm, [s, e, w], above, was).wrist.over + shoulder.past(e - s, w - e)
+            };
+            // how far the elbow and the middle of the forearm are in the ribs
+            let trunk = [self.joint(moves, 0), (0..2).filter_map(|k| self.arm(k)).map(|a| self.joint(moves, a.upper)).sum::<Vec3>() * 0.5];
+            let wide = trunk[1].distance(self.joint(moves, arm.upper));
+            let deep = |[_, e, w]: [Vec3; 3]| {
+                let off = |p: Vec3| {
+                    let along = trunk[1] - trunk[0];
+                    p.distance(trunk[0] + along * ((p - trunk[0]).dot(along) / along.length_squared().max(1e-6)).clamp(0.0, 1.0))
+                };
+                (wide - off(e)).max(wide - off(e.lerp(w, 0.5))).max(0.0)
+            };
+            let is = Quat::from_mat4(&moves[arm.hand]);
+            self.swing(moves, arm.hand, was * is.inverse());
+            let joints = bones.map(|i| self.joint(moves, i));
+            let over = past(joints, Quat::from_mat4(&moves[arm.upper]));
+            worst = worst.max(over);
+            let last = before.map(|b| b[side]);
+            if over < 0.1 && joints[2].distance(to) < 1e-3 && last.is_none_or(|by| by.abs() < 0.1) {
+                // (the forearm's own roll always, or it would come and go with the rest of this)
+                self.settle(arm, moves, true);
+                continue;
+            }
+            let share = (over / 6.0).min(1.0);
+            let mut turned = 0.0f32;
+            for _ in 0..3 {
+                let [s, e, _] = bones.map(|i| self.joint(moves, i));
+                let above = Quat::from_mat4(&moves[arm.upper]);
+                let line = (to - s).normalize_or(Vec3::NEG_Y);
+                let turn = |by: f32| Quat::from_axis_angle(line, by.to_radians());
+                let is = deep([s, e, to]);
+                let costs: Vec<(f32, f32)> = (-SWUNG..=SWUNG)
+                    .map(|k| {
+                        let by = k as f32 * STEPS;
+                        let joints = [s, s + turn(by) * (e - s), to];
+                        let ribs = (deep(joints) - is).max(0.0) / wide.max(1e-3);
+                        (by, past(joints, turn(by) * above) + by.abs() * WORTH + ribs * RIBS)
+                    })
+                    .collect();
+                // the best of them, and those beside it by how near they come to it
+                let best = costs.iter().map(|c| c.1).fold(f32::MAX, f32::min);
+                let (sum, all) = costs.iter().fold((0.0, 0.0), |(sum, all), &(by, cost)| {
+                    let counts = ((best - cost) / BESIDE).exp();
+                    (sum + by * counts, all + counts)
+                });
+                let wants = turned + share * sum / all;
+                let goes = last.map_or(wants, |last| wants.clamp(last - FURTHER, last + FURTHER));
+                self.bend_arm(side, moves, to, turn(goes - turned) * (e - s));
+                turned = goes;
+                let joints = bones.map(|i| self.joint(moves, i));
+                let held = self.turned(&arm, joints, Quat::from_mat4(&moves[arm.upper]), was).held;
+                let is = Quat::from_mat4(&moves[arm.hand]);
+                self.swing(moves, arm.hand, held * is.inverse());
+                to = holds - held * arm.grip;
+            }
+            let e = self.joint(moves, arm.fore) - self.joint(moves, arm.upper);
+            self.bend_arm(side, moves, to, e);
+            swung.get_or_insert_default()[side] = turned;
+            // (with the forearm where it has come to; and a hand brought back by its bend has rolled a little)
+            for _ in 0..2 {
+                self.settle(arm, moves, true);
+            }
+        }
+        worst
     }
 }
 

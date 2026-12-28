@@ -19,7 +19,9 @@ use crate::scenery::{Scenery, Solid};
 use crate::sound::{Audio, Sounds};
 use crate::ways::Ways;
 
+mod apart;
 mod birds;
+pub use apart::{Meant, Posed};
 pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
 mod car;
 mod clear;
@@ -874,6 +876,7 @@ pub struct World {
     stood: HashMap<String, stand::Stood>,
     shuffles: HashMap<String, stand::Shuffle>,
     kept_out: HashMap<String, clear::Kept>,
+    apart: HashMap<(String, String), apart::Kept>,
     pub(crate) ground: Option<usize>,
     overlapping: BTreeMap<(usize, usize), u32>,
     /// Each pair of names that went into each other, with the deepest overlap seen.

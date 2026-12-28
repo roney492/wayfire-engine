@@ -243,6 +243,8 @@ struct Uploaded {
     radius: f32,
     /// The heights of its lowest vertex and its highest.
     span: [f32; 2],
+    /// The middle one of the three sides of the box round it: small for a stick or a blade.
+    wide: f32,
     revision: u32,
     /// Its pieces, found the first time only its vertices change and kept: they hang together as they did.
     pieces: Option<Vec<u32>>,
@@ -428,8 +430,6 @@ pub struct Renderer {
     open_uniforms: wgpu::Buffer,
     /// Corner shade: worked out into `shade`, then smoothed over the frame.
     ao_pipelines: [wgpu::RenderPipeline; 2],
-    /// The same for low graphics, with `shade` half the size each way.
-    ao_half: [wgpu::RenderPipeline; 2],
     /// A picture for `ao_pipelines`, and the size it was made at.
     shade: Option<((u32, u32), wgpu::TextureView)>,
     /// The game's text and rectangles.
@@ -531,6 +531,19 @@ fn sides(view_proj: Mat4) -> [Vec4; 6] {
     let m = view_proj.transpose();
     let (x, y, z, w) = (m.x_axis, m.y_axis, m.z_axis, m.w_axis);
     [w + x, w - x, w + y, w - y, z, w - z].map(|p| p / p.truncate().length())
+}
+
+/// The first `count` lamps with those whose light falls on anything the camera sees put first, in the
+/// order they were in, and how many those are: no pixel need ask the rest.
+fn lamps_in_view(sides: &[Vec4; 6], lamps: &mut [[[f32; 4]; 4]; LAMPS], count: u32) -> u32 {
+    let lamps = &mut lamps[..count as usize];
+    // (false is before true, and what is alike stays in order)
+    let hidden = |[_, _, low, high]: &[[f32; 4]; 4]| {
+        // the corner of its box that is farthest in, for each side of the view
+        sides.iter().any(|p| (0..3).map(|k| p[k] * if p[k] > 0.0 { high[k] } else { low[k] }).sum::<f32>() + p.w < 0.0)
+    };
+    lamps.sort_by_key(hidden);
+    lamps.iter().filter(|l| !hidden(l)).count() as u32
 }
 
 fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
@@ -1079,7 +1092,6 @@ impl Renderer {
             })
         };
         let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
-        let ao_half = [ao_pipeline("fs_half", SHADE, None), ao_pipeline("fs_smooth_half", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         Renderer {
             device,
@@ -1107,7 +1119,6 @@ impl Renderer {
             far_uniforms,
             open_uniforms,
             ao_pipelines,
-            ao_half,
             shade: None,
             painter,
             far_drawn: None,
@@ -1244,12 +1255,18 @@ impl Renderer {
         for (i, mesh) in world.meshes.iter().enumerate() {
             let span = |v: &[Vertex]| v.iter().fold([f32::MAX, f32::MIN], |[l, h], v| [l.min(v.pos[1]), h.max(v.pos[1])]);
             let radius = |v: &[Vertex]| v.iter().map(|v| Vec3::from_array(v.pos).length_squared()).fold(0.0, f32::max).sqrt();
+            let wide = |v: &[Vertex]| {
+                let ends = |to: fn(Vec3, Vec3) -> Vec3, from: f32| v.iter().fold(Vec3::splat(from), |e, v| to(e, Vec3::from_array(v.pos)));
+                let size = ends(Vec3::max, f32::MIN) - ends(Vec3::min, f32::MAX);
+                size.element_sum() - size.max_element() - size.min_element()
+            };
             if i == self.meshes.len() {
                 self.meshes.push(Uploaded {
                     buffers: None,
                     count: mesh.indices.len() as u32,
                     radius: radius(&mesh.vertices),
                     span: span(&mesh.vertices),
+                    wide: wide(&mesh.vertices),
                     revision: mesh.revision,
                     pieces: None,
                     made: mesh.made,
@@ -1268,6 +1285,7 @@ impl Renderer {
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].span = span(&mesh.vertices);
+                self.meshes[i].wide = wide(&mesh.vertices);
                 self.meshes[i].revision = mesh.revision;
             }
         }
@@ -1670,6 +1688,7 @@ impl Renderer {
             let far = 1.0e9;
             lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
         }
+        let lamps_seen = lamps_in_view(&sides(view_proj), &mut lamps, lamp_count);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);
         if open_again {
@@ -1699,7 +1718,7 @@ impl Renderer {
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
-            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), 0],
+            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), lamps_seen],
             sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
@@ -1727,7 +1746,7 @@ impl Renderer {
                 view_proj: clipped.to_cols_array_2d(),
                 inverse: plain.inverse().to_cols_array_2d(),
                 eye: under.extend(1.0).to_array(),
-                lamp_count: [lamp_count, 0, 0, 0],
+                lamp_count: [lamp_count, 0, 0, lamp_count],
                 // what is in the mirror is above the water and seen through none of it
                 water: [water[0], 0.0, 0.0, 0.0],
                 ..uniforms
@@ -1910,8 +1929,8 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
-        let low = world.graphics == Graphics::Low;
-        let shaded = if low { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
+        // (asked about at half the size each way: what comes of it is soft, and looks the same)
+        let shaded = (width.div_ceil(2), height.div_ceil(2));
         if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
@@ -1919,14 +1938,11 @@ impl Renderer {
         }
         let Some((_, shade)) = &self.shade else { return };
         let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
-        let mut inputs = [
+        let inputs = [
             vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }, seen],
         ];
-        if low {
-            inputs[1].push(seen);
-        }
-        let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+        let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
         for (i, ((pipeline, entries), onto)) in shading.enumerate() {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -2241,6 +2257,18 @@ mod tests {
         assert!(!lit(Vec3::new(-2.0, 1.5, 0.0)), "from the room");
         assert!(!lit(Vec3::new(3.0, 1.5, 0.0)), "from the next room");
         assert!(!pane_lit(&house, Vec3::new(60.0, 1.0, 0.0), Vec3::ZERO), "no lamp by it");
+    }
+
+    #[test]
+    fn lamps_that_light_nothing_in_view_are_put_last() {
+        let view = camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 2000.0) * camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let room = |z: f32| [Vec3::new(-2.0, -1.0, z - 2.0), Vec3::new(2.0, 1.0, z + 2.0)];
+        // behind, ahead, about the eye, and behind
+        let many = [5.0, -6.0, 1.0, 8.0].map(|z| Lamp { at: Vec3::new(0.0, 0.0, z), color: [1.0; 3], reach: 8.0, room: room(z), sky: 1.0 });
+        let (mut lamps, count) = lamps_near(&many, Vec3::ZERO, 1.0);
+        assert_eq!(count, 4);
+        assert_eq!(lamps_in_view(&sides(view), &mut lamps, count), 2);
+        assert_eq!([0, 1, 2, 3].map(|i| lamps[i][0][2]), [1.0, -6.0, 5.0, 8.0]);
     }
 
     #[test]

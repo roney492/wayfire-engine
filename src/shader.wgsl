@@ -91,6 +91,7 @@ struct Out {
     @location(2) color: vec3f,
     @location(3) uv: vec2f,
     @location(4) @interpolate(flat) thing: vec2u,
+    @location(5) thrown: vec4f,  // what `bounced` says, for grass, weed and leaves alone
 }
 
 // How far `p` is from the middle line of a limb, and the nearest point on it.
@@ -251,7 +252,16 @@ fn stood(in: In) -> Out {
 
 @vertex
 fn vs(in: In) -> Out {
-    return stood(in);
+    var out = stood(in);
+    // Blades and leaves are lit as the ground under them and the crown they are of, which is much the
+    // same from one corner to the next: asked for here, and not for each pixel of all that are in a view.
+    let look = in.thing.y & 15u;
+    if look == 3u || look == 7u {
+        out.thrown = bounced(out.pos, vec3f(0.0, 1.0, 0.0), normalize(frame.eye.xyz - out.pos));
+    } else if look == 4u {
+        out.thrown = bounced(out.pos, normalize(out.normal), normalize(frame.eye.xyz - out.pos));
+    }
+    return out;
 }
 
 struct SkinnedOut {
@@ -437,6 +447,11 @@ fn glint(normal: vec3f, view: vec3f, to: vec3f, f0: vec3f, rough: f32) -> vec3f 
 // `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
 // is matte, which gives back `albedo` alone.
 fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
+    return lit_with(bounced(pos, normal, normalize(frame.eye.xyz - pos)), albedo, normal, pos, through, f0, rough);
+}
+
+// The same, with what comes off other things, or in at a door, known already (bounce.wgsl).
+fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
@@ -451,7 +466,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
-    for (var i = 0u; i < frame.lamp_count.x; i++) {
+    for (var i = 0u; i < frame.lamp_count.w; i++) {
         let lamp = frame.lamps[i];
         if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
             let away = lamp.at.xyz - pos;
@@ -474,9 +489,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
             }
         }
     }
-    // what has come off other things, or in at a door (bounce.wgsl)
-    let thrown = bounced(pos, normal, view);
-    // where that is not known, under a roof little of the sky gets in. A wall is asked a step out from
+    // where `thrown` is not known, under a roof little of the sky gets in. A wall is asked a step out from
     // itself, past the eaves, and leaves and grass, which do not roof anything, are as open as what is
     // over them.
     if thrown.w < 1.0 && frame.lamp_count.y == 0u {  // not on low graphics
@@ -841,7 +854,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 
 @fragment
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
-    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing), front, in.worn, in.height);
+    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0)), front, in.worn, in.height);
 }
 
 fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
@@ -887,7 +900,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             // the tips go first
             albedo = mix(albedo, SNOW, laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0))));
         }
-        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
+        color = toned(lit_with(in.thrown, albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
     } else {
         var normal = normalize(in.normal);
         if !front && look != 4u {
@@ -922,7 +935,13 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         }
         // a metal's colour is all in what it mirrors
         let f0 = mix(vec3f(0.04), own, metal);
-        color = toned(lit(own * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb * glow * (1.0 - white));
+        var light: vec3f;
+        if look == 4u {
+            light = lit_with(in.thrown, own * (1.0 - metal), normal, in.pos, through, f0, rough);
+        } else {
+            light = lit(own * (1.0 - metal), normal, in.pos, through, f0, rough);
+        }
+        color = toned(light + surface.glow.rgb * glow * (1.0 - white));
         if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone
             color = glossed(color, in.pos, normal, film * 0.5);
         }

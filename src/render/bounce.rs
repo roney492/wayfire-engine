@@ -438,10 +438,16 @@ impl Renderer {
         self.meshes[world.things[i].mesh].radius * scale[0].max(scale[1]).max(scale[2])
     }
 
+    /// Whether a thing that can move is narrower than a block: a tool at work would have it all drawn anew
+    /// over and over, and hides next to no light.
+    fn slight(&self, world: &World, i: usize) -> bool {
+        !stays(world, i) && self.meshes[world.things[i].mesh].wide < BLOCK[0]
+    }
+
     /// A number that is another one when anything in the fine grid that can move has: a door, a crate.
     fn lie_of_movers(&self, world: &World, corner: Vec3) -> u64 {
         let mut lay = Print::default();
-        for i in (0..world.things.len()).filter(|&i| !stays(world, i) && counts(world, i)) {
+        for i in (0..world.things.len()).filter(|&i| !stays(world, i) && counts(world, i) && !self.slight(world, i)) {
             let model = model_of(world, i);
             let radius = self.radius_of(world, i, &model);
             if radius >= LEAST[0] && reaches(0, corner, model.w_axis.truncate(), radius) {
@@ -471,7 +477,7 @@ impl Renderer {
         };
         let painted = world.terrain.as_ref().is_some_and(|t| t.is_painted());
         for (i, thing) in world.things.iter().enumerate() {
-            if !counts(world, i) {
+            if !counts(world, i) || self.slight(world, i) {
                 continue;
             }
             let mesh = &world.meshes[thing.mesh];

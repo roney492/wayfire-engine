@@ -86,6 +86,9 @@ fn says(a: Asking, corner: vec3f, share: f32) -> vec4f {
     let on = a.home + corner;
     let at = select(on, vec3f(0.0), on >= grid);
     let moved = unpack4x8snorm(probe_moved[u32(at.x + grid.x * (at.y + grid.y * at.z)) + a.k * PROBE_COUNT]);
+    if moved.w <= 0.0 {
+        return vec4f(0.0);  // buried: not worth reading what it has
+    }
     let probe = (a.base + corner + moved.xyz * 0.5) * apart(a.k);
     let facing = max(dot(normalize(probe - a.pos), a.normal) * 0.5 + 0.5, 0.17);
     let out = a.p - probe;
@@ -101,7 +104,7 @@ fn says(a: Asking, corner: vec3f, share: f32) -> vec4f {
     var seen = part * part * part;
     seen = select(seen, seen * seen * seen / 0.04, seen < 0.2);
     let light = textureSampleLevel(probe_light, smp, (tile * (LIGHT_TILE + 2.0) + a.to_light) / LIGHT_SIZE, 0.0).rgb;
-    return vec4f(light, 1.0) * select(0.0, share * facing * facing * seen, moved.w > 0.0);
+    return vec4f(light, 1.0) * share * facing * facing * seen;
 }
 
 // What the probes round a place say comes to a surface there: each as much as it is near, in front

@@ -3211,7 +3211,8 @@ mod tests {
             assert!(!renderer.unkept);
         }
         println!("kept: {sizes:?} bytes");
-        assert!(sizes.iter().all(|&size| size > 100), "{sizes:?}");
+        // more than Vulkan's 32-byte header: a software card gives out little else (84 bytes on CI)
+        assert!(sizes.iter().all(|&size| size > 32), "{sizes:?}");
         let _ = std::fs::remove_dir_all(folder);
     }
 

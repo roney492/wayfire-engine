@@ -34,6 +34,8 @@ mod impact;
 mod ladder;
 mod kept;
 mod map;
+mod pass;
+pub use pass::{Doorway, Manner, Passing};
 pub use map::MapView;
 mod mover;
 mod road;
@@ -510,6 +512,8 @@ struct Walker {
     water: swim::Afloat,
     /// On their way over something they jumped at.
     vault: Option<Vault>,
+    /// Getting by somebody.
+    pass: pass::Pass,
 }
 
 /// A walker as the script watchers and the leaves see them.
@@ -536,8 +540,12 @@ pub struct Steer {
     pub jump: bool,
     /// Go down, for one who swims. With `jump` one who is under goes up.
     pub dive: bool,
-    /// Where it means to end up. Nothing moves it there: a script warns of one who gets no nearer.
+    /// Where it means to end up. Nothing moves it there, but one who has it goes round whoever is in
+    /// the way and gives way in doorways, as [`World::passing`] tells; and a script warns of one who gets
+    /// no nearer.
     pub to: Option<Vec3>,
+    /// Makes no room for anybody, as one who fights, guards or is in somebody's arms.
+    pub stays: bool,
 }
 
 /// The camera: behind the player, unless `fixed` takes it over.
@@ -1692,6 +1700,7 @@ impl World {
             low: None,
             water: Default::default(),
             vault: None,
+            pass: Default::default(),
         });
     }
 
@@ -1832,6 +1841,7 @@ impl World {
         let at = feet + Vec3::Y * (0.9 + HOVER);
         (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
         w.velocity = Vec3::ZERO;
+        w.pass = Default::default();
         (w.climbing, w.loose, w.stagger.1) = (None, (0.0, Vec3::ZERO), 0.0);
         self.physics.colliders[w.collider].set_enabled(false);
         let body = &mut self.physics.bodies[w.body];
@@ -2046,6 +2056,7 @@ impl World {
             // it looks about from its collider, which otherwise follows only at the next step
             self.physics.colliders[w.collider].set_position(middle);
             (w.fall, w.speed, w.grounded, w.climbing) = (0.0, 0.0, false, None);
+            w.pass = Default::default();
         } else if !body.is_fixed() {
             body.set_position(to, true);
             body.set_linvel(Vec3::ZERO, true);
@@ -2459,7 +2470,10 @@ impl World {
         camera.pitch = (camera.pitch + input.look).clamp(-1.2, 0.6);
         let forward = Vec3::new(camera.yaw.sin(), 0.0, camera.yaw.cos());
         let right = Vec3::new(-forward.z, 0.0, forward.x);
-        self.wish = Vec3::ZERO;
+        // known before anybody moves: others make way for it
+        let asked = forward * input.forward + right * input.right;
+        let player = self.walker("player").filter(|w| !w.held);
+        self.wish = player.map_or(Vec3::ZERO, |w| w.steer.go + asked);
         for i in 0..self.walkers.len() {
             let w = &mut self.walkers[i];
             if w.held {
@@ -2468,12 +2482,12 @@ impl World {
             let mut order = w.steer;
             w.steer.jump = false;
             if w.name == "player" {
-                order.go += forward * input.forward + right * input.right;
+                order.go += asked;
                 order.run |= input.run;
                 order.jump |= input.jump;
                 order.dive |= input.dive;
-                self.wish = order.go;
             }
+            let order = self.pass_by(i, order);
             self.advance(i, order);
         }
     }
@@ -3132,6 +3146,7 @@ impl World {
             "ragdoll" | "lain" | "strained" | "apart" | "asked" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
+            "passing" => return self.walker(thing).map(|w| self.passing(&w.name).map_or(0.0, |p| p.how as u8 as f32 + 1.0)),
             "seen" => return found.and_then(|i| self.seen_value(i)),
             "climbing" => return self.walker(thing).map(|w| (w.climbing.is_some() || self.on_ladder(&w.name).is_some()) as u8 as f32),
             "vaulting" => return self.walker(thing).map(|w| w.vault.map_or(0.0, |v| v.how as u8 as f32 + 1.0)),

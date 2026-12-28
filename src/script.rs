@@ -983,7 +983,7 @@ fn value_of(world: &World, cost: &Option<Stats>, warned: &BTreeMap<&str, u32>, n
             "warnings.clip" | "warnings.through" | "warnings.stuck" | "warnings.posed" | "warnings.upright"
             | "warnings.run_through" | "warnings.body" | "warnings.pop" | "warnings.float" | "warnings.waded"
             | "warnings.trapped" | "warnings.fell" | "warnings.slide" | "warnings.snap" | "warnings.sunk"
-            | "warnings.held" | "warnings.wall",
+            | "warnings.held" | "warnings.wall" | "warnings.doorway",
             _,
         ) => Some(warned.get(&name[9..]).copied().unwrap_or(0) as f32),
         _ => world.value(name),

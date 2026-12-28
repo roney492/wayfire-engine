@@ -50,6 +50,9 @@ const PATIENCE: f32 = 8.0;
 const NEARER: f32 = 0.25;
 const ROAM: f32 = 2.0;
 const LOST: f32 = 45.0;
+/// Nobody stands in a doorway for this many seconds, going no further than so many metres.
+const IN_DOORWAY: u64 = 240;
+const STANDS: f32 = 0.25;
 /// Ground steeper than this, in degrees, is not stood upright on: whoever is, for this many
 /// seconds, is told.
 const STEEP: f32 = 42.0;
@@ -75,6 +78,8 @@ struct Going {
 pub(crate) struct Watch {
     solids: Solids,
     going: HashMap<String, Going>,
+    /// Where each walker has stood, and since which frame.
+    stood: HashMap<String, (Vec3, u64)>,
     /// Since which frame each walker has been upright on a steep face.
     upright: HashMap<String, u64>,
     /// Where the player was when they last got anywhere, and the frames they have tried since, by way.
@@ -101,6 +106,7 @@ impl Watch {
         let mut out = Vec::new();
         if world.paused {
             self.going.clear();
+            self.stood.clear();
             self.upright.clear();
             self.tried = [0; 4];
             // what a menu loads or resets is not seen to happen
@@ -113,6 +119,7 @@ impl Watch {
             out.push(("posed", format!("bones={posed} limit={}", crate::render::POSABLE)));
         }
         self.stuck(world, &mut out);
+        self.doorway(world, &mut out);
         self.upright(world, &mut out);
         self.trapped(world, &mut out);
         self.fell(world, &mut out);
@@ -218,6 +225,23 @@ impl Watch {
                     person.name, at.x, at.y, at.z, to.x, to.z,
                     if near.is_empty() { "nothing".into() } else { near.join(",") },
                 )));
+            }
+        }
+    }
+
+    /// Whoever stands in a doorway, where nobody gets past them. The player stands where they like.
+    fn doorway(&mut self, world: &World, out: &mut Vec<Warning>) {
+        for person in world.people() {
+            let (at, since) = *self.stood.entry(person.name.into()).or_insert((person.feet, world.frame));
+            let up = !person.held && !person.climbing && !person.swimming && world.tumbling(person.name).is_none();
+            if !up || person.name == "player" || person.feet.distance(at) > STANDS {
+                self.stood.insert(person.name.into(), (person.feet, world.frame));
+            } else if world.frame == since + IN_DOORWAY
+                && !world.allowed("doorway", person.name)
+                && world.doorway_at(person.feet).is_some()
+                && self.told.insert(("doorway", person.name.into(), format!("{:.0},{:.0}", at.x, at.z)))
+            {
+                out.push(("doorway", format!("a={} at={:.1},{:.1},{:.1} seconds={}", person.name, at.x, at.y, at.z, IN_DOORWAY / 60)));
             }
         }
     }

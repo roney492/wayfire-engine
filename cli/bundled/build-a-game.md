@@ -191,6 +191,13 @@ world.on_step(|world| {
 - `steer(name, Steer { go, run, face, jump, dive })` holds until the next call. A `go` of length 1 or more is full
   pace; `steer` alone does no path finding: walkers go straight and slide round what they meet (`world.ways` finds routes). `jump` is taken once, and
   only from the ground. Steering `"player"` adds to the controls.
+- Say where a walker is going, `Steer { go, to: Some(goal), .. }`, and they get by people by themselves: round whoever
+  is in the way from a few steps off, and one at a time through a doorway. Go on steering them for their goal meanwhile,
+  and plan a path of theirs again while they go `Round` somebody: they are off it, and its next corner may be behind a wall.
+  Whoever stands about makes room for one who cannot get by and moves out of a doorway, unless `stays: true`, which one
+  who fights, works at something or is in somebody's arms wants. `passing(name)` says whom, and whether they go `Round`
+  them, `GivesWay` or are `Blocked`: have them nod, say "after you" or ask to be let by. `doorway_at(feet)` tells
+  whether a place to stand is in a doorway. A walker that is `set_light` does none of it.
 - `move_thing(name, pose)` and `remove_thing(name)` act on the first thing of that name, walkers included,
   and say whether there was one. A walker's feet go to `pose` and it faces the way `pose` is turned.
   `thing_pose(name)` reads it back. The ground stays. A fixed thing that has

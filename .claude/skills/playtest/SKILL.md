@@ -97,14 +97,14 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `expect z > 149` | `==` `!=` `<` `<=` `>` `>=`; `==` may be left out: `expect grounded true` |
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
-thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `door.there` (1, or 0
+thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `anna.passing` (how she gets by somebody now: 1 goes round, 2 gives way, 3 is held up, 0 nobody), `door.there` (1, or 0
 once removed), `door.swung` (degrees from shut), `door.locked`, `shower.drops` (in the air from a spray), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain`, `snow`, `overcast`, `wet`,
 `snowed` (lying) and `flash` (the weather as drawn, 0 to 1), `player.soak`, `player.line`, `player.top` and `player.legs`
 (how wet their clothes are and up to where, and the snow on them), `anna.hair` and `anna.trail` (metres
 their hair has swung from where it lies, and how much of that is behind them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
-`camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.posed`,
+`camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.doorway`, `warnings.posed`,
 `warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame; `warnings.wall`: something of one on their feet is over 3 cm in a wall; `warnings.sunk`: a sole of one on their feet is over 2 cm under the ground, floor or step as drawn), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
@@ -175,6 +175,9 @@ done frames=490 expects=6 failed=0 warnings=0 state=18a8c73ef96e185d
   `Look::Foliage`, 0.7 to 2.5 m high. `add_thicket` keeps people out; `allow("waded", name)` for what is meant.
 - `warn frame=N kind=stuck a=anna at=x,y,z to=x,z near=bo,crate0 seconds=8`: a walker whose `Steer.to` says
   where they mean to be has got no nearer in 8 s and gone no more than 2 m, or no nearer at all in 45 s.
+- `warn frame=N kind=doorway a=anna at=x,y,z seconds=4`: somebody other than the player has stood in a doorway for 4 s.
+  The engine moves whoever stands there out of it, so it is one who is told to stay (`Steer::stays`) or for whom there
+  is no room anywhere. `allow("doorway", name)` for a guard, whom the engine then leaves there.
 - `warn frame=N kind=posed bones=4000 limit=3840`: more bones are posed (`Skin::bend`) than the card takes, and
   the characters past that are drawn at rest. Told once.
 - `warn frame=N kind=trapped a=player at=x,y,z`: the player has tried all four ways for a second each and is

@@ -9,8 +9,11 @@
 //! `car.speed`, `car.rpm`, `car.gear`, `car.occupied`, `car.riders`, `car.boot`, `car.health`,
 //! `car.lights`, `car.brake`, `car.reversing`, `car.horn`, `car.door_fl` (`fr`, `rl`, `rr`,
 //! `back`), `car.wheels`, `car.skid`, `car.road`, `car.facing` and `car.x`.
+//!
+//! `World::add_bike` adds the same on two wheels: see `bike.rs`.
 
 pub(super) mod model;
+mod bike;
 mod crash;
 mod damage;
 pub(crate) mod keep;
@@ -22,14 +25,13 @@ use rapier3d::glamx::Mat3;
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 
 use super::*;
+pub use bike::{Astride, Bike, Thrown};
 pub use crash::CarCrash;
 use model::{BASE, HELM, HELM_LEAN, HELM_RADIUS, RIDE, SEAT, TRACK, WHEEL};
 
 /// The length of a spring with nothing on it, and how far it can be pressed or drawn from there.
 const REST: f32 = 0.35;
 const TRAVEL: f32 = 0.25;
-/// How much the four springs are pressed at rest by the car's own weight.
-const SAG: f32 = 0.102;
 const GEARS: [f32; 5] = [3.6, 2.2, 1.5, 1.15, 0.9];
 const REVERSE: f32 = 3.4;
 const FINAL: f32 = 4.6;
@@ -37,8 +39,52 @@ const IDLE: f32 = 800.0;
 const REDLINE: f32 = 6000.0;
 /// Seconds that a change of gear takes.
 const SHIFT: f32 = 0.25;
-/// Where the wheels are: front left, front right, rear left, rear right.
-const WHEELS: [[f32; 2]; 4] = [[TRACK, BASE], [-TRACK, BASE], [TRACK, -BASE], [-TRACK, -BASE]];
+
+/// What sets a bike apart from a car: in all else they are one thing. Lengths are from the middle of the
+/// body, `RIDE` above the ground.
+struct Form {
+    /// It has two wheels: it leans, is got onto and not into, and can fall over.
+    two: bool,
+    wheel: f32,
+    /// Where the wheels are: front left, front right, rear left, rear right.
+    wheels: [[f32; 2]; 4],
+    /// How hard the springs are, and how much the four are pressed at rest by its own weight.
+    stiff: f32,
+    sag: f32,
+    /// Half as wide and as long as it is met.
+    half: Vec2,
+    hulls: fn() -> [Vec<Vec3>; 2],
+    skirt: [Vec3; 2],
+    /// Where its weight is, and how hard a kilogram of it is to turn.
+    weight: Vec3,
+    inertia: Vec3,
+    /// How much the air holds it back.
+    drag: f32,
+    /// Where the motor breathes, and how high the mouth of one who sits in it is.
+    intake: Vec3,
+    mouth: f32,
+    /// Where the headlights shine from.
+    lamp: Vec3,
+}
+
+static CAR: Form = Form {
+    two: false,
+    wheel: WHEEL,
+    wheels: [[TRACK, BASE], [-TRACK, BASE], [TRACK, -BASE], [-TRACK, -BASE]],
+    stiff: 24.0,
+    sag: 0.102,
+    half: Vec2::new(0.96, 2.2),
+    hulls,
+    skirt: keep::SKIRT,
+    // as a box its size, its weight low so that it does not roll over
+    weight: Vec3::new(0.0, -0.32, 0.05),
+    inertia: Vec3::new(1.6, 1.75, 0.75),
+    drag: 1.8,
+    // behind the grille and as high as the bonnet
+    intake: Vec3::new(0.0, 1.1 - RIDE, 1.8),
+    mouth: 1.62 - RIDE,
+    lamp: Vec3::new(0.0, 1.05 - RIDE, 2.4),
+};
 /// The lamps that light: which, what the lit copy is called, whose lens it copies and its colour.
 const LIT: [(usize, &str, &str, [f32; 3]); 4] = [
     (0, "beams", "lamp_head", [1.0, 0.95, 0.8]),
@@ -97,6 +143,9 @@ pub struct CarState {
     /// Whether the horn is sounding, and the headlights on.
     pub horn: bool,
     pub lights: bool,
+    /// For a bike: how far it leans, radians, to the left positive, and whether it lies on its side.
+    pub lean: f32,
+    pub down: bool,
 }
 
 /// Where somebody sits who is in a car, for a game that poses them.
@@ -155,6 +204,10 @@ pub(crate) struct Cars {
     sounds: Vec<(String, std::sync::Arc<[f32]>)>,
     /// The smoke in the air, and whether there has been any.
     smoke: Vec<damage::Puff>,
+    /// Who came off a bike in the last step.
+    thrown: Vec<Thrown>,
+    /// The meshes that all bikes are drawn from: what each is called, and what of a bike it is.
+    bike: Vec<(String, usize, Part)>,
 }
 
 #[derive(Clone, Copy)]
@@ -167,11 +220,15 @@ enum Part {
     Door(usize),
     /// Lamps alight, shown only while they are: head, tail, brake and reverse.
     Lamp(usize),
+    /// Of a bike: what turns with its bars, and what it rests on with nobody on it.
+    Fork,
+    Stand,
 }
 
 struct Driven {
     name: String,
     spec: Car,
+    form: &'static Form,
     body: RigidBodyHandle,
     control: DynamicRayCastVehicleController,
     parts: Vec<(String, Part)>,
@@ -221,6 +278,16 @@ struct Driven {
     still: f32,
     /// Seconds since the camera was last turned by hand.
     looked: f32,
+    /// A bike's lean, to the left positive, whether it lies on its side, and what throwing those it struck
+    /// took off its pace this step.
+    lean: f32,
+    down: bool,
+    knock: f32,
+    /// What of its last blows its rider still feels, for a bike.
+    jar: f32,
+    /// Nothing of it was heard after the last step; and it is left out of this one, as at `at_rest`.
+    quiet: bool,
+    idle: bool,
 }
 
 struct Rider {
@@ -316,17 +383,8 @@ fn seat_at(k: usize) -> Vec3 {
     Vec3::new(side * SEAT.x, SEAT.y, SEAT.z - if k < 2 { 0.0 } else { 0.78 })
 }
 
-fn beside(k: usize) -> Vec3 {
-    let side = if k % 2 == 0 { 1.0 } else { -1.0 };
-    Vec3::new(side * 1.6, 0.0, if k < 2 { -0.5 } else { -1.3 })
-}
-
-/// Where the motor breathes, behind the grille and as high as the bonnet, in the car's own terms; and
-/// seconds after it has been under water before it goes again.
-const INTAKE: Vec3 = Vec3::new(0.0, 1.1 - RIDE, 1.8);
+/// Seconds after the motor has been under water before it goes again.
 const DRIES: f32 = 3.0;
-/// How high over the ground under the car the mouth of one who sits in it is.
-const MOUTH: f32 = 1.62;
 
 /// The two solids of the car: the body with its bumpers cut up under, and the cabin on it.
 fn hulls() -> [Vec<Vec3>; 2] {
@@ -350,15 +408,30 @@ fn yaw_of(rotation: Quat) -> f32 {
 }
 
 impl Driven {
+    /// Where one stands to get in by door `k`, or onto a bike from that side.
+    fn beside(&self, k: usize) -> Vec3 {
+        if self.form.two { bike::beside(k) } else { Vec3::new(side(k) * 1.6, 0.0, if k < 2 { -0.5 } else { -1.3 }) }
+    }
+
+    /// Left standing, with nobody in it and nothing about it going on: it costs nothing until that ends.
+    fn at_rest(&self) -> bool {
+        let shut = self.doors == [0.0; 5] && self.held_open == [false; 5] && self.boot_time == 0.0;
+        let dark = self.lights.unwrap_or(false) == self.lamps[0] && self.lamps[2..] == [false; 2];
+        self.quiet && self.parked.is_some() && shut && dark && !self.drive.horn && self.boot.is_empty() && self.seats.iter().all(Option::is_none)
+    }
+
     /// Where a part is in the body now.
     fn local(&self, part: Part) -> Mat4 {
+        if self.form.two {
+            return self.bike_local(part);
+        }
         match part {
-            Part::Still => Mat4::IDENTITY,
+            Part::Still | Part::Fork | Part::Stand => Mat4::IDENTITY,
             Part::Wheel(w) => {
                 let wheel = &self.control.wheels()[w];
                 let at = wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length;
                 // a car nobody has stepped yet stands on its springs
-                let at = if wheel.raycast_info().suspension_length == 0.0 { at - Vec3::Y * (REST - SAG) } else { at };
+                let at = if wheel.raycast_info().suspension_length == 0.0 { at - Vec3::Y * (REST - self.form.sag) } else { at };
                 Mat4::from_rotation_translation(Quat::from_rotation_y(wheel.steering) * Quat::from_rotation_x(wheel.rotation), at)
             }
             Part::Helm => Mat4::from_translation(HELM - Vec3::Y * RIDE)
@@ -386,36 +459,29 @@ impl World {
         self.cars.list.iter().map(|c| self.physics.bodies[c.body].translation()).collect()
     }
 
-    /// A car standing with its wheels on `feet`, its nose the way of `yaw` (zero is +Z). Its parts
-    /// are things named `name`, `name_door_fl`, `name_wheel_rr` and so on; `remove_thing(name)`
-    /// takes all of it away, and `move_thing(name, ..)` moves it, by the middle of its body.
-    pub fn add_car(&mut self, name: &str, car: Car, feet: Vec3, yaw: f32) {
-        if self.things.iter().any(|t| t.name == name) {
-            return self.mistake(format!("add_car {name}: there is a thing of that name already"));
-        }
+    /// The body of a car or a bike on its springs, with nothing yet to be seen of it.
+    fn on_wheels(&mut self, name: &str, car: Car, form: &'static Form, feet: Vec3, yaw: f32) -> Driven {
         let id = self.name_id(name) as u128;
         let at = Pose::from_parts(feet + Vec3::Y * (RIDE + 0.02), Quat::from_rotation_y(yaw));
-        // as a box its size, its weight low so that it does not roll over
-        let inertia = Vec3::new(1.6, 1.75, 0.75) * car.mass;
         let body = RigidBodyBuilder::dynamic()
             .pose(at)
             .ccd_enabled(true)
             .can_sleep(false)
             .angular_damping(0.5)
-            .additional_mass_properties(MassProperties::new(Vec3::new(0.0, -0.32, 0.05), car.mass, inertia));
+            .additional_mass_properties(MassProperties::new(form.weight, car.mass, form.inertia * car.mass));
         let body = self.physics.insert_body(body);
-        for hull in hulls() {
+        for hull in (form.hulls)() {
             let shape = SharedShape::convex_hull(&hull).expect("a car's solids are solid");
             let collider = ColliderBuilder::new(shape).density(0.0).friction(0.3).restitution(0.05).user_data(id);
             // loose, so that bushes let it in
             self.physics.insert_collider(collider.collision_groups(loose_groups()), Some(body));
         }
-        self.physics.insert_collider(keep::skirt().user_data(id), Some(body));
+        self.physics.insert_collider(keep::skirt(form).user_data(id), Some(body));
 
         let mut control = DynamicRayCastVehicleController::new(body);
         (control.index_up_axis, control.index_forward_axis) = (1, 2);
         let tuning = WheelTuning {
-            suspension_stiffness: 24.0,
+            suspension_stiffness: form.stiff,
             suspension_compression: 3.0,
             suspension_damping: 4.6,
             max_suspension_travel: TRAVEL,
@@ -423,17 +489,15 @@ impl World {
             friction_slip: 1.2,
             max_suspension_force: car.mass * 20.0,
         };
-        let high = WHEEL - RIDE + REST - SAG;
-        for [x, z] in WHEELS {
-            control.add_wheel(Vec3::new(x, high, z), -Vec3::Y, -Vec3::X, REST, WHEEL, &tuning);
+        let high = form.wheel - RIDE + REST - form.sag;
+        for [x, z] in form.wheels {
+            control.add_wheel(Vec3::new(x, high, z), -Vec3::Y, -Vec3::X, REST, form.wheel, &tuning);
         }
 
-        // what the head, tail, brake and reverse lamps give off alight
-        let alight = [[2.6, 2.4, 1.9], [0.45, 0.012, 0.008], [3.0, 0.08, 0.04], [1.5, 1.6, 1.7]]
-            .map(|glow| self.add_surface(Surface { glow, ..Default::default() }));
-        let mut car = Driven {
+        Driven {
             name: name.into(),
             spec: car,
+            form,
             body,
             control,
             parts: Vec::new(),
@@ -467,8 +531,27 @@ impl World {
             parked: None,
             still: 0.0,
             looked: 0.0,
-        };
-        let color = car.spec.color;
+            lean: 0.0,
+            down: false,
+            knock: 0.0,
+            jar: 0.0,
+            quiet: false,
+            idle: false,
+        }
+    }
+
+    /// A car standing with its wheels on `feet`, its nose the way of `yaw` (zero is +Z). Its parts
+    /// are things named `name`, `name_door_fl`, `name_wheel_rr` and so on; `remove_thing(name)`
+    /// takes all of it away, and `move_thing(name, ..)` moves it, by the middle of its body.
+    pub fn add_car(&mut self, name: &str, car: Car, feet: Vec3, yaw: f32) {
+        if self.things.iter().any(|t| t.name == name) {
+            return self.mistake(format!("add_car {name}: there is a thing of that name already"));
+        }
+        // what the head, tail, brake and reverse lamps give off alight
+        let alight = [[2.6, 2.4, 1.9], [0.45, 0.012, 0.008], [3.0, 0.08, 0.04], [1.5, 1.6, 1.7]]
+            .map(|glow| self.add_surface(Surface { glow, ..Default::default() }));
+        let mut car = self.on_wheels(name, car, &CAR, feet, yaw);
+        let (color, body) = (car.spec.color, car.body);
         let mut add = |world: &mut World, suffix: &str, mut mesh: Mesh, look: Look, part: Part| {
             let thing = if suffix.is_empty() { car.name.clone() } else { format!("{}_{suffix}", car.name) };
             // what is measured from the ground is put about the middle of the body
@@ -539,7 +622,7 @@ impl World {
             add(self, suffix, mesh, Look::Plain, Part::Lamp(k));
         }
         self.cars.list.push(car);
-        self.car_sounds_named(name);
+        self.car_sounds_named(name, false);
         self.car_smoke_ready();
     }
 
@@ -577,6 +660,8 @@ impl World {
             health: car.health,
             horn: car.drive.horn,
             lights: car.lamps[0],
+            lean: car.lean,
+            down: car.down,
         })
     }
 
@@ -599,7 +684,9 @@ impl World {
     /// Whether the mouth of this walker is under water, swimming or sat in a car.
     pub fn mouth_under(&self, walker: &str) -> bool {
         if let Some((i, k)) = self.sat(walker) {
-            let mouth = self.physics.bodies[self.cars.list[i].body].position() * seat_at(k).with_y(MOUTH - RIDE);
+            let car = &self.cars.list[i];
+            let seat = if car.form.two { bike::SADDLE } else { seat_at(k) };
+            let mouth = self.physics.bodies[car.body].position() * seat.with_y(car.form.mouth);
             return self.water_level().is_some_and(|level| mouth.y < level);
         }
         self.swimming(walker).is_some_and(|s| s.under)
@@ -620,6 +707,9 @@ impl World {
         let (i, k) = self.sat(walker)?;
         let car = &self.cars.list[i];
         car.seats[k].as_ref().filter(|r| r.seated())?;
+        if car.form.two {
+            return self.astride(walker).map(|on| on.seat(-car.steer));
+        }
         let pose = self.physics.bodies[car.body].position();
         let low = Vec3::Y * RIDE;
         let lean = Quat::from_rotation_x(HELM_LEAN);
@@ -644,7 +734,7 @@ impl World {
         let feet = self.feet_of(w);
         let near = self.cars.list.iter().filter(|c| c.seats[0].is_none()).filter_map(|c| {
             let at = self.physics.bodies[c.body].position().inverse_transform_point(feet);
-            let off = Vec2::new((at.x.abs() - 0.96).max(0.0), (at.z.abs() - 2.2).max(0.0)).length();
+            let off = Vec2::new((at.x.abs() - c.form.half.x).max(0.0), (at.z.abs() - c.form.half.y).max(0.0)).length();
             // (a door that stands open has them stand further off)
             let reach = if c.held_open.contains(&true) { 1.5 } else { 1.1 };
             (off < reach && at.y.abs() < 2.2).then_some((c, off))
@@ -657,7 +747,7 @@ impl World {
     pub fn door_near(&self, walker: &str) -> Option<(&str, &'static str, bool)> {
         let w = self.walker(walker).filter(|w| !w.held)?;
         let feet = self.feet_of(w);
-        let doors = self.cars.list.iter().flat_map(|c| {
+        let doors = self.cars.list.iter().filter(|c| !c.form.two).flat_map(|c| {
             let at = self.physics.bodies[c.body].position().inverse_transform_point(feet);
             (0..5).filter(move |_| at.y.abs() < 2.2).map(move |d| {
                 let middle = match model::DOORS.get(d) {
@@ -678,7 +768,7 @@ impl World {
     /// Put a walker at the wheel. They step to the door, it opens and they sit down: from then
     /// they are out of sight until the game poses them by `seat`.
     pub fn get_in(&mut self, car: &str, walker: &str) -> bool {
-        let Some(i) = self.car_index(car) else { return false };
+        let Some(i) = self.car_index(car).filter(|&i| !self.cars.list[i].down) else { return false };
         if !self.board(i, 0, walker) {
             return false;
         }
@@ -689,11 +779,13 @@ impl World {
     /// Put a walker in the free seat beside or behind the driver's whose door is nearest them. False
     /// with none free.
     pub fn ride(&mut self, car: &str, walker: &str) -> bool {
-        let Some(i) = self.car_index(car) else { return false };
+        // ponytail: a bike takes nobody but its rider; a second would want a place and a pose of their own
+        let Some(i) = self.car_index(car).filter(|&i| !self.cars.list[i].form.two) else { return false };
         let Some(from) = self.walker(walker).map(|w| self.feet_of(w)) else { return false };
         let pose = *self.physics.bodies[self.cars.list[i].body].position();
         let free = (1..4).filter(|&k| self.cars.list[i].seats[k].is_none());
-        let nearest = free.min_by(|&a, &b| from.distance(pose * beside(a)).total_cmp(&from.distance(pose * beside(b))));
+        let off = |k: usize| from.distance(pose * self.cars.list[i].beside(k));
+        let nearest = free.min_by(|&a, &b| off(a).total_cmp(&off(b)));
         nearest.is_some_and(|k| self.board(i, k, walker))
     }
 
@@ -724,11 +816,13 @@ impl World {
         let Some(rider) = car.seats[k].as_ref().filter(|r| !r.seated()) else { return };
         let (name, from, time, door) = (rider.walker.clone(), rider.from, rider.time, rider.door);
         let pose = *self.physics.bodies[car.body].position();
-        if time < BOARD {
+        let two = car.form.two;
+        // (nothing has to open for one who gets on a bike)
+        if time < if two { STEP_TO } else { BOARD } {
             let feet = from.lerp(self.stepped(i, door), (time / STEP_TO).min(1.0));
-            // turned to face the car
-            let side = if door % 2 == 0 { 1.0 } else { -1.0 };
-            return self.hold_at(&name, feet, wrapped(yaw_of(pose.rotation) - side * PI / 2.0));
+            // turned to face the car, or the way the bike does
+            let turned = if two { 0.0 } else { side(door) * PI / 2.0 };
+            return self.hold_at(&name, feet, wrapped(yaw_of(pose.rotation) - turned));
         }
         let local = self.walker_thing(&name).map_or(Mat4::IDENTITY, |t| std::mem::replace(&mut t.local, Mat4::from_scale(Vec3::ZERO)));
         if let Some(rider) = &mut self.cars.list[i].seats[k] {
@@ -759,7 +853,8 @@ impl World {
     /// Hold a car door open, or let it shut: `"fl"`, `"fr"`, `"rl"`, `"rr"` or `"back"`. A door
     /// opens by itself for whoever gets in or out by it. False for no such car or door.
     pub fn open_door(&mut self, car: &str, door: &str, open: bool) -> bool {
-        let (Some(i), Some(door)) = (self.car_index(car), DOOR_NAMES.iter().position(|&d| d == door)) else { return false };
+        let Some(i) = self.car_index(car).filter(|&i| !self.cars.list[i].form.two) else { return false };
+        let Some(door) = DOOR_NAMES.iter().position(|&d| d == door) else { return false };
         self.cars.list[i].held_open[door] = open;
         true
     }
@@ -783,7 +878,7 @@ impl World {
         self.cars.list.iter().filter(|c| c.lamps[0]).map(|c| {
             let pose = *self.physics.bodies[c.body].position();
             let ahead = pose.rotation * Vec3::Z;
-            (pose * Vec3::new(0.0, 1.05 - RIDE, 2.4), Vec2::new(ahead.x, ahead.z).normalize_or(Vec2::Y))
+            (pose * c.tilt() * c.form.lamp, Vec2::new(ahead.x, ahead.z).normalize_or(Vec2::Y))
         })
     }
 
@@ -796,7 +891,7 @@ impl World {
         car.lamps = [head, head, driven && car.braking, car.rpm > 0.0 && car.gear < 0];
         car.boot_time = (car.boot_time - DT).max(0.0);
         let mut heard = Vec::new();
-        for (door, open) in car.doors.iter_mut().enumerate() {
+        for (door, open) in car.doors.iter_mut().enumerate().filter(|_| !car.form.two) {
             let by_it = |r: &Rider| r.door == door && (!r.seated() || r.out.is_some() || r.haul.is_some() || r.stood() > 0.0);
             let used = car.seats.iter().flatten().any(by_it) || (door == 4 && car.boot_time > 0.0);
             let was = *open;
@@ -820,7 +915,7 @@ impl World {
 
     fn spot_out(&self, i: usize, k: usize) -> Vec3 {
         let pose = *self.physics.bodies[self.cars.list[i].body].position();
-        let own = beside(k);
+        let own = self.cars.list[i].beside(k);
         let room = [[own.x, own.z], [-own.x, own.z], [0.0, -3.0], [0.0, 3.0]].into_iter().find_map(|[x, z]| {
             let beside = pose * Vec3::new(x, 0.0, z);
             let floor = self.floor_below(beside + Vec3::Y * 1.0).or_else(|| self.height_at(beside.x, beside.z))?;
@@ -838,7 +933,8 @@ impl World {
         }
         let feet = self.alight_spot(i, k).unwrap_or_else(|| self.spot_out(i, k));
         let yaw = yaw_of(*self.physics.bodies[self.cars.list[i].body].rotation());
-        self.put_out(i, k, feet, wrapped(yaw + side(k) * PI / 2.0));
+        let turned = if self.cars.list[i].form.two { 0.0 } else { side(k) * PI / 2.0 };
+        self.put_out(i, k, feet, wrapped(yaw + turned));
     }
 
     /// Seat `k` empties, and who was in it stands at `feet` facing `yaw`.
@@ -856,7 +952,8 @@ impl World {
     /// room to stand on it.
     fn by_door(&self, i: usize, k: usize, out: f32) -> Option<Vec3> {
         let pose = *self.physics.bodies[self.cars.list[i].body].position();
-        let by = pose * Vec3::new(side(k) * out, 0.0, seat_at(k).z);
+        let two = self.cars.list[i].form.two;
+        let by = pose * Vec3::new(side(k) * out, 0.0, if two { bike::beside(k).z } else { seat_at(k).z });
         let floor = self.floor_below(by + Vec3::Y).or_else(|| self.height_at(by.x, by.z))?;
         let feet = Vec3::new(by.x, floor + 0.02, by.z);
         ((floor - by.y).abs() < 2.0 && self.room_at(feet, 0.3)).then_some(feet)
@@ -867,6 +964,9 @@ impl World {
     fn sat_at(&self, i: usize, k: usize) -> (Vec3, f32, f32) {
         let car = &self.cars.list[i];
         let pose = *self.physics.bodies[car.body].position();
+        if car.form.two {
+            return self.sat_astride(i);
+        }
         let seat = seat_at(k) - Vec3::Y * RIDE;
         let sat = (pose * seat, 0.0, 0.0);
         let Some(rider) = car.seats[k].as_ref() else { return sat };
@@ -894,13 +994,18 @@ impl World {
 
     /// Where one stands to get in by `door`.
     fn stepped(&self, i: usize, door: usize) -> Vec3 {
-        let spot = *self.physics.bodies[self.cars.list[i].body].position() * beside(door);
+        let car = &self.cars.list[i];
+        let spot = *self.physics.bodies[car.body].position() * car.beside(door);
         let floor = self.floor_below(spot + Vec3::Y).or_else(|| self.height_at(spot.x, spot.z)).unwrap_or(spot.y - RIDE);
         Vec3::new(spot.x, floor + 0.02, spot.z)
     }
 
     /// Where one comes out of seat `k` onto their feet: as far from the car as there is room for.
     fn alight_spot(&self, i: usize, k: usize) -> Option<Vec3> {
+        if self.cars.list[i].form.two {
+            // on the side it leans to on its stand, if there is room
+            return [0, 1].into_iter().find_map(|k| self.by_door(i, k, bike::beside(k).x.abs()));
+        }
         [DRAGGED_TO, TAKE_HOLD].into_iter().find_map(|out| self.by_door(i, k, out))
     }
 
@@ -913,7 +1018,7 @@ impl World {
     /// Where one stands outside to take hold of somebody sat in a car, by that one's own door, and
     /// the way they face there. None if they are not in one or there is no room to stand.
     pub fn at_their_door(&self, walker: &str) -> Option<(Vec3, f32)> {
-        let (i, k) = self.sat(walker)?;
+        let (i, k) = self.sat(walker).filter(|&(i, _)| !self.cars.list[i].form.two)?;
         let yaw = yaw_of(*self.physics.bodies[self.cars.list[i].body].rotation());
         Some((self.by_door(i, k, TAKE_HOLD)?, wrapped(yaw - side(k) * PI / 2.0)))
     }
@@ -1044,7 +1149,7 @@ impl World {
     /// Put a loose thing in a car's boot, out of somebody's hands if it is in them. Only a thing no
     /// bigger than can be carried, and never a walker nor anything with bones.
     pub fn load_boot(&mut self, car: &str, thing: &str) -> bool {
-        let Some(i) = self.car_index(car) else { return false };
+        let Some(i) = self.car_index(car).filter(|&i| !self.cars.list[i].form.two) else { return false };
         let Some(t) = self.things.iter().find(|t| t.name == thing) else { return false };
         let body = t.body;
         let living = !self.meshes[t.mesh].pulled.is_empty() || self.walkers.iter().any(|w| w.body == body);
@@ -1146,7 +1251,7 @@ impl World {
 
     fn unpark(&mut self, i: usize) {
         let car = &mut self.cars.list[i];
-        car.still = 0.0;
+        (car.still, car.idle) = (0.0, false);
         if car.parked.take().is_some() {
             self.physics.bodies[car.body].set_body_type(RigidBodyType::Dynamic, true);
         }
@@ -1174,17 +1279,36 @@ impl World {
             return;
         }
         let Some(name) = self.car_near("player").map(String::from) else { return };
-        let Some(i) = self.car_index(&name) else { return };
-        let pose = *self.physics.bodies[self.cars.list[i].body].position();
-        if (pose.rotation * Vec3::Y).y < 0.35 {
-            self.unpark(i);
-            let body = &mut self.physics.bodies[self.cars.list[i].body];
-            body.set_position(Pose::from_parts(pose.translation + Vec3::Y * 0.9, Quat::from_rotation_y(yaw_of(pose.rotation))), true);
-            body.set_linvel(Vec3::ZERO, true);
-            body.set_angvel(Vec3::ZERO, true);
-        } else {
+        if !self.set_upright(&name) {
             self.get_in(&name, "player");
         }
+    }
+
+    /// Stand a car or a bike that lies on its side or roof on its wheels, facing much as it did. False
+    /// for one that stands, and for no such car.
+    pub fn set_upright(&mut self, name: &str) -> bool {
+        let Some(i) = self.car_index(name) else { return false };
+        let pose = *self.physics.bodies[self.cars.list[i].body].position();
+        if (pose.rotation * Vec3::Y).y > 0.6 && !self.cars.list[i].down {
+            return false;
+        }
+        // the nose, or if it points up or down, what the roof points along
+        let ahead = pose.rotation * Vec3::Z;
+        let ahead = if ahead.x.hypot(ahead.z) > 0.5 { ahead } else { pose.rotation * Vec3::Y };
+        self.unpark(i);
+        let mut to = pose.translation + Vec3::Y * 1.2;
+        if self.cars.list[i].form.two {
+            self.laid(i, false);
+            // over the middle of where it lay
+            let middle = pose * Vec3::new(0.0, 0.5 - RIDE, 0.0);
+            let floor = self.floor_below(middle + Vec3::Y * 0.6).or_else(|| self.height_at(middle.x, middle.z));
+            to = middle.with_y(floor.map_or(to.y, |floor| floor + RIDE + 0.02));
+        }
+        let body = &mut self.physics.bodies[self.cars.list[i].body];
+        body.set_position(Pose::from_parts(to, Quat::from_rotation_y(ahead.x.atan2(ahead.z))), true);
+        body.set_linvel(Vec3::ZERO, true);
+        body.set_angvel(Vec3::ZERO, true);
+        true
     }
 
     /// Before the physics step: what is asked of each car is turned into forces.
@@ -1200,10 +1324,14 @@ impl World {
         }
         self.cars.hits.clear();
         self.cars.crashes.clear();
+        self.cars.thrown.clear();
         for i in 0..self.cars.list.len() {
+            self.cars.list[i].idle = self.cars.list[i].at_rest();
             self.drive_one(i, input);
-            self.break_ahead(i);
-            self.crash(i);
+            if !self.cars.list[i].idle {
+                self.break_ahead(i);
+                self.crash(i);
+            }
         }
     }
 
@@ -1216,9 +1344,11 @@ impl World {
     /// people and animals are told of, and loose things fly.
     fn crash(&mut self, i: usize) {
         let car = &self.cars.list[i];
-        let (name, body, mass) = (car.name.clone(), car.body, car.spec.mass);
-        let kept = self.run_into(&name, body, mass, Vec2::new(0.96, 2.2), [-1.4, 1.4]);
-        self.cars.list[i].was.1 *= kept;
+        let (name, body, mass, half) = (car.name.clone(), car.body, car.spec.mass, car.form.half);
+        let kept = self.run_into(&name, body, mass, half, [-1.4, 1.4]);
+        let car = &mut self.cars.list[i];
+        car.knock = (1.0 - kept) * car.was.1.length();
+        car.was.1 *= kept;
     }
 
     /// The same for anything `half` as wide and long that meets what has its middle between `tops`, from
@@ -1282,7 +1412,7 @@ impl World {
                 self.cars.hits.push(CarHit { car: name.into(), what: w.name.clone(), at: middle, way: velocity, speed, throw });
             }
         }
-        for thing in &self.things {
+        for (k, thing) in self.things.iter().enumerate() {
             let other = &self.physics.bodies[thing.body];
             if other.is_fixed() || thing.body == body || self.is_boat(thing.body) || self.flung.iter().any(|f| f.body == thing.body) || self.walkers.iter().any(|w| w.body == thing.body) || self.hinges.iter().any(|h| h.body == thing.body) {
                 continue;
@@ -1294,7 +1424,7 @@ impl World {
             // a long one is met at its nose and not at its middle
             let lies = Mat3::from_quat(pose.rotation.inverse() * collider.position().rotation);
             let round = lies.x_axis.abs() * half.x + lies.y_axis.abs() * half.y + lies.z_axis.abs() * half.z;
-            if !collider.is_enabled() || !reaches(middle, round) {
+            if !collider.is_enabled() || !reaches(middle, round) || self.is_car_part(k) {
                 continue;
             }
             let speed = closing(middle, other.linvel());
@@ -1311,6 +1441,10 @@ impl World {
         }
         // what is loose is thrown: the game moves what it holds itself, as an animal
         for hit in self.cars.hits.clone().iter().filter(|h| h.car == name) {
+            // a bike goes over, whoever is on it
+            if let Some(k) = self.car_index(&hit.what).filter(|&k| self.cars.list[k].form.two) {
+                self.lay_over(k, velocity);
+            }
             let Some(thing) = self.things.iter().find(|t| t.name == hit.what) else { continue };
             let other = &mut self.physics.bodies[thing.body];
             if other.is_dynamic() && other.mass() < 0.4 * mass && !self.hands.holds_body(thing.body) {
@@ -1384,6 +1518,10 @@ impl World {
                 return;
             }
             self.unpark(i);
+            self.settle_down(i);
+        }
+        if self.cars.list[i].down {
+            return self.lies(i, drive.horn);
         }
         let footing: [(f32, f32, bool); 4] = std::array::from_fn(|w| {
             let contact = self.cars.list[i].control.wheels()[w].raycast_info();
@@ -1395,15 +1533,16 @@ impl World {
         let level = self.water_level();
         let car = &mut self.cars.list[i];
         car.drive = drive;
-        let intake = (self.physics.bodies[car.body].position() * INTAKE).y;
+        let intake = (self.physics.bodies[car.body].position() * car.form.intake).y;
         car.drowned = if level.is_some_and(|level| intake < level) { DRIES } else { (car.drowned - DT).max(0.0) };
         let body = &mut self.physics.bodies[car.body];
         let velocity = body.linvel();
         let speed = velocity.dot(*body.rotation() * Vec3::Z);
         let mass = car.spec.mass;
 
-        // the faster it goes, the less the wheels turn
-        let most = 0.6 / (1.0 + speed.abs() / 11.0);
+        // the faster it goes, the less the wheels turn: a bike's no more than it can lean to
+        let two = car.form.two;
+        let most = if two { bike::most_steer(speed, footing.iter().map(|f| f.0).sum::<f32>() / 4.0) } else { 0.6 / (1.0 + speed.abs() / 11.0) };
         car.steer += (-drive.steer * most - car.steer).clamp(-2.0 * DT, 2.0 * DT);
 
         // against the way it goes, the pedal brakes
@@ -1414,7 +1553,8 @@ impl World {
             (car.gear, car.shifting) = (if pedal < 0.0 { -1 } else { 1 }, SHIFT);
         }
         let ratio = |gear: i8| if gear < 0 { REVERSE } else { GEARS[gear as usize - 1] };
-        let turns = |gear: i8| speed.abs() / WHEEL * ratio(gear) * FINAL * 60.0 / TAU;
+        let wheel = car.form.wheel;
+        let turns = |gear: i8| speed.abs() / wheel * ratio(gear) * FINAL * 60.0 / TAU;
         car.shifting = (car.shifting - DT).max(0.0);
         if car.gear > 0 && car.shifting == 0.0 {
             if turns(car.gear) > 4600.0 && car.gear < 5 && power > 0.0 {
@@ -1427,13 +1567,15 @@ impl World {
         // the clutch slips at a walk, so the revs rise with the pedal; with nobody in it, it is off
         let running = car.health > 0.0 && car.drowned == 0.0 && (car.seats[0].as_ref().is_some_and(|d| d.seated()) || car.asked != Drive::default());
         car.braking = braking > 0.0 || (drive.handbrake && running);
-        let revs = if running { road.max(IDLE + power * 1600.0).min(REDLINE) } else { 0.0 };
+        // (a bike is walked back on its rider's feet, and slowly)
+        let walked = two && car.gear < 0;
+        let revs = if running { road.max(IDLE + if walked { 0.0 } else { power * 1600.0 }).min(REDLINE) } else { 0.0 };
         car.rpm += (revs - car.rpm) * 0.2;
         car.load = power;
         let curve = (1.0 - ((car.rpm - 3400.0) / 5200.0).powi(2)).max(0.5);
-        let mut force = if car.shifting > 0.0 || road >= REDLINE { 0.0 } else { car.spec.torque * curve * ratio(car.gear) * FINAL * 0.85 / WHEEL * power };
+        let mut force = if car.shifting > 0.0 || road >= REDLINE { 0.0 } else { car.spec.torque * curve * ratio(car.gear) * FINAL * 0.85 / wheel * power };
         if car.gear < 0 {
-            force *= -0.6;
+            force *= if walked && speed < -1.0 { 0.0 } else { -0.6 };
         }
         // hurt, it pulls less; badly hurt, it misses as well; with nothing left it does not go
         let misses = car.health < 0.35 && (frame / 14).wrapping_mul(2654435761) % 100 < 30;
@@ -1452,7 +1594,7 @@ impl World {
             wheel.steering = if w < 2 { car.steer } else { 0.0 };
             (wheel.engine_force, wheel.brake) = (force / 4.0, brake);
             // one that is flat grips badly
-            let grip = if wheel.radius < WHEEL { grip * 0.45 } else { grip };
+            let grip = if wheel.radius < car.form.wheel { grip * 0.45 } else { grip };
             (wheel.friction_slip, wheel.side_friction_stiffness) = (grip, 1.0);
             if drive.handbrake && w >= 2 {
                 // the back wheels lock, and slide
@@ -1461,7 +1603,7 @@ impl World {
             }
         }
         // the air and the ground hold it back
-        let resist = (1.8 * velocity.length_squared() + rolling * 0.25 * mass * 9.81 * if down > 0.0 { 1.0 } else { 0.0 }) * DT;
+        let resist = (car.form.drag * velocity.length_squared() + rolling * 0.25 * mass * 9.81 * if down > 0.0 { 1.0 } else { 0.0 }) * DT;
         body.apply_impulse(-velocity.normalize_or_zero() * resist.min(velocity.length() * mass * 0.5), true);
 
         // the wheels stand on what never moves, and on nothing else
@@ -1480,6 +1622,9 @@ impl World {
     pub(super) fn cars_after(&mut self, input: &Input) {
         for i in 0..self.cars.list.len() {
             let car = &mut self.cars.list[i];
+            if car.idle {
+                continue;
+            }
             let body = &self.physics.bodies[car.body];
             let (pose, velocity, turning) = (*body.position(), body.linvel(), body.angvel().length());
             let ahead = pose.rotation * Vec3::Z;
@@ -1512,6 +1657,9 @@ impl World {
                     (car.speed, car.skid, car.rpm) = (0.0, 0.0, 0.0);
                 }
             }
+            if car.form.two {
+                self.leaned(i, moved);
+            }
             for k in 0..4 {
                 let car = &mut self.cars.list[i];
                 let Some(rider) = &mut car.seats[k] else { continue };
@@ -1534,7 +1682,7 @@ impl World {
                 }
                 // the door comes open, and they step out
                 if rider.leaving && car.speed.abs() < 0.6 {
-                    let out = rider.out.unwrap_or(0.0) + DT;
+                    let out = rider.out.unwrap_or(if car.form.two { ALIGHT } else { 0.0 }) + DT;
                     (rider.out, rider.door) = (Some(out), k);
                     if out >= ALIGHT + CLIMB {
                         self.leave(i, k);
@@ -1546,6 +1694,9 @@ impl World {
             self.carry_boot(i);
         }
         for i in 0..self.cars.list.len() {
+            if self.cars.list[i].idle {
+                continue;
+            }
             self.doors_and_lights(i);
             self.keep_off_doors(i);
             self.car_harm(i);
@@ -1557,10 +1708,11 @@ impl World {
     }
 
     fn place_parts(&mut self) {
-        for car in &self.cars.list {
+        for car in self.cars.list.iter().filter(|c| !c.idle) {
             for thing in self.things.iter_mut().filter(|t| t.body == car.body) {
                 if let Some(&(_, part)) = car.parts.iter().find(|p| p.0 == thing.name) {
                     thing.local = car.local(part);
+                    thing.hidden = car.form.two && !car.shown(part);
                 }
             }
         }
@@ -1592,6 +1744,8 @@ impl World {
             "skid" => car.skid,
             "steer" => car.steer.to_degrees(),
             "parked" => car.parked.is_some() as u8 as f32,
+            "lean" => car.lean.to_degrees(),
+            "down" => car.down as u8 as f32,
             "road" => {
                 let at = self.physics.bodies[car.body].translation();
                 self.terrain.as_ref().is_some_and(|t| t.road_under(at.x, at.z).is_some()) as u8 as f32

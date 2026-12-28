@@ -52,7 +52,7 @@ pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
 pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
-pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
+pub use car::{Astride, Bike, Car, CarCrash, CarHit, CarState, Drive, Seat, Thrown};
 mod ragdoll;
 mod tumble;
 pub use tumble::{Sent, Tumble};

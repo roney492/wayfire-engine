@@ -44,17 +44,7 @@ impl World {
     pub fn repair_car(&mut self, name: &str) -> bool {
         let Some(i) = self.car_index(name) else { return false };
         self.cars.list[i].health = 1.0;
-        let body = &mut self.physics.bodies[self.cars.list[i].body];
-        let pose = *body.position();
-        if (pose.rotation * Vec3::Y).y < 0.6 {
-            // the nose, or if it points up or down, what the roof points along
-            let ahead = pose.rotation * Vec3::Z;
-            let ahead = if ahead.x.hypot(ahead.z) > 0.5 { ahead } else { pose.rotation * Vec3::Y };
-            let upright = Quat::from_rotation_y(ahead.x.atan2(ahead.z));
-            body.set_position(Pose::from_parts(pose.translation + Vec3::Y * 1.2, upright), true);
-            body.set_linvel(Vec3::ZERO, true);
-            body.set_angvel(Vec3::ZERO, true);
-        }
+        self.set_upright(name);
         if self.flat_tyres(name) != [false; 4] {
             self.set_flat_tyres(name, [false; 4]);
         }
@@ -69,11 +59,14 @@ impl World {
         let mut met = None;
         for car in &self.cars.list {
             let body = self.physics.bodies[car.body].position();
-            for wheel in car.control.wheels() {
+            // (a bike's four are two that are seen)
+            let (each, thick) = if car.form.two { (2, 0.06) } else { (1, 0.16) };
+            for wheel in car.control.wheels().iter().step_by(each) {
                 let at = wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length;
+                let at = if car.form.two { at.with_x(0.0) } else { at };
                 // a short cylinder lying across the car
-                let lying = *body * Pose::from_parts(at, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
-                if let Some(hit) = Cylinder::new(0.16, wheel.radius).cast_ray_and_get_normal(&lying, ray, far, true) {
+                let lying = *body * car.tilt() * Pose::from_parts(at, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+                if let Some(hit) = Cylinder::new(thick, wheel.radius).cast_ray_and_get_normal(&lying, ray, far, true) {
                     far = hit.time_of_impact;
                     met = Some((car.name.clone(), far, hit.normal));
                 }
@@ -99,8 +92,10 @@ impl World {
         let local = self.physics.bodies[car.body].position().inverse_transform_point(at);
         let off = |wheel: &rapier3d::control::Wheel| (wheel.chassis_connection_point_cs - Vec3::Y * wheel.raycast_info().suspension_length).distance(local);
         let (w, _) = car.control.wheels().iter().map(off).enumerate().filter(|&(_, d)| d < 0.6).min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let two = car.form.two;
         let mut flat = self.flat_tyres(name);
         flat[w] = true;
+        flat[w ^ 1] |= two;
         self.set_flat_tyres(name, flat);
         Some(w)
     }
@@ -109,8 +104,9 @@ impl World {
     pub fn flat_tyres(&self, name: &str) -> [bool; 4] {
         let mut flat = [false; 4];
         if let Some(i) = self.car_index(name) {
-            for (flat, wheel) in flat.iter_mut().zip(self.cars.list[i].control.wheels()) {
-                *flat = wheel.radius < WHEEL;
+            let car = &self.cars.list[i];
+            for (flat, wheel) in flat.iter_mut().zip(car.control.wheels()) {
+                *flat = wheel.radius < car.form.wheel;
             }
         }
         flat
@@ -119,8 +115,9 @@ impl World {
     /// The same put back, as from a saved game.
     pub fn set_flat_tyres(&mut self, name: &str, flat: [bool; 4]) {
         let Some(i) = self.car_index(name) else { return };
-        for (wheel, flat) in self.cars.list[i].control.wheels_mut().iter_mut().zip(flat) {
-            wheel.radius = if flat { WHEEL - 0.08 } else { WHEEL };
+        let car = &mut self.cars.list[i];
+        for (wheel, flat) in car.control.wheels_mut().iter_mut().zip(flat) {
+            wheel.radius = car.form.wheel * if flat { 0.81 } else { 1.0 };
         }
         // one left standing is frozen where it was: let it down
         self.unpark(i);
@@ -144,7 +141,8 @@ impl World {
             .map(|h| (pose.inverse_transform_point(h.at), (h.speed - 6.0) * 0.006))
             .collect();
         for (at, harm) in soft {
-            self.hurt(i, at.clamp(Vec3::new(-0.9, -0.2, -2.2), Vec3::new(0.9, 0.35, 2.2)), harm);
+            let half = self.cars.list[i].form.half;
+            self.hurt(i, at.clamp(Vec3::new(0.06 - half.x, -0.2, -half.y), Vec3::new(half.x - 0.06, 0.35, half.y)), harm);
         }
     }
 
@@ -170,7 +168,7 @@ impl World {
         hardest.map_or_else(
             || {
                 let from = (body.rotation().inverse() * -car.push).normalize_or(Vec3::Z);
-                let out = (0.96 / from.x.abs().max(1e-3)).min(2.2 / from.z.abs().max(1e-3)).min(0.8 / from.y.abs().max(1e-3));
+                let out = (car.form.half.x / from.x.abs().max(1e-3)).min(car.form.half.y / from.z.abs().max(1e-3)).min(0.8 / from.y.abs().max(1e-3));
                 from * out
             },
             |h| h.1,
@@ -184,6 +182,10 @@ impl World {
         }
         let car = &mut self.cars.list[i];
         car.health = (car.health - harm).max(0.0);
+        // ponytail: a bike shows no dents, as all of them are drawn from the same meshes; a copy of them for one that is hurt would
+        if car.form.two {
+            return;
+        }
         let parts: Vec<(usize, Mat4, String)> = car
             .parts
             .iter()
@@ -261,7 +263,8 @@ impl World {
             let every = 2 + (car.health * 24.0) as u64;
             if car.health < 0.55 && (car.rpm > 0.0 || car.health < 0.25) && frame % every == 0 {
                 let pose = self.physics.bodies[car.body].position();
-                let at = pose * Vec3::new((rough(Vec3::splat(frame as f32)) - 0.5) * 0.9, 0.45, 1.5);
+                let aside = rough(Vec3::splat(frame as f32)) - 0.5;
+                let at = pose * if car.form.two { Vec3::new(aside * 0.2, 0.65 - RIDE, 0.08) } else { Vec3::new(aside * 0.9, 0.45, 1.5) };
                 born.push(Puff { at, age: 0.0, own: rough(Vec3::splat(frame as f32 + 0.5)) });
             }
         }

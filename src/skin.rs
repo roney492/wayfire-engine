@@ -333,12 +333,18 @@ impl Skin {
         let Some(mut past) = world.jointed(name, moves, !arms) else { return };
         if arms {
             let off = self.by.inverse();
-            let asked: Vec<Mat4> = asked.iter().map(|&m| m * off).collect();
+            let mut asked: Vec<Mat4> = asked.iter().map(|&m| m * off).collect();
             let mut on: Vec<Mat4> = moves.iter().map(|&m| m * off).collect();
+            // out of the rest of them first, and the hands are asked to be where that has them: no joint
+            // goes too far to get there
+            let posed = on.clone();
+            world.keep_off_itself(name, self, &mut on);
+            for ((asked, was), now) in asked.iter_mut().zip(&posed).zip(&on).filter(|((_, was), now)| was != now) {
+                *asked = *now * was.inverse() * *asked;
+            }
             let mut swung = world.elbows_swung(name);
             past = past.max(self.ease_arms(&asked, &mut on, &mut swung));
             world.elbows_have_swung(name, swung.unwrap_or_default());
-            world.keep_off_itself(name, self, &mut on);
             moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * self.by);
         }
         world.held_to_limits(name, past, before);

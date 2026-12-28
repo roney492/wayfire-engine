@@ -22,6 +22,8 @@ const KEPT: f32 = 0.95;
 const SWUNG: f32 = 0.12;
 /// And the most in all: further would be through the body.
 const ROUND: f32 = 1.3;
+/// But a knee is a hinge: of one on their feet it goes no further round than a hip turns it.
+const KNEE: f32 = 0.35;
 /// The most a hand or a foot is lifted about what it is on in a frame, in metres.
 const LIFT: f32 = 0.05;
 /// And the most in all, of one who climbs.
@@ -130,6 +132,8 @@ struct Arm {
     bones: [usize; 3],
     /// The skin of each part.
     skin: [Vec<Point>; 3],
+    /// Whether it is a leg: it hangs from under the waist.
+    leg: bool,
 }
 
 impl Flesh {
@@ -183,6 +187,7 @@ impl Flesh {
                     part: part.clone(),
                     joints: bones.map(rest),
                     bones,
+                    leg: parent(bones[0]).is_none_or(|b| !over[b][0]),
                     skin: [1, 2, 3].map(|k| of(&|b| part[b] == k)),
                 })
                 .collect(),
@@ -277,6 +282,7 @@ impl World {
         let (swung, lifts, turns) = if kept.before.is_some() { (SWUNG, LIFT, TURN) } else { (TAU, MOVED, TAU) };
         // one who climbs keeps hold: the body comes off the ground sooner than a hand off its hold
         let most = if self.climbing(name).is_some() { HELD } else { MOVED };
+        let knees = if self.climbing(name).is_some() { ROUND } else { KNEE };
         let mut done = kept.before.clone().filter(|d| d.limbs.len() == flesh.limbs.len()).unwrap_or(nothing);
         done.body *= KEPT;
         done.turns = done.turns.map(|turn| Quat::IDENTITY.slerp(turn, KEPT));
@@ -362,23 +368,30 @@ impl World {
                         *turned_by = turn;
                         let wrist = hold.map_or(to + *lifted, |h| to + (h - end) + turn * (end - h));
                         let along = (wrist - from).normalize_or(Vec3::NEG_Y);
+                        let mut pole = Vec3::ZERO;
                         let (bent, stop) = stand::reaches(from, wrist, long, {
                             // an elbow or a knee is swung round no quicker than one is
                             let given = (was - from).reject_from_normalized(along);
                             let wanted = (out - from).reject_from_normalized(along);
                             let round = given.cross(wanted).dot(along).atan2(given.dot(wanted));
                             let round = [round - TAU, round, round + TAU].into_iter().min_by(|a, b| (a - before).abs().total_cmp(&(b - before).abs()));
-                            *swung_by = round.unwrap_or(before).clamp(before - swung, before + swung).clamp(-ROUND, ROUND);
-                            Quat::from_axis_angle(along, *swung_by) * given
+                            *swung_by = round.unwrap_or(before).clamp(before - swung, before + swung);
+                            let most = if limb.leg { knees } else { ROUND };
+                            *swung_by = swung_by.clamp(-most, most);
+                            pole = Quat::from_axis_angle(along, *swung_by) * given;
+                            pole
                         });
                         let own = |k: usize| begun[limb.bones[k]];
                         let at = |k: usize| own(k).transform_point3(limb.joints[k]);
                         let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
-                        let takes = [
-                            about(at(0), from, swung(at(1) - at(0), bent - from)),
-                            about(at(1), bent, swung(at(2) - at(1), stop - bent)),
-                            about(at(2), stop, turn),
-                        ];
+                        let joints = [at(0), at(1), at(2)];
+                        let off = (joints[1] - joints[0]).reject_from_normalized((joints[2] - joints[0]).normalize_or(Vec3::NEG_Y));
+                        // a kneecap goes with its knee; an all but straight leg has none to follow
+                        let [upper, lower] = match limb.leg && off.length() > 0.01 {
+                            true => stand::hinged(joints, [from, bent, stop], [off, pole]),
+                            false => [swung(joints[1] - joints[0], bent - from), swung(joints[2] - joints[1], stop - bent)],
+                        };
+                        let takes = [about(joints[0], from, upper), about(joints[1], bent, lower), about(joints[2], stop, turn)];
                         for (b, &part) in limb.part.iter().enumerate().filter(|(_, part)| **part > 0) {
                             now[b] = takes[part as usize - 1] * begun[b];
                         }

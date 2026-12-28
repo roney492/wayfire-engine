@@ -36,6 +36,13 @@ const SNAPS: f32 = 0.45;
 const AHEAD: usize = 12;
 const REACH: f32 = 0.4;
 
+/// A knee less than this share of its leg off the line from the hip to the ankle points nowhere of its
+/// own: it goes the way the foot does.
+const TELLS: f32 = 0.08;
+/// How far a shin leans over its foot, from how it stands on it at rest, in radians: forwards, back and
+/// to a side. A foot is laid along what is under it no further than that, and stands on its edge.
+const ANKLE: [f32; 3] = [0.62, 0.9, 0.35];
+
 /// `t` of the way from `low` to `high`, 0 to 1, slow at either end.
 fn smooth(low: f32, high: f32, t: f32) -> f32 {
     let t = ((t - low) / (high - low)).clamp(0.0, 1.0);
@@ -59,6 +66,11 @@ pub struct Leg {
     /// Which of them are furthest left, right, back and front, and how high the lowest is.
     ends: [usize; 4],
     floor: f32,
+    /// Which way the foot points at rest, which way the shin goes up from it, and whether the knee bends
+    /// that way (1) or the other (-1).
+    ahead: Vec3,
+    shin: Vec3,
+    bends: f32,
 }
 
 impl Leg {
@@ -107,7 +119,27 @@ impl Leg {
         // the ends of what is walked on, not of a toe cap over it
         let ends = [Vec3::NEG_X, Vec3::X, Vec3::Z, Vec3::NEG_Z].map(|way| furthest(&sole, way - Vec3::Y * 2.0).unwrap_or(0));
         let joints = bones.map(|b| skin.bones[b].rest);
-        Some(Leg { part, joints, bones, sole, ends, floor })
+        let middle = sole.iter().map(|p| p.0).sum::<Vec3>() / sole.len() as f32 - joints[2];
+        let ahead = Vec3::new(middle.x, 0.0, middle.z).normalize_or_zero();
+        let off = (joints[1] - joints[0]).reject_from((joints[2] - joints[0]).normalize_or(Vec3::NEG_Y));
+        let bends = if off.dot(ahead) < -0.02 * joints[0].distance(joints[2]) { -1.0 } else { 1.0 };
+        let shin = (joints[1] - joints[2]).normalize_or(Vec3::Y);
+        Some(Leg { part, joints, bones, sole, ends, floor, ahead, shin, bends })
+    }
+
+    /// `foot`, how the foot is turned from rest, brought back to where an ankle lets it be under a shin
+    /// that goes up along `up`; `share` of the way.
+    fn ankled(&self, foot: Quat, up: Vec3, share: f32) -> Quat {
+        let side = self.ahead.cross(Vec3::Y);
+        let parts = |v: Vec3| (v.dot(self.ahead).atan2(v.y), v.dot(side).clamp(-1.0, 1.0).asin());
+        let lean = (foot.inverse() * up).normalize_or(Vec3::Y);
+        let ((ahead, aside), at_rest) = (parts(lean), parts(self.shin));
+        let to = ((ahead - at_rest.0).clamp(-ANKLE[1], ANKLE[0]) + at_rest.0, (aside - at_rest.1).clamp(-ANKLE[2], ANKLE[2]) + at_rest.1);
+        if share <= 0.0 || self.ahead == Vec3::ZERO || (to.0 - ahead).abs() + (to.1 - aside).abs() < 1e-5 {
+            return foot;
+        }
+        let held = (self.ahead * to.0.sin() + Vec3::Y * to.0.cos()) * to.1.cos() + side * to.1.sin();
+        foot * Quat::IDENTITY.slerp(Quat::from_rotation_arc(held.normalize(), lean), share)
     }
 }
 
@@ -137,6 +169,19 @@ pub(super) fn reaches(hip: Vec3, to: Vec3, (upper, lower): (f32, f32), pole: Vec
     let near = (upper * upper - lower * lower + far * far) / (2.0 * far);
     let aside = (pole - along * pole.dot(along)).normalize_or_zero();
     (hip + along * near + aside * (upper * upper - near * near).max(0.0).sqrt(), hip + along * far)
+}
+
+/// How the upper and the lower part of a limb are turned as its root, joint and end go from `was` to
+/// `now`, with the joint on the side of the first pole and then of the second: the hinge between them
+/// goes along, so that a kneecap is still where its knee bends.
+pub(super) fn hinged(was: [Vec3; 3], now: [Vec3; 3], [from, to]: [Vec3; 2]) -> [Quat; 2] {
+    let frame = |part: Vec3, [root, _, end]: [Vec3; 3], pole: Vec3| {
+        let up = -part.normalize_or(Vec3::NEG_Y);
+        let hinge = (end - root).cross(pole);
+        let hinge = hinge.reject_from_normalized(up).try_normalize().unwrap_or_else(|| up.any_orthonormal_vector());
+        Quat::from_mat3(&Mat3::from_cols(hinge, up, hinge.cross(up)))
+    };
+    [0, 1].map(|k| (frame(now[k + 1] - now[k], now, to) * frame(was[k + 1] - was[k], was, from).inverse()).normalize())
 }
 
 /// How far a foot is held from where its pose has it, in metres, before they step on to the other; and
@@ -313,6 +358,10 @@ impl World {
             if let Some(l) = last {
                 turn = l.turn.slerp(turn, (TURNS / l.turn.angle_between(turn).max(1e-4)).min(1.0));
             }
+            // no further than its ankle goes under the shin as that was last seen
+            let shin = last.map_or(into * world[leg.bones[1]], |l| Mat4::from_quat(l.shown[1])).transform_vector3(leg.shin);
+            let foot = Quat::from_mat4(&world[leg.bones[2]]).normalize();
+            turn = (leg.ankled(turn * foot, at.transform_vector3(shin).normalize_or(up), stands) * foot.inverse()).normalize();
             // what the lower part pulls does not turn with the foot
             let turned = sole.iter().zip(&leg.sole).map(|(&p, (_, by, w))| {
                 let foot: f32 = (0..4).filter(|&k| leg.part[by[k]] == 3).map(|k| w[k]).sum();
@@ -352,16 +401,17 @@ impl World {
             let from = hip + body;
             let long = (hip.distance(knee), knee.distance(ankle));
             // the knee keeps to the side it is on, and goes the way the foot points when it is on neither
-            let middle = leg.sole.iter().map(|p| p.0).sum::<Vec3>() / leg.sole.len() as f32 - leg.joints[2];
-            let ahead = Quat::from_mat4(&world[leg.bones[2]]) * Vec3::new(middle.x, 0.0, middle.z).normalize_or_zero();
-            let line = hip + (ankle - hip) * ((knee - hip).dot(ankle - hip) / (ankle - hip).length_squared().max(1e-6));
+            let off = (knee - hip).reject_from_normalized((ankle - hip).normalize_or(Vec3::NEG_Y));
+            let ahead = Quat::from_mat4(&world[leg.bones[2]]) * leg.ahead * leg.bends;
+            let tells = TELLS * (long.0 + long.1);
+            let moved = smooth(0.0, 0.03, (by - lift).abs());
+            let pole = off + ahead * (0.01 + (tells - off.length()).max(0.0) * moved);
             // out of reach it stays over its place, or it would slide
             let to = ankle + Vec3::Y * by;
             let aside = Vec2::new(to.x - from.x, to.z - from.z).length();
             let lowest = from.y - ((long.0 + long.1).powi(2) - aside * aside).max(0.0).sqrt();
-            let (bent, end) = reaches(from, Vec3::new(to.x, to.y.max(lowest), to.z), long, knee - line + ahead * 0.01);
-            let swung = |a: Vec3, b: Vec3| Quat::from_rotation_arc(a.normalize_or(Vec3::NEG_Y), b.normalize_or(Vec3::NEG_Y));
-            ([swung(knee - hip, bent - from), swung(ankle - knee, end - bent)], bent, end)
+            let (bent, end) = reaches(from, Vec3::new(to.x, to.y.max(lowest), to.z), long, pole);
+            (hinged([hip, knee, ankle], [from, bent, end], [pole; 2]), bent, end)
         };
         let still = Quat::from_mat4(&into);
         let mut shown = Vec::with_capacity(legs.len());
@@ -584,6 +634,43 @@ mod tests {
                             assert!(end.distance(joint(&moves, k + 1)) < 0.002, "a joint comes apart: {what}");
                         }
                     }
+                }
+            }
+        }
+    }
+
+    /// Stood on a hillside whichever way they face, straight up or a little bent: no ankle goes further than one
+    /// does, every knee points where its foot does, both boots are on the ground and neither is in it.
+    #[test]
+    fn on_a_steep_slope_ankles_and_knees_go_no_further_than_they_do() {
+        for degrees in [0.0f32, 20.0, 35.0, 45.0] {
+            let mut world = World::new();
+            let rise = degrees.to_radians().tan();
+            // (painted, or ground as steep as that is drawn broken)
+            world.set_terrain(Terrain::from_fn(32, 2.0, move |_, z| rise * z).painted(|_, _| [0.5; 3]));
+            let (skin, legs) = legged(&mut world);
+            for (turned, bent) in (0..8).flat_map(|turn| [0.0, 0.3].map(|bent| (turn as f32 * std::f32::consts::FRAC_PI_4, bent))) {
+                let name = format!("{turned} {bent}");
+                let at = Mat4::from_rotation_y(turned);
+                let leg = [Quat::from_rotation_x(bent), Quat::from_rotation_x(-2.0 * bent), Quat::from_rotation_x(bent)];
+                let turns: Vec<Quat> = [Quat::IDENTITY].into_iter().chain(leg).chain(leg).collect();
+                let mut moves = Vec::new();
+                for _ in 0..60 {
+                    world.step(&Input::default());
+                    moves = posed(&skin, Vec3::NEG_Y * 0.83 * (1.0 - bent.cos()), &turns);
+                    world.put_feet_down(&name, &legs, at, &mut moves);
+                }
+                let what = format!("{degrees} degrees, turned {turned:.2}, bent {bent}");
+                let deep = deep(&world, &skin, &legs, at, &moves, 0.0);
+                assert!(deep.iter().all(|&d| d < 0.015 && d > -0.03), "{what}: {deep:.3?} in the ground");
+                for leg in &legs {
+                    let [hip, knee, ankle] = [0, 1, 2].map(|k| moves[leg.bones[k]].transform_point3(leg.joints[k]));
+                    let lean = Quat::from_mat4(&moves[leg.bones[2]]).inverse() * (knee - ankle).normalize();
+                    let (ahead, aside) = ((-lean.z).atan2(lean.y), lean.x.asin());
+                    assert!(ahead < ANKLE[0] + 0.1 && ahead > -ANKLE[1] - 0.1 && aside.abs() < ANKLE[2] + 0.1, "{what}: an ankle bends {ahead:.2} ahead and {aside:.2} aside");
+                    let off = (knee - hip).reject_from_normalized((ankle - hip).normalize());
+                    let way = Vec2::new(off.x, off.z);
+                    assert!(off.length() < 0.03 || way.angle_to(Vec2::NEG_Y).abs() < 0.5, "{what}: a knee points along {way}");
                 }
             }
         }

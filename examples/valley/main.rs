@@ -186,7 +186,7 @@ fn props(world: &mut World, assets: &Path, home: Vec3) {
     }
 }
 
-const CREDIT: &str = "Made with \u{2665} by Roney Dsilva";
+const CREDIT: &str = "Made by Roney Dsilva";
 
 /// The folder that holds `assets` and `textures`, and whether it is a download's: beside the program
 /// if they are there, else this one in the source.

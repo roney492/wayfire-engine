@@ -14,7 +14,7 @@ FILETYPE 0x1
       VALUE "CompanyName", "Roney Dsilva"
       VALUE "FileDescription", "Wayfire Engine, by Roney Dsilva"
       VALUE "FileVersion", "0.3.0"
-      VALUE "LegalCopyright", "Made with ♥ by Roney Dsilva"
+      VALUE "LegalCopyright", "Made by Roney Dsilva"
       VALUE "ProductName", "Wayfire Engine by Roney Dsilva"
       VALUE "ProductVersion", "0.3.0"
     }

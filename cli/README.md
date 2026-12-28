@@ -15,4 +15,4 @@ A game it makes builds the engine, which on Linux needs the ALSA and udev header
 Ready-built programs for Windows and Linux are under
 [Releases](https://github.com/roney492/wayfire-engine/releases).
 
-Made with ♥ by Roney Dsilva. Apache-2.0.
+Made by Roney Dsilva. Apache-2.0.

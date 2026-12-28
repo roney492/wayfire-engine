@@ -1412,6 +1412,12 @@ fn vs_water(in: In) -> Out {
     return out;
 }
 
+// A lid leaves its depth behind and nothing else: the water under it is then not drawn.
+@fragment
+fn fs_lid() -> Targets {
+    return Targets(vec4f(0.0), 0u);
+}
+
 // Only what the surface adds to what lies under it: the mirrored sky and banks, the light and dark
 // of ripples, glints and foam, and at the shore the damp of the sand. The colour comes already
 // weighted by how much it covers.

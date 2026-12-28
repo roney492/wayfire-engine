@@ -9,6 +9,7 @@ text script with no window and answers in text.
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
 - `src/world/crag.rs` steep ground broken into rock, drawn, solid and in heights; `src/world/climb.rs` going up it hand over hand; `src/world/clear.rs` bodies out of it
 - `src/world/swim.rs` walkers out of their depth, and divers
+- `src/world/boat.rs` boats: floated at eight points of the hull, rowed or driven, and who sits in them
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
 - `src/world/tumble.rs` staggering, and falling and sliding off one's feet
 - `src/world/pass.rs` people getting by one another: round, giving way, out of doorways

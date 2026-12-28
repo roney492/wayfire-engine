@@ -26,6 +26,7 @@ mod cable;
 pub use cable::{Cable, Post};
 pub use apart::{Meant, Posed};
 pub use birds::{Bird, Birds, Deed, Did, Habit, Place, Spot};
+mod boat;
 mod car;
 mod clear;
 mod climb;
@@ -50,6 +51,7 @@ pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
 pub(crate) use car::keep::is_skirt;
+pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Car, CarCrash, CarHit, CarState, Drive, Seat};
 mod ragdoll;
 mod tumble;
@@ -466,12 +468,15 @@ pub enum Look {
     Sheer = 12,
     /// The same, but added to what is behind it and hiding none of it: a ray of light, a beam, a glow.
     Shine = 13,
+    /// Drawn as nothing, but the water behind it is not either: laid over a boat's open top, it keeps the
+    /// river out of what is lower than the river. For a batch. It casts no shadow, and `look` sees past it.
+    Lid = 14,
 }
 
 impl Look {
     /// Seen through, and drawn after all that is not.
     pub(crate) fn clear(self) -> bool {
-        matches!(self, Look::Glass | Look::Falls)
+        matches!(self, Look::Glass | Look::Falls | Look::Lid)
     }
 
     /// Mixed over what is behind it by how solid it is.
@@ -1147,6 +1152,7 @@ pub struct World {
     /// What is held or worn and must be kept out of everything: kept.rs.
     pub(crate) kept: kept::Kept,
     cars: car::Cars,
+    boats: boat::Boats,
     /// What shots have done: damage.rs.
     harm: damage::Harm,
     /// Things the game moves by hand that are off their feet for now.
@@ -2371,6 +2377,7 @@ impl World {
             self.remove_car(self.things[at].body);
             return true;
         }
+        self.remove_boat(self.things[at].body);
         let thing = self.things.remove(at);
         if !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
@@ -2654,6 +2661,7 @@ impl World {
             self.work_stores();
             self.float();
             self.drive_cars(&input);
+            self.work_boats(&input);
             self.limbs_over();
             self.physics.step();
             self.tumbles();
@@ -2663,6 +2671,7 @@ impl World {
             self.keep_in_range();
             self.cars_after(&input);
             self.hang_cables();
+            self.boats_after(&input);
             self.raise_camera();
             self.check_clips();
             self.find_hits();
@@ -3281,6 +3290,9 @@ impl World {
         if let Some(car) = self.riding("player").and_then(|c| self.car(c)) {
             return Some(car.at.translation + Vec3::Y * (self.camera.height + 0.7));
         }
+        if let Some(boat) = self.in_boat("player").and_then(|b| self.boat(b)) {
+            return Some(boat.at.translation + Vec3::Y * (self.camera.height + 1.0));
+        }
         Some(self.physics.bodies[player.body].translation() + Vec3::Y * (self.camera.height + player.water.eye))
     }
 
@@ -3461,7 +3473,7 @@ impl World {
         }
         let (thing, axis) = name.split_once('.').unwrap_or(("player", name));
         let found = self.things.iter().position(|t| t.name == thing);
-        if let Some(value) = self.car_value(thing, axis).or_else(|| self.cable_value(thing, axis)) {
+        if let Some(value) = self.car_value(thing, axis).or_else(|| self.cable_value(thing, axis)).or_else(|| self.boat_value(thing, axis)) {
             return Some(value);
         }
         match axis {

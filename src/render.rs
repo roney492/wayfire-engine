@@ -245,6 +245,7 @@ pub(crate) struct Sampled {
     skinned: wgpu::RenderPipeline,
     glass: wgpu::RenderPipeline,
     water: wgpu::RenderPipeline,
+    lid: wgpu::RenderPipeline,
     spray: wgpu::RenderPipeline,
     smoke: wgpu::RenderPipeline,
     clear: [wgpu::RenderPipeline; 2],
@@ -347,6 +348,8 @@ impl Forge<'_> {
             skinned: scene("vs_skinned", "fs_skinned", &pulled, colour, true, less, true),
             glass: scene("vs", "fs_glass", buffers, see_through, false, less, false),
             water: scene("vs_water", "fs_water", buffers, wet, true, less, false),
+            // what keeps the water out of a hull leaves its depth, and neither colour nor id
+            lid: scene("vs", "fs_lid", buffers, spray, true, less, false),
             spray: scene("vs_spray", "fs_spray", &[], spray, false, less, false),
             smoke: scene("vs_smoke", "fs_smoke", buffers, spray, false, less, false),
             // what is seen through, and what is added as light: weighted by how solid it is, as spray is
@@ -536,6 +539,7 @@ struct Run {
     ground: bool,
     /// Drawn after the rest, over it.
     glass: bool,
+    lid: bool,
     /// Drawn after all that is solid, over it, and before the glass.
     water: bool,
     /// Drawn last of all, soft and turned to the eye.
@@ -708,6 +712,7 @@ pub struct Renderer {
     unlit_pipelines: [wgpu::RenderPipeline; 2],
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
+    lid_pipeline: wgpu::RenderPipeline,
     mirror_layout: wgpu::BindGroupLayout,
     mirror: Option<Mirror>,
     mirror_uniforms: wgpu::Buffer,
@@ -1310,6 +1315,7 @@ impl Renderer {
             skinned,
             glass: glass_pipeline,
             water: water_pipeline,
+            lid: lid_pipeline,
             spray: spray_pipeline,
             smoke: smoke_pipeline,
             clear: clear_pipelines,
@@ -1388,6 +1394,7 @@ impl Renderer {
             unlit_pipelines,
             sky_pipeline,
             water_pipeline,
+            lid_pipeline,
             mirror_layout,
             mirror: None,
             mirror_uniforms,
@@ -1691,7 +1698,7 @@ impl Renderer {
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
                 let lean = lone && !bends && found.iter().all(|i| i.look & WORN == 0 && !matches!(i.look & 15, 3 | 7));
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1914,7 +1921,8 @@ impl Renderer {
                 push(&mut visible, mesh, false, found);
                 visible.last_mut().expect("just pushed").sheer = batch.look.sheer().then_some(far_off);
                 visible.last_mut().expect("just pushed").unlit = batch.look == Look::Unlit;
-                visible.last_mut().expect("just pushed").glass = batch.look.clear();
+                visible.last_mut().expect("just pushed").glass = batch.look.clear() && batch.look != Look::Lid;
+                visible.last_mut().expect("just pushed").lid = batch.look == Look::Lid;
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
                 visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
             }
@@ -2284,7 +2292,7 @@ impl Renderer {
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // the ground last: it costs the most to colour, and most of it is behind something
             let solid = |ground: bool| {
-                visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.sheer.is_none() && r.ground == ground)
+                visible.iter().filter(move |r| !r.glass && !r.lid && !r.water && !r.smoke && r.sheer.is_none() && r.ground == ground)
             };
             // by a game's own light, what has no relief and nothing odd about it is drawn the short way
             let lean = |run: &Run| {
@@ -2300,6 +2308,10 @@ impl Renderer {
                     (_, false, false) if solid_run(run) => &self.solid_pipelines[0],
                     (_, false, false) => &self.mesh_pipeline,
                 });
+                draw(&mut pass, run);
+            }
+            for run in visible.iter().filter(|r| r.lid) {
+                pass.set_pipeline(&self.lid_pipeline);
                 draw(&mut pass, run);
             }
             pass.set_pipeline(&self.water_pipeline);
@@ -2434,6 +2446,7 @@ impl Renderer {
         self.skinned_pipelines[0] = made.skinned;
         self.glass_pipeline = made.glass;
         self.water_pipeline = made.water;
+        self.lid_pipeline = made.lid;
         self.spray_pipeline = made.spray;
         self.smoke_pipeline = made.smoke;
         self.clear_pipelines = made.clear;

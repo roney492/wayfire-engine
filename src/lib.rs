@@ -99,7 +99,7 @@ pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
     Meant, Posed,
-    Batch, Bird, Birds, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Over, Passing, Place, Post, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Batch, Berth, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vault, Vertex, World,
 };
 

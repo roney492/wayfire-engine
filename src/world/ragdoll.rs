@@ -1252,8 +1252,23 @@ pub(super) mod tests {
         Skin::new(world, bones, Mesh::new(skin.rest, skin.faces, None), skin.pulls)
     }
 
+    /// Her with fingers, for whatever goes by those to know a hand.
+    pub(in crate::world) fn person_with_hands(world: &mut World) -> Skin {
+        let mut skin = person(world);
+        for (side, s) in [("Left", 1.0), ("Right", -1.0)] {
+            for (f, finger) in ["Thumb", "Index", "Middle", "Ring", "Pinky"].into_iter().enumerate() {
+                let mut under = skin.bones.iter().position(|b| b.name.ends_with(&format!("{side}Hand"))).expect("a hand");
+                for k in 1..=4 {
+                    let joint = Vec3::new((0.76 + 0.02 * k as f32) * s, 1.42, 0.06 - 0.025 * f as f32);
+                    under = skin.add_bone(world, &format!("rig:{side}Hand{finger}{k}"), under, joint, |_| 0.0);
+                }
+            }
+        }
+        skin
+    }
+
     /// How a game stands her: her arms down, by where they point.
-    pub(super) fn stood(skin: &Skin) -> Vec<Mat4> {
+    pub(in crate::world) fn stood(skin: &Skin) -> Vec<Mat4> {
         let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
         for (b, bone) in skin.bones.iter().enumerate() {
             let side = bone.rest.x.signum();
@@ -1289,7 +1304,7 @@ pub(super) mod tests {
         skin.bend(world, name, &stood(skin));
     }
 
-    pub(super) fn level() -> World {
+    pub(in crate::world) fn level() -> World {
         let mut world = World::new();
         world.set_terrain(Terrain::from_fn(128, 0.5, |_, _| 0.0));
         world

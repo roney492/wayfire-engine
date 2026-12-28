@@ -11,6 +11,7 @@ use rapier3d::glamx::{Mat4, Quat, Vec3};
 use crate::assets::{material_of, open, tinted};
 use crate::world::Pulled;
 use crate::hand_pose::Grips;
+use crate::hands::HandBones;
 use crate::lay::Dots;
 use crate::wrists::Arm;
 use crate::{Mesh, Vertex, World};
@@ -75,6 +76,8 @@ pub struct Skin {
     /// Those of a skin that has none.
     pub(crate) arms: [OnceCell<Option<Arm>>; 2],
     pub(crate) grips: Grips,
+    /// The bones of its hands, found by their names once.
+    pub(crate) known: [OnceCell<Option<HandBones>>; 2],
     pub(crate) felt: Dots,
 }
 
@@ -82,7 +85,7 @@ impl Skin {
     /// A skin put together by hand, for tests.
     #[cfg(test)]
     pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() }
     }
 
     /// A character made in code and not read from a file: its bones, each after its parent, its mesh
@@ -102,7 +105,7 @@ impl Skin {
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() }
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
@@ -190,7 +193,7 @@ impl Skin {
         let clips = clips.collect();
         let Some(world) = world else {
             let nothing = (usize::MAX, Vec::new(), Vec::new());
-            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() });
+            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default() });
         };
 
         // ponytail: one part with one picture; loop over the parts when a model has more
@@ -279,6 +282,7 @@ impl Skin {
                 (held.bones, held.weights) = (pull.0.map(|b| b as u16), pull.1);
             }
         }
+        (self.felt, self.arms, self.known) = Default::default();
         new
     }
 
@@ -289,7 +293,7 @@ impl Skin {
         }
         self.rest = skinned(&self.rest, &self.pulls, &vec![by; self.bones.len()]);
         self.by = by * self.by;
-        (self.grips, self.felt, self.arms) = Default::default();
+        (self.grips, self.felt, self.arms, self.known) = Default::default();
     }
 
     /// Bend the mesh. `moves[i]` takes what hangs on bone `i` from where it is at rest to where it is now.
@@ -329,7 +333,9 @@ impl Skin {
             let off = self.by.inverse();
             let asked: Vec<Mat4> = asked.iter().map(|&m| m * off).collect();
             let mut on: Vec<Mat4> = moves.iter().map(|&m| m * off).collect();
-            past = past.max(self.ease_arms(&asked, &mut on));
+            let mut swung = world.elbows_swung(name);
+            past = past.max(self.ease_arms(&asked, &mut on, &mut swung));
+            world.elbows_have_swung(name, swung.unwrap_or_default());
             moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * self.by);
         }
         world.held_to_limits(name, past, before);

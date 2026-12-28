@@ -171,6 +171,7 @@ fn like_most(rest: &[Vertex], faces: &[[usize; 3]], picture: Option<&RgbaImage>)
 }
 
 /// The bones of one hand, and the way it lies as the model stands.
+#[derive(Clone, Copy)]
 pub(crate) struct HandBones {
     pub upper: usize,
     pub fore: usize,
@@ -202,8 +203,9 @@ impl Skin {
         let picture = material.and_then(|m| (world.materials[m].color)());
         let bare: Vec<bool> = self.rest.iter().map(|v| bare(Vec3::from_array(v.pos))).collect();
         let tone = self.tone(&world.meshes[self.mesh].indices, &bare, picture.as_ref());
-        (self.grips, self.felt, self.arms) = Default::default();
-        (0..2).filter(|&side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count()
+        let made = (0..2).filter(|&side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count();
+        (self.grips, self.felt, self.arms, self.known) = Default::default();
+        made
     }
 
     /// The usual colour of the faces whose corners are all `bare`, and a vertex of theirs that comes
@@ -228,6 +230,10 @@ impl Skin {
     /// `side` 0 is the left hand and 1 the right; none unless its bones are named as Mixamo names
     /// them.
     pub(crate) fn hand_bones(&self, side: usize) -> Option<HandBones> {
+        *self.known[side].get_or_init(|| self.find_hand(side))
+    }
+
+    fn find_hand(&self, side: usize) -> Option<HandBones> {
         let name = ["Left", "Right"][side];
         let find = |end: String| self.bones.iter().position(|b| b.name.ends_with(&end));
         let hand = find(format!("{name}Hand"))?;
@@ -246,7 +252,7 @@ impl Skin {
     }
 
     fn remake_hand(&mut self, world: &mut World, side: usize, picture: Option<&RgbaImage>, tone: Option<Vertex>) -> Option<()> {
-        let HandBones { fore, hand, fingers: chains, along, across, palm, .. } = self.hand_bones(side)?;
+        let HandBones { fore, hand, fingers: chains, along, across, palm, .. } = self.find_hand(side)?;
         let source = Source::read(side)?;
         let joint = |b: usize| self.bones[b].rest;
         // the hand's own frame: along it, across it from index to little finger, out of its back

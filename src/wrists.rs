@@ -66,9 +66,9 @@ const SWUNG: i32 = 12;
 const STEPS: f32 = 7.5;
 const WORTH: f32 = 0.4;
 const BESIDE: f32 = 2.5;
-/// Twice as much counts beside it for a wrist as far past as this, in degrees, and so on: two ways round
-/// are as good as each other when a hand is turned far enough, and an elbow would jump between them.
-const FAR: f32 = 20.0;
+/// No elbow is swung by more degrees than this further, or back, than it was the frame before: two ways
+/// round are as good as each other when a hand is turned far enough, and it would jump between them.
+const FURTHER: f32 = 10.0;
 /// What it costs an elbow to go into the ribs, in the same degrees, for half the width of the shoulders.
 const RIBS: f32 = 150.0;
 
@@ -233,9 +233,11 @@ impl Skin {
     /// Both arms brought back to what a shoulder, an elbow and a wrist do. A hand stays where `asked` has
     /// it, by the middle of its palm, for it may be on something: the elbow is swung about the line from
     /// the shoulder to the wrist as far as that helps, and only what is left of it turns the hand on what
-    /// it holds. Gives by how many degrees the worse of them was past it.
-    pub(crate) fn ease_arms(&self, asked: &[Mat4], moves: &mut [Mat4]) -> f32 {
+    /// it holds. `swung` is how far each elbow was swung the frame before, if they were seen then, and comes
+    /// to be how far it is. Gives by how many degrees the worse of them was past it.
+    pub(crate) fn ease_arms(&self, asked: &[Mat4], moves: &mut [Mat4], swung: &mut Option<[f32; 2]>) -> f32 {
         let mut worst = 0.0f32;
+        let before = swung.replace([0.0; 2]);
         for side in 0..2 {
             let (Some(arm), Some(shoulder)) = (self.arm(side), self.shoulder(side, moves)) else { continue };
             let bones = [arm.upper, arm.fore, arm.hand];
@@ -260,34 +262,38 @@ impl Skin {
             let joints = bones.map(|i| self.joint(moves, i));
             let over = past(joints, Quat::from_mat4(&moves[arm.upper]));
             worst = worst.max(over);
-            if over < 0.1 && joints[2].distance(to) < 1e-3 {
+            let last = before.map(|b| b[side]);
+            if over < 0.1 && joints[2].distance(to) < 1e-3 && last.is_none_or(|by| by.abs() < 0.1) {
                 // (the forearm's own roll always, or it would come and go with the rest of this)
                 self.settle(arm, moves, true);
                 continue;
             }
             let share = (over / 6.0).min(1.0);
-            let beside = BESIDE * (1.0 + (over / FAR).powi(2));
+            let mut turned = 0.0f32;
             for _ in 0..3 {
                 let [s, e, _] = bones.map(|i| self.joint(moves, i));
                 let above = Quat::from_mat4(&moves[arm.upper]);
                 let line = (to - s).normalize_or(Vec3::NEG_Y);
-                let swung = |by: f32| Quat::from_axis_angle(line, by.to_radians());
+                let turn = |by: f32| Quat::from_axis_angle(line, by.to_radians());
                 let is = deep([s, e, to]);
                 let costs: Vec<(f32, f32)> = (-SWUNG..=SWUNG)
                     .map(|k| {
                         let by = k as f32 * STEPS;
-                        let joints = [s, s + swung(by) * (e - s), to];
+                        let joints = [s, s + turn(by) * (e - s), to];
                         let ribs = (deep(joints) - is).max(0.0) / wide.max(1e-3);
-                        (by, past(joints, swung(by) * above) + by.abs() * WORTH + ribs * RIBS)
+                        (by, past(joints, turn(by) * above) + by.abs() * WORTH + ribs * RIBS)
                     })
                     .collect();
                 // the best of them, and those beside it by how near they come to it
                 let best = costs.iter().map(|c| c.1).fold(f32::MAX, f32::min);
                 let (sum, all) = costs.iter().fold((0.0, 0.0), |(sum, all), &(by, cost)| {
-                    let counts = ((best - cost) / beside).exp();
+                    let counts = ((best - cost) / BESIDE).exp();
                     (sum + by * counts, all + counts)
                 });
-                self.bend_arm(side, moves, to, swung(share * sum / all) * (e - s));
+                let wants = turned + share * sum / all;
+                let goes = last.map_or(wants, |last| wants.clamp(last - FURTHER, last + FURTHER));
+                self.bend_arm(side, moves, to, turn(goes - turned) * (e - s));
+                turned = goes;
                 let joints = bones.map(|i| self.joint(moves, i));
                 let held = self.turned(&arm, joints, Quat::from_mat4(&moves[arm.upper]), was).held;
                 let is = Quat::from_mat4(&moves[arm.hand]);
@@ -296,6 +302,7 @@ impl Skin {
             }
             let e = self.joint(moves, arm.fore) - self.joint(moves, arm.upper);
             self.bend_arm(side, moves, to, e);
+            swung.get_or_insert_default()[side] = turned;
             // (with the forearm where it has come to; and a hand brought back by its bend has rolled a little)
             for _ in 0..2 {
                 self.settle(arm, moves, true);

@@ -100,7 +100,7 @@ fn motor_angles(turn: Quat) -> [f32; 3] {
     [turn.x, turn.y, turn.z].map(|v| 2.0 * v.clamp(-1.0, 1.0).asin())
 }
 
-fn smooth(from: f32, to: f32, at: f32) -> f32 {
+pub(super) fn smooth(from: f32, to: f32, at: f32) -> f32 {
     let t = ((at - from) / (to - from)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

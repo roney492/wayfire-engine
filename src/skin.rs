@@ -1,5 +1,6 @@
 //! Characters whose skin follows a skeleton, bent on the graphics card.
 
+use std::cell::OnceCell;
 use std::error::Error;
 use std::path::Path;
 
@@ -71,6 +72,8 @@ pub struct Skin {
     pub(crate) by: Mat4,
     /// The arms that have twist bones, left and right.
     pub(crate) wrists: [Option<Arm>; 2],
+    /// Those of a skin that has none.
+    pub(crate) arms: [OnceCell<Option<Arm>>; 2],
     pub(crate) grips: Grips,
     pub(crate) felt: Dots,
 }
@@ -79,7 +82,7 @@ impl Skin {
     /// A skin put together by hand, for tests.
     #[cfg(test)]
     pub(crate) fn of(mesh: usize, bones: Vec<Bone>, rest: Vec<Vertex>, pulls: Vec<Pull>) -> Skin {
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() }
     }
 
     /// A character made in code and not read from a file: its bones, each after its parent, its mesh
@@ -99,7 +102,7 @@ impl Skin {
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default(), felt: Dots::default() }
+        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() }
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
@@ -187,7 +190,7 @@ impl Skin {
         let clips = clips.collect();
         let Some(world) = world else {
             let nothing = (usize::MAX, Vec::new(), Vec::new());
-            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], grips: Grips::default(), felt: Dots::default() });
+            return Ok(Skin { mesh: nothing.0, bones, clips, nodes, rest: nothing.1, pulls: nothing.2, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), grips: Grips::default(), felt: Dots::default() });
         };
 
         // ponytail: one part with one picture; loop over the parts when a model has more
@@ -286,7 +289,7 @@ impl Skin {
         }
         self.rest = skinned(&self.rest, &self.pulls, &vec![by; self.bones.len()]);
         self.by = by * self.by;
-        (self.grips, self.felt) = (Grips::default(), Dots::default());
+        (self.grips, self.felt, self.arms) = Default::default();
     }
 
     /// Bend the mesh. `moves[i]` takes what hangs on bone `i` from where it is at rest to where it is now.
@@ -296,8 +299,9 @@ impl Skin {
 
     /// The same for one thing drawn with this mesh, bent by the graphics card as it is drawn: many
     /// can share a mesh, each in its own pose, for the price of a few matrices each. Use this or
-    /// `pose` for a mesh, not both. Where `World::limit_poses` is on, no joint of a person is bent
-    /// further than such a joint goes: `NAME.asked` tells a script by how much the pose asked.
+    /// `pose` for a mesh, not both. No joint of a person, their wrists too, is bent further than such a
+    /// joint goes unless `World::limit_poses` says otherwise: `NAME.asked` tells a script by how much the
+    /// pose asked. That is done once a frame: not again to what a game has made of `jointed` or `gives`.
     pub fn bend(&self, world: &mut World, name: &str, moves: &[Mat4]) {
         let mut moves: Vec<Mat4> = moves.iter().map(|&m| m * self.by).collect();
         if world.flinches(name)
@@ -310,8 +314,25 @@ impl Skin {
                 moves = seen.into_iter().map(|m| back * m).collect();
             }
         }
-        world.jointed(name, &mut moves);
+        if !world.held_already(name) {
+            self.hold_joints(world, name, &mut moves, false);
+        }
         world.set_bones(name, moves);
+    }
+
+    /// No joint past what it does, of moves as the card has them.
+    fn hold_joints(&self, world: &mut World, name: &str, moves: &mut [Mat4], before: bool) {
+        let asked = moves.to_vec();
+        let arms = self.has_arms();
+        let Some(mut past) = world.jointed(name, moves, !arms) else { return };
+        if arms {
+            let off = self.by.inverse();
+            let asked: Vec<Mat4> = asked.iter().map(|&m| m * off).collect();
+            let mut on: Vec<Mat4> = moves.iter().map(|&m| m * off).collect();
+            past = past.max(self.ease_arms(&asked, &mut on));
+            moves.iter_mut().zip(on).for_each(|(m, on)| *m = on * self.by);
+        }
+        world.held_to_limits(name, past, before);
     }
 
     /// The moves with no joint past what it does, for a game that smooths them over time before `bend`:
@@ -319,7 +340,7 @@ impl Skin {
     pub fn jointed(&self, world: &mut World, name: &str, moves: Vec<Mat4>) -> Vec<Mat4> {
         let off = self.by.inverse();
         let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * self.by).collect();
-        world.jointed(name, &mut moves);
+        self.hold_joints(world, name, &mut moves, true);
         moves.into_iter().map(|m| m * off).collect()
     }
 
@@ -336,7 +357,7 @@ impl Skin {
                 moves = seen.into_iter().map(|m| on * m).collect();
             }
         }
-        world.jointed(name, &mut moves);
+        self.hold_joints(world, name, &mut moves, true);
         moves.into_iter().map(|m| m * off).collect()
     }
 

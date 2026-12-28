@@ -24,6 +24,8 @@ const FAR: f32 = 2.0 * CELL;
 const JOINT: f32 = 0.35;
 /// An elbow bends no further than this, in degrees from straight.
 const ELBOW: f32 = 145.0;
+/// An upper arm is turned about itself no further than this either way, in degrees.
+const TWISTED: f32 = 110.0;
 /// No joint of an arm gives way by more than this in a step, in radians.
 const QUICK: f32 = 0.25;
 /// How much of the way it gave is left at the next step, for it to come back of itself; and how deep an arm
@@ -158,6 +160,48 @@ fn arc(from: Vec3, to: Vec3) -> Quat {
     Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y))
 }
 
+/// A shoulder as the chest has it: how that is turned, and the ways up, to the front and out to the side at rest.
+pub(crate) struct Shoulder {
+    turned: Quat,
+    up: Vec3,
+    front: Vec3,
+    outward: Vec3,
+}
+
+impl Shoulder {
+    /// The way of an upper arm, from the shoulder, as near to `way` as a shoulder lets it: across the
+    /// chest to half way past straight ahead, behind a hanging arm by 50 degrees and behind one held out
+    /// by 25.
+    pub(crate) fn within(&self, way: Vec3) -> Vec3 {
+        let &Shoulder { turned, up, front, outward } = self;
+        let from = turned.inverse() * way.normalize_or(-up);
+        // no further that way than so much of its length, the rest of it going as it went
+        let no_further = |from: Vec3, to: Vec3, most: f32, or: Vec3| {
+            let rest = from - to * from.dot(to);
+            if from.dot(to) <= most { from } else { to * most + rest.try_normalize().unwrap_or(or) * (1.0 - most * most).sqrt() }
+        };
+        let to = no_further(from, -front, 0.42 + 0.35 * (-from.dot(up)).clamp(0.0, 1.0), -up);
+        // (nor across the back)
+        let to = no_further(to, -outward, if to.dot(front) > 0.0 { 0.71 } else { 0.25 }, front);
+        if to == from { way.normalize_or(-up) } else { turned * to }
+    }
+
+    /// How many degrees an arm with its upper part and its forearm going these ways is past what a
+    /// shoulder does: where it points, and how it is turned about itself, which the way the elbow is bent
+    /// tells, the surer the more it is.
+    pub(crate) fn past(&self, upper: Vec3, fore: Vec3) -> f32 {
+        let upper = upper.normalize_or(Vec3::NEG_Y);
+        let aside = upper.angle_between(self.within(upper)).to_degrees();
+        let on = self.turned.inverse() * upper;
+        let bends = on.cross(self.turned.inverse() * fore.normalize_or(upper));
+        // held out to the side an elbow bends to the front, and so it does from there wherever the arm goes
+        let hinge = arc(self.outward, on) * self.outward.cross(self.front);
+        let twisted = hinge.cross(bends).dot(on).atan2(hinge.dot(bends)).abs().to_degrees();
+        let sure = ((bends.length() - 0.25) / 0.25).clamp(0.0, 1.0);
+        aside + (twisted - TWISTED - (1.0 - sure) * 180.0).max(0.0)
+    }
+}
+
 impl Dot {
     /// Where it is as `moves` have it, in the model.
     fn shown(&self, moves: &[Mat4]) -> Vec3 {
@@ -186,7 +230,7 @@ impl Skin {
     }
 
     /// Whether bone `i` hangs on `top` or is it.
-    fn hangs(&self, i: usize, top: usize) -> bool {
+    pub(crate) fn hangs(&self, i: usize, top: usize) -> bool {
         std::iter::successors(Some(i), |&b| self.bones[b].parent).any(|b| b == top)
     }
 
@@ -200,12 +244,12 @@ impl Skin {
         Felt::of(points.collect())
     }
 
-    fn joint(&self, moves: &[Mat4], i: usize) -> Vec3 {
+    pub(crate) fn joint(&self, moves: &[Mat4], i: usize) -> Vec3 {
         moves[i].transform_point3(self.bones[i].rest)
     }
 
     /// Turn bone `top` and all that hangs on it about its joint.
-    fn swing(&self, moves: &mut [Mat4], top: usize, by: Quat) {
+    pub(crate) fn swing(&self, moves: &mut [Mat4], top: usize, by: Quat) {
         let about = self.joint(moves, top);
         let by = Mat4::from_translation(about) * Mat4::from_quat(by) * Mat4::from_translation(-about);
         for i in top..moves.len() {
@@ -222,28 +266,20 @@ impl Skin {
         self.swing(moves, hand, near * is.inverse());
     }
 
-    /// The way of an upper arm, from the shoulder, as near to `way` as a shoulder lets it: across the
-    /// chest to half way past straight ahead, behind a hanging arm by 50 degrees and behind one held out
-    /// by 25.
-    fn within_shoulder(&self, side: usize, moves: &[Mat4], way: Vec3) -> Vec3 {
-        let uppers = [0, 1].map(|s| self.hand_bones(s).map(|b| b.upper));
-        let ([Some(left), Some(right)], Some(carrier)) = (uppers, uppers[side].and_then(|u| self.bones[u].parent)) else { return way };
+    /// A shoulder, by the way the body faces there; none unless its bones are named as Mixamo names them.
+    pub(crate) fn shoulder(&self, side: usize, moves: &[Mat4]) -> Option<Shoulder> {
+        let [left, right] = [self.hand_bones(0)?.upper, self.hand_bones(1)?.upper];
+        let carrier = self.bones[[left, right][side]].parent?;
         let rest = |i: usize| self.bones[i].rest;
         let across = (rest(right) - rest(left)).normalize_or(Vec3::X);
         let up = (rest(left) + rest(right)) * 0.5 - rest(0);
         let up = (up - across * up.dot(across)).normalize_or(Vec3::Y);
         let (front, outward) = (up.cross(across), if side == 0 { -across } else { across });
-        let turned = Quat::from_mat4(&moves[carrier]);
-        let from = turned.inverse() * way.normalize_or(-up);
-        // no further that way than so much of its length, the rest of it going as it went
-        let no_further = |from: Vec3, to: Vec3, most: f32, or: Vec3| {
-            let rest = from - to * from.dot(to);
-            if from.dot(to) <= most { from } else { to * most + rest.try_normalize().unwrap_or(or) * (1.0 - most * most).sqrt() }
-        };
-        let to = no_further(from, -front, 0.42 + 0.35 * (-from.dot(up)).clamp(0.0, 1.0), -up);
-        // (nor across the back)
-        let to = no_further(to, -outward, if to.dot(front) > 0.0 { 0.71 } else { 0.25 }, front);
-        if to == from { way.normalize_or(-up) } else { turned * to }
+        Some(Shoulder { turned: Quat::from_mat4(&moves[carrier]), up, front, outward })
+    }
+
+    fn within_shoulder(&self, side: usize, moves: &[Mat4], way: Vec3) -> Vec3 {
+        self.shoulder(side, moves).map_or(way, |s| s.within(way))
     }
 
     /// How far past what a shoulder lets it an upper arm is turned, 0 the left and 1 the right, in degrees.
@@ -255,7 +291,7 @@ impl Skin {
 
     /// The wrist of an arm to `to`, its elbow towards `pole` from the shoulder, and the hand turned as
     /// it was.
-    fn bend_arm(&self, side: usize, moves: &mut [Mat4], to: Vec3, pole: Vec3) {
+    pub(crate) fn bend_arm(&self, side: usize, moves: &mut [Mat4], to: Vec3, pole: Vec3) {
         let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { return };
         let [from, elbow, wrist] = [upper, fore, hand].map(|i| self.joint(moves, i));
         if upper == fore {

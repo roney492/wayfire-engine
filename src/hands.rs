@@ -202,7 +202,7 @@ impl Skin {
         let picture = material.and_then(|m| (world.materials[m].color)());
         let bare: Vec<bool> = self.rest.iter().map(|v| bare(Vec3::from_array(v.pos))).collect();
         let tone = self.tone(&world.meshes[self.mesh].indices, &bare, picture.as_ref());
-        (self.grips, self.felt) = Default::default();
+        (self.grips, self.felt, self.arms) = Default::default();
         (0..2).filter(|&side| self.remake_hand(world, side, picture.as_ref(), tone).is_some()).count()
     }
 

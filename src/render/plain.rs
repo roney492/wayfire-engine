@@ -197,3 +197,55 @@ fn a_wide_view_with_no_perspective_has_its_shadows() {
     assert!(at(115.0, -35.0) + 40 < at(115.0, 60.0), "{} in its shadow, {} beside it", at(115.0, -35.0), at(115.0, 60.0));
     assert!(at(-300.0, 0.0).abs_diff(at(115.0, 60.0)) <= 2, "lit alike out to the edge");
 }
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn a_game_with_a_light_of_its_own_has_nothing_on_the_card_that_it_never_draws() {
+    let mut world = seen_flat();
+    card(&mut world, "wall", Vec3::ZERO, 2.0, [1.0; 3], Look::Plain);
+    let mut renderer = Renderer::offscreen();
+    renderer.capture(&world, SIZE.0, SIZE.1);
+    let side = |view: &wgpu::TextureView| view.texture().width();
+    let ground = |r: &Renderer| side(&r.bound.as_ref().expect("drawn once").views[0]);
+    assert!(renderer.mirror.is_none() && renderer.shade.is_none(), "no water to mirror in, no corners shaded");
+    assert_eq!((side(&renderer.open_map), ground(&renderer)), (1, 1), "no rain, and a ground of plain colours");
+    // by the engine's own light the corners are shaded and what is roofed is looked for; water has its mirror
+    world.light = None;
+    world.add_water(-1.0, 50.0);
+    world.camera.ortho = None;
+    world.camera.fixed = Some((Vec3::new(0.0, 3.0, 10.0), Vec3::ZERO));
+    renderer.capture(&world, SIZE.0, SIZE.1);
+    assert!(renderer.mirror.is_some() && renderer.shade.is_some());
+    assert_eq!((side(&renderer.open_map), ground(&renderer)), (super::OPEN_MAP, 1));
+    // and given back when the game's light is on again
+    world.light = seen_flat().light;
+    renderer.capture(&world, SIZE.0, SIZE.1);
+    assert!(renderer.shade.is_none());
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn by_its_own_light_a_window_keeps_neither_the_many_samples_nor_the_depth() {
+    let mut world = seen_flat();
+    card(&mut world, "wall", Vec3::ZERO, 2.0, [1.0; 3], Look::Plain);
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut window = Renderer::new(&instance, None, 4).expect("a graphics card");
+    let out = super::target(&window.device, SIZE, window.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let out = out.create_view(&Default::default());
+    let let_go = wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
+    // the card's own checks refuse a picture let go that is kept or read, so drawing is the test
+    for own in [true, false, true] {
+        world.light = seen_flat().light.filter(|_| own);
+        assert!(window.fit(&world), "the targets are to be made anew");
+        let (color, depth) = (window.color_view(SIZE.0, SIZE.1), window.depth_view(SIZE.0, SIZE.1));
+        assert!(color.texture().usage().contains(let_go));
+        assert_eq!(depth.texture().usage().contains(let_go), own, "corners are shaded from the depth by the engine's light");
+        window.draw(&world, SIZE, &color, Some(&out), None, &depth);
+        assert!(!window.fit(&world));
+    }
+    // with one sample nothing is drawn into the many, which are one pixel
+    world.quality.msaa = 1;
+    assert!(window.fit(&world) && window.color_view(SIZE.0, SIZE.1).texture().width() == 1);
+    let (color, depth) = (window.color_view(SIZE.0, SIZE.1), window.depth_view(SIZE.0, SIZE.1));
+    window.draw(&world, SIZE, &color, Some(&out), None, &depth);
+}

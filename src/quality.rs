@@ -109,12 +109,22 @@ impl Renderer {
     /// that the caller keeps must then be made anew. One that tells what each pixel is stays as it is.
     pub(crate) fn fit(&mut self, world: &World) -> bool {
         let quality = of(world);
-        if self.ids || (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
+        if self.ids {
             return false;
+        }
+        // with a light of the game's own the depth of a scene is let go once drawn: a target of another kind
+        let lone = world.light.is_some();
+        if (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
+            if std::mem::replace(&mut self.lone, lone) == lone {
+                return false;
+            }
+            self.scaled = None;
+            return true;
         }
         let (device, queue) = (self.device.clone(), self.queue.clone());
         let (software, card) = (self.software.take(), std::mem::take(&mut self.card));
         *self = Renderer::made(device, queue, self.format, self.views, quality.msaa, false, quality.shadows.side(), software, card);
+        self.lone = lone;
         true
     }
 

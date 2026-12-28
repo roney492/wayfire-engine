@@ -347,6 +347,10 @@ struct Bound {
     plain: wgpu::BindGroup,
     /// What of the ground a side has ever seen, and sees now: a texel for each square of the fog.
     fog: wgpu::Texture,
+    /// What `frame` and `mirrored` are made of besides what the renderer keeps: the ground's colours
+    /// and relief, the sky, the roads and the fog, and how shadows are compared.
+    views: [wgpu::TextureView; 5],
+    compare: wgpu::Sampler,
 }
 
 /// What one frame asked of the card.
@@ -537,6 +541,9 @@ pub struct Renderer {
     pub(crate) views: bool,
     /// Targets for a scene drawn at another size than the picture.
     pub(crate) scaled: Option<crate::quality::Scaled>,
+    /// The game has a light of its own (`fit` sees it): nothing then reads the depth of a scene once it
+    /// is drawn, and `depth_view` gives one that need not be kept.
+    pub(crate) lone: bool,
     bounce: bounce::Bounce,
 }
 
@@ -764,6 +771,8 @@ fn texture(
 }
 
 fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4]) -> Vec<RgbaImage> {
+    // with no photographs each layer is one colour, and one texel of it is as good as a million
+    let side = if paths.is_some() { TEXTURE } else { 1 };
     (0..4)
         .map(|layer| {
             let loaded = paths.and_then(|p| match image::open(&p[layer]) {
@@ -774,7 +783,7 @@ fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4]) -> Vec<Rgb
                 }
             });
             let [r, g, b] = plain[layer];
-            loaded.unwrap_or_else(|| RgbaImage::from_pixel(TEXTURE, TEXTURE, image::Rgba([r, g, b, 255])))
+            loaded.unwrap_or_else(|| RgbaImage::from_pixel(side, side, image::Rgba([r, g, b, 255])))
         })
         .collect()
 }
@@ -1111,7 +1120,8 @@ impl Renderer {
             texture_binding_view_dimension: None,
         });
         let shadows = depths(shadow_side, 2);
-        let open_map = depths(OPEN_MAP, 1).create_view(&Default::default());
+        // one texel until the rain's view is first drawn, which with a light of the game's own is never
+        let open_map = depths(1, 1).create_view(&Default::default());
         let shadow_layers = [0, 1].map(|layer| {
             shadows.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -1224,6 +1234,7 @@ impl Renderer {
             shadow_side,
             views,
             scaled: None,
+            lone: false,
             bounce,
         }
     }
@@ -1299,26 +1310,33 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let views = [colours, normals, sky, map, fog_view];
+        let [frame, mirrored] = self.frames(&views, &compare);
+        Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog, views, compare }
+    }
+
+    /// What every draw of the scene reads, as the camera sees it and as the water mirrors it.
+    fn frames(&self, [colours, normals, sky, map, fog]: &[wgpu::TextureView; 5], compare: &wgpu::Sampler) -> [wgpu::BindGroup; 2] {
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        let group = |uniforms: &wgpu::Buffer| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                view(2, &colours),
-                view(3, &normals),
-                view(4, &sky),
-                view(5, &self.shadow_map),
-                view(8, &self.open_map),
-                view(9, &map),
-                view(10, &fog_view),
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
-                wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
-            ],
-        });
-        let [frame, mirrored] = [&self.uniforms, &self.mirror_uniforms].map(group);
-        Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog }
+        [&self.uniforms, &self.mirror_uniforms].map(|uniforms| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.frame_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    view(2, colours),
+                    view(3, normals),
+                    view(4, sky),
+                    view(5, &self.shadow_map),
+                    view(8, &self.open_map),
+                    view(9, map),
+                    view(10, fog),
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(compare) },
+                    wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
+                ],
+            })
+        })
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -1747,6 +1765,14 @@ impl Renderer {
         let own = world.light;
         // (a game with a light of its own has no weather in it)
         let open_again = open_kept.is_none() && own.is_none() && (world.graphics == Graphics::High || weather.reaches());
+        if open_again && self.open_drawn.is_none() {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            self.open_map = self::target(&self.device, (OPEN_MAP, OPEN_MAP), DEPTH, usage).create_view(&Default::default());
+            if let Some(bound) = self.bound.take() {
+                let [frame, mirrored] = self.frames(&bound.views, &bound.compare);
+                self.bound = Some(Bound { frame, mirrored, ..bound });
+            }
+        }
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
         let sun = match &own {
             Some(light) => light.sun.normalize_or(Vec3::Y),
@@ -1777,8 +1803,9 @@ impl Renderer {
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         let small = (width.div_ceil(MIRROR_SHRINK), height.div_ceil(MIRROR_SHRINK));
+        // made when water first comes into view, and kept
         if self.mirror.as_ref().is_none_or(|m| m.size != small) {
-            self.mirror = Some(self.make_mirror(small));
+            self.mirror = visible.iter().any(|r| r.water).then(|| self.make_mirror(small));
         }
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
             self.put_on_card(world, run.mesh);
@@ -1920,13 +1947,29 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clock = self.clock.as_ref();
-        let clear_depth = |view| {
+        // whether corners are shaded after the scene, from its depth: not when that was made to be let go
+        let cornered = own.is_none() && !self.lone;
+        let depth_for = |view, store| {
             Some(wgpu::RenderPassDepthStencilAttachment {
                 view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }),
                 stencil_ops: None,
             })
         };
+        let clear_depth = |view| depth_for(view, wgpu::StoreOp::Store);
+        // the many samples of a pixel are wanted no more once they are averaged: a phone's card then
+        // never writes them out of its tiles, and need not have room for them
+        fn attach<'a>(view: &'a wgpu::TextureView, resolve_target: Option<&'a wgpu::TextureView>) -> Option<wgpu::RenderPassColorAttachment<'a>> {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                },
+            })
+        }
         let again = [true, kept.is_none(), open_again];
         let layers = self.shadow_layers.iter().chain([&self.open_map]);
         for (i, (((layer, binding), casting), again)) in layers.zip(&self.shadow_binding).zip(&casters).zip(again).enumerate() {
@@ -1954,19 +1997,11 @@ impl Renderer {
             }
         }
         self.encode_bounce(&mut encoder, world, clock.map(|c| c.counts(5)));
-        let Some(glass) = &self.mirror else { return };
-        if mirroring {
+        let glass = self.mirror.as_ref();
+        if mirroring && let Some(glass) = glass {
             let (onto, resolve) = match &glass.many {
                 Some(many) => (many, Some(&glass.picture)),
                 None => (&glass.picture, None),
-            };
-            let attach = |view, resolve_target| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -1974,7 +2009,8 @@ impl Renderer {
                     Some(ids) => vec![attach(onto, resolve), attach(ids, None)],
                     None => vec![attach(onto, resolve)],
                 },
-                depth_stencil_attachment: clear_depth(&glass.depth),
+                // nothing reads the mirror's depth
+                depth_stencil_attachment: depth_for(&glass.depth, wgpu::StoreOp::Discard),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1997,23 +2033,8 @@ impl Renderer {
             }
         }
         {
-            // the many samples of a pixel are wanted no more once they are averaged, and the depth only
-            // by the corners that follow: a phone's card then never writes them out of its tiles
-            fn attach<'a>(view: &'a wgpu::TextureView, resolve_target: Option<&'a wgpu::TextureView>) -> Option<wgpu::RenderPassColorAttachment<'a>> {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
-                    },
-                })
-            }
-            let mut depth_kept = clear_depth(depth);
-            if let (Some(kept), Some(_)) = (&mut depth_kept, &own) {
-                kept.depth_ops = Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard });
-            }
+            // the depth is wanted only by the corners that follow
+            let depth_kept = depth_for(depth, if cornered { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &match ids {
@@ -2047,7 +2068,7 @@ impl Renderer {
             }
             pass.set_pipeline(&self.water_pipeline);
             for run in visible.iter().filter(|r| r.water) {
-                let Some((vertices, indices, _)) = &self.meshes[run.mesh].buffers else { continue };
+                let (Some((vertices, indices, _)), Some(glass)) = (&self.meshes[run.mesh].buffers, glass) else { continue };
                 pass.set_bind_group(1, &glass.read, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -2080,46 +2101,50 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
-        let low = world.graphics == Graphics::Low;
-        let shaded = if low { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
-        if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-            let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
-            self.shade = Some((shaded, view));
-        }
-        let Some((_, shade)) = &self.shade else { return };
-        let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
-        let mut inputs = [
-            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
-        ];
-        if low {
-            inputs[1].push(seen);
-        }
-        let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
-        // a game with a light of its own has its corners as bright as the rest
-        for (i, ((pipeline, entries), onto)) in shading.enumerate().filter(|_| own.is_none()) {
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries,
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: onto,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: clock.map(|c| c.times(3 + i)),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, 0..1);
+        // a game with a light of its own has its corners as bright as the rest, and no picture of them
+        if cornered {
+            let low = world.graphics == Graphics::Low;
+            let shaded = if low { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
+            if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+                let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
+                self.shade = Some((shaded, view));
+            }
+            let Some((_, shade)) = &self.shade else { return };
+            let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
+            let mut inputs = [
+                vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
+                vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+            ];
+            if low {
+                inputs[1].push(seen);
+            }
+            let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+            for (i, ((pipeline, entries), onto)) in shading.enumerate() {
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries,
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: onto,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: clock.map(|c| c.times(3 + i)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        } else {
+            self.shade = None;
         }
         if let Some(clock) = clock {
             encoder.resolve_query_set(&clock.marks, 0..2 * PASSES as u32, &clock.told, 0);
@@ -2164,11 +2189,12 @@ impl Renderer {
             layout: &self.mirror_layout,
             entries: &[wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&picture) }],
         });
+        let let_go = drawn | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
         Mirror {
             size,
-            many: (self.samples > 1).then(|| view(self.format, self.samples, drawn)),
+            many: (self.samples > 1).then(|| view(self.format, self.samples, let_go)),
             ids: self.ids.then(|| view(IDS, 1, drawn)),
-            depth: view(DEPTH, self.samples, drawn),
+            depth: view(DEPTH, self.samples, let_go),
             picture,
             read,
         }
@@ -2192,12 +2218,17 @@ impl Renderer {
         picture.copy_from_slice(&self.read(&on, width, height));
     }
 
+    /// The depth of a scene. With a light of the game's own (`fit`) it is let go as soon as the scene
+    /// is drawn, and on a card that can (a phone's) takes no memory.
     pub(crate) fn depth_view(&self, w: u32, h: u32) -> wgpu::TextureView {
         self.attachment(w, h, DEPTH)
     }
 
-    /// The many-sampled picture the window draws into before averaging.
+    /// The many-sampled picture the window draws into before averaging: let go once averaged, so it
+    /// too takes no memory where a card can do without. With one sample nothing is drawn into it, and
+    /// it is one pixel.
     pub(crate) fn color_view(&self, w: u32, h: u32) -> wgpu::TextureView {
+        let (w, h) = if self.samples > 1 { (w, h) } else { (1, 1) };
         self.attachment(w, h, self.format)
     }
 
@@ -2211,8 +2242,8 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: match format {
-                    DEPTH => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    _ => wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    DEPTH if !self.lone => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    _ => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 },
                 view_formats: &[],
                 texture_binding_view_dimension: None,

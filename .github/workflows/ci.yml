@@ -45,6 +45,11 @@ jobs:
           for script in examples/valley/walk.txt examples/valley/sounds.txt; do
             cargo run --release --locked --example valley -- --run "$script"
           done
+      - name: Other example scripts
+        run: |
+          for script in drive/drive first/test cables/cables; do
+            cargo run --release --locked --example "${script%/*}" -- --run "examples/$script.txt" --no-pictures
+          done
       # the game in a real window on a virtual screen, never in front: it is still up after two minutes,
       # and a picture of it is kept
       - name: A window on Linux

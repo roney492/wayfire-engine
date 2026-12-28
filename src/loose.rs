@@ -19,7 +19,7 @@ const FOLLOW_UP: f32 = 0.4;
 /// or a run gives, and less than somebody who is off at once.
 const THROW: f32 = 6.0;
 /// Metres from the camera past which nothing swings: it could not be seen to.
-const FAR: f32 = 45.0;
+pub(crate) const FAR: f32 = 45.0;
 /// Steps between two looks for a roof over somebody, which keeps the wind off.
 const ROOF: u64 = 20;
 /// How tall a person is that the springs are made for: on others they swing by so much more or less.

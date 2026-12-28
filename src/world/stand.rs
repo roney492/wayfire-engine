@@ -300,7 +300,7 @@ impl World {
     /// before it is shown. `at` is what its model is drawn at, whose floor the pose was made for. One
     /// who lies is left as they are, as is one who climbs, swims or rides.
     pub fn put_feet_down(&mut self, name: &str, legs: &[Leg], at: Mat4, moves: &mut [Mat4]) {
-        if self.climbing(name).is_some() || self.vault(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
+        if self.far_off(at.w_axis.truncate()) || self.climbing(name).is_some() || self.vault(name).is_some() || self.swimming(name).is_some() || self.on_ladder(name).is_some() || self.riding(name).is_some() {
             return;
         }
         let (origin, up, into) = (at.w_axis.truncate(), at.y_axis.truncate().normalize_or(Vec3::Y), at.inverse());

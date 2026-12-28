@@ -93,6 +93,12 @@ Godot's physics and Rapier differ: tune weights, friction and pushes here rather
 | `StandardMaterial3D` | a picture, `set_normal_map`, `set_surface` (rough, metal, glow). `set_look`: `Look::Unlit` (unshaded), `Look::Sheer` (alpha blended), `Look::Shine` (added); `set_tint` with alpha blends any thing; `set_glow`. Colours are linear: `linear([r, g, b])` of a Godot `Color` |
 | `MultiMeshInstance3D`, LOD | `add_batch` with `levels`; `simplified` makes a lighter mesh; `grass` for grass |
 
+Set `world.light` and `world.quality` in `build`, before the first picture, and on every screen of the game. With a
+light of its own a game has no rain map, corner shade or mirror on the card, its depth is not kept (a phone's card
+may then leave it out of memory; not yet measured on one), and what has no normal map is drawn by a shorter shader
+(a fifth less for a scene of 40 textured models, on a GTX 1650). A screen without it is drawn the long way, with
+all of those.
+
 ### UI, input, sound, saving
 
 | Godot | Wayfire |

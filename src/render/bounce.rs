@@ -99,6 +99,7 @@ pub(super) struct Bounce {
     shader: wgpu::ShaderModule,
     cut_layout: wgpu::PipelineLayout,
     compute_layouts: [wgpu::PipelineLayout; 2],
+    cache: Option<wgpu::PipelineCache>,
     uniform: wgpu::Buffer,
     /// In place of the probes while they are not in use.
     none: wgpu::BindGroup,
@@ -121,6 +122,7 @@ impl Bounce {
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         [frame, picture]: [&wgpu::BindGroupLayout; 2],
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Bounce {
         let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
         let layout = |entries: &[wgpu::BindGroupLayoutEntry]| {
@@ -167,6 +169,7 @@ impl Bounce {
             shader: shader.clone(),
             cut_layout,
             compute_layouts,
+            cache: cache.cloned(),
             uniform,
             none,
             store: None,
@@ -207,7 +210,7 @@ impl Bounce {
                     targets: &[Some(wgpu::ColorTargetState { format: SHADE, blend: None, write_mask: wgpu::ColorWrites::empty() })],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: self.cache.as_ref(),
             })
         });
         let compute = [("trace", &self.compute_layouts[0]), ("store", &self.compute_layouts[1])].map(|(name, layout)| {
@@ -217,7 +220,7 @@ impl Bounce {
                 module: &self.shader,
                 entry_point: Some(name),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: self.cache.as_ref(),
             })
         });
         (cut, compute)

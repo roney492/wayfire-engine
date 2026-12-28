@@ -26,6 +26,7 @@ use crate::hud::{Painter, on_screen, screen_of};
 use crate::report::{self, Recorder};
 use crate::shortcuts::Shortcuts;
 use crate::sound::Output;
+use crate::render::Card;
 use crate::{DT, Input, Renderer, World};
 
 /// How far from centre a stick must be pushed to count: worn sticks do not rest at zero.
@@ -242,6 +243,15 @@ struct Screen {
     window: Option<Arc<Window>>,
     target: Arc<Target>,
     config: wgpu::SurfaceConfiguration,
+    device: wgpu::Device,
+    /// The card, while the splash is up and there is no world yet to say what a renderer is to be
+    /// built for: built before, it would be built a second time as soon as there is one.
+    card: Option<Card>,
+    drawing: Option<Drawing>,
+}
+
+/// What draws the world, and what of the window's size it draws into.
+struct Drawing {
     renderer: Renderer,
     color: wgpu::TextureView,
     depth: wgpu::TextureView,
@@ -254,18 +264,27 @@ impl Screen {
         }
         (self.config.width, self.config.height) = (width, height);
         if let Target::Surface(surface) = &*self.target {
-            surface.configure(&self.renderer.device, &self.config);
+            surface.configure(&self.device, &self.config);
         }
-        self.depth = self.renderer.depth_view(width, height);
-        self.color = self.renderer.color_view(width, height);
+        if let Some(Drawing { renderer, color, depth }) = &mut self.drawing {
+            (*depth, *color) = (renderer.depth_view(width, height), renderer.color_view(width, height));
+        }
     }
 
-    /// Have the renderer as the world's settings ask, and its targets with it.
+    /// Have the renderer as the world's settings ask, and its targets with it: built here, the first
+    /// time there is a world to ask.
     fn fit(&mut self, world: &World) {
-        if self.renderer.fit(world) {
-            let (width, height) = (self.config.width, self.config.height);
-            self.depth = self.renderer.depth_view(width, height);
-            self.color = self.renderer.color_view(width, height);
+        let (width, height) = (self.config.width, self.config.height);
+        let targets = |renderer: &Renderer| (renderer.color_view(width, height), renderer.depth_view(width, height));
+        if let Some(card) = self.card.take() {
+            let renderer = Renderer::fitted(card, world);
+            let (color, depth) = targets(&renderer);
+            self.drawing = Some(Drawing { renderer, color, depth });
+        }
+        if let Some(Drawing { renderer, color, depth }) = &mut self.drawing
+            && renderer.fit_soon(world)
+        {
+            (*color, *depth) = targets(renderer);
         }
     }
 }
@@ -464,17 +483,15 @@ impl App {
         &mut self,
         window: Option<Arc<Window>>,
         target: Target,
-        renderer: Renderer,
+        card: Card,
         config: wgpu::SurfaceConfiguration,
     ) {
-        let depth = renderer.depth_view(config.width, config.height);
-        let color = renderer.color_view(config.width, config.height);
         let mut splash = Splash {
             front: self.front.clone(),
             art: Art::new(&self.front, config.height),
-            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
-            device: renderer.device.clone(),
-            queue: renderer.queue.clone(),
+            painter: Painter::new(&card.device, &card.queue, card.painted()),
+            device: card.device.clone(),
+            queue: card.queue.clone(),
             up: Instant::now(),
             done: 0.04,
             frames: 0,
@@ -490,7 +507,7 @@ impl App {
         self.splashed = self.started.elapsed().as_secs_f32();
         // the waits are counted from when it can be seen
         (splash.last, splash.longest) = (Instant::now(), 0.0);
-        self.screen = Some(Screen { window, target: target.clone(), config, renderer, color, depth });
+        self.screen = Some(Screen { window, target: target.clone(), config, device: card.device.clone(), card: Some(card), drawing: None });
         // it moves from here on, also while the window system settles the new window
         self.moving = Some(Moving::start(splash, target));
     }
@@ -561,11 +578,12 @@ impl App {
         }
         screen.fit(&self.world);
         let size = (screen.config.width, screen.config.height);
-        let queue = screen.renderer.queue.clone();
+        let Some(Drawing { renderer, color, depth }) = &mut screen.drawing else { return true };
+        let queue = renderer.queue.clone();
         let shown = screen.target.show(&queue, |on| {
             let view = on.create_view(&Default::default());
-            screen.renderer.draw(&self.world, size, &screen.color, Some(&view), None, &screen.depth);
-            screen.renderer.overlay(&self.world, on);
+            renderer.draw(&self.world, size, color, Some(&view), None, depth);
+            renderer.overlay(&self.world, on);
             if let Some(fade) = &mut self.fade
                 && !fade.over(on)
             {
@@ -573,7 +591,7 @@ impl App {
             }
             if let Some((note, since)) = &mut self.note {
                 note.hud.screen = self.world.hud.screen;
-                screen.renderer.overlay(note, on);
+                renderer.overlay(note, on);
                 if since.elapsed().as_secs_f32() > NOTE {
                     self.note = None;
                 }
@@ -598,7 +616,7 @@ impl App {
         }
         // with no screen, wait for the card, or pictures pile up and the rate is that of asking
         if screen.window.is_none() {
-            screen.renderer.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+            screen.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
         }
         if self.stop_after.is_some_and(|n| self.drawn >= n) {
             let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
@@ -629,7 +647,9 @@ impl App {
         self.pads = Gilrs::new().ok();
         self.audio = Output::open(loudness(self.stop_after));
         screen.fit(&self.world);
-        screen.renderer.warm_up(&self.world, size, &screen.color, &screen.depth);
+        if let Some(Drawing { renderer, color, depth }) = &mut screen.drawing {
+            renderer.warm_up(&self.world, size, color, depth);
+        }
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {
             // what the window became while the splash had it
@@ -658,10 +678,11 @@ impl App {
     fn report(&mut self, crash: Option<&str>) {
         let Some(screen) = &mut self.screen else { return };
         let size = (screen.config.width, screen.config.height);
-        let picture = if crash.is_none() { screen.renderer.capture_window(&self.world, size) } else { None };
+        let mut renderer = screen.drawing.as_mut().map(|drawing| &mut drawing.renderer);
+        let picture = renderer.as_mut().filter(|_| crash.is_none()).and_then(|renderer| renderer.capture_window(&self.world, size));
         let mut about = crash.map_or_else(String::new, |said| format!("the game stopped: {said}\n"));
         about += &format!(
-            "window {}x{} fps={:.0} card={:?}\n", size.0, size.1, 1.0 / self.pace.max(0.0001), screen.renderer.card,
+            "window {}x{} fps={:.0} card={:?}\n", size.0, size.1, 1.0 / self.pace.max(0.0001), renderer.map_or("", |r| &r.card),
         );
         let said = match report::save(&self.reports, &mut self.world, picture, &about, crash.is_some()) {
             Ok(folder) => format!("Bug report saved: {}", folder.display()),
@@ -718,28 +739,28 @@ impl ApplicationHandler for App {
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
-        let renderer = Renderer::new(&instance, Some(&surface), 4).unwrap_or_else(|e| {
+        let card = Card::open(&instance, Some(&surface)).unwrap_or_else(|e| {
             eprintln!("cannot draw: {e}");
             std::process::exit(1)
         });
         let size = window.inner_size();
         let config = wgpu::SurfaceConfiguration {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format: renderer.format,
+            format: card.format,
             width: size.width.max(1),
             height: size.height.max(1),
             present_mode: wgpu::PresentMode::AutoVsync,
             desired_maximum_frame_latency: 2,
             alpha_mode: wgpu::CompositeAlphaMode::Auto,
-            view_formats: vec![renderer.painter.format],
+            view_formats: vec![card.painted()],
             color_space: Default::default(),
         };
-        surface.configure(&renderer.device, &config);
-        if let Some(name) = &renderer.software {
+        surface.configure(&card.device, &config);
+        if let Some(name) = &card.software {
             println!("note: drawing in software, with {name}, not a graphics card");
         }
         self.instance = Some(instance);
-        self.splash_up(Some(window), Target::Surface(surface), renderer, config);
+        self.splash_up(Some(window), Target::Surface(surface), card, config);
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
@@ -965,23 +986,23 @@ pub(crate) fn smoke(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32
 /// The game begun with no window, to stop after so many frames.
 fn unseen(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> Result<App, String> {
     let mut app = App::new(front, None, Some(frames));
-    let renderer = Renderer::try_offscreen(4)?;
-    if let Some(name) = &renderer.software {
+    let card = Card::open(&wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None)?;
+    if let Some(name) = &card.software {
         println!("note: drawing in software, with {name}, not a graphics card");
     }
     // as a window of the size one asks for is, on a screen that is not scaled
     let config = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        format: renderer.format,
+        format: card.format,
         width: 1280,
         height: 720,
         present_mode: wgpu::PresentMode::AutoVsync,
         desired_maximum_frame_latency: 2,
         alpha_mode: wgpu::CompositeAlphaMode::Auto,
-        view_formats: vec![renderer.painter.format],
+        view_formats: vec![card.painted()],
         color_space: Default::default(),
     };
-    let unseen = renderer.device.create_texture(&wgpu::TextureDescriptor {
+    let unseen = card.device.create_texture(&wgpu::TextureDescriptor {
         label: None,
         size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
         mip_level_count: 1,
@@ -992,7 +1013,7 @@ fn unseen(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> Resul
         view_formats: &config.view_formats,
         texture_binding_view_dimension: None,
     });
-    app.splash_up(None, Target::Unseen(unseen), renderer, config);
+    app.splash_up(None, Target::Unseen(unseen), card, config);
     app.begin(build);
     Ok(app)
 }
@@ -1054,6 +1075,49 @@ mod tests {
         };
         assert_eq!(smoke(Front::default(), Box::new(build), 5), 0);
         assert_eq!((stepped.get(), closed.get()), (6, true), "five frames and the closing one");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_window_builds_its_renderer_once_and_for_what_the_game_asks() {
+        let built = || crate::render::BUILT.with(|built| built.get());
+        let before = built();
+        let build = || {
+            let mut world = World::new();
+            (world.quality.msaa, world.quality.shadows) = (1, crate::Shadows::Off);
+            world
+        };
+        assert_eq!(smoke(Front::default(), Box::new(build), 2), 0);
+        assert_eq!(built() - before, 1, "not once for the splash and again for the game");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_change_of_samples_as_a_game_plays_holds_no_picture_up() {
+        let build = || {
+            let mut world = World::new();
+            world.add_box("box", rapier3d::glamx::Vec3::ZERO, rapier3d::glamx::Vec3::ONE, [1.0; 3], false);
+            world.add_player(rapier3d::glamx::Vec3::new(0.0, 0.0, -6.0), 0.0);
+            world.on_step(|world| {
+                if world.frame() == 5 {
+                    world.quality.msaa = 1;
+                }
+            });
+            world
+        };
+        let mut app = unseen(Front::default(), Box::new(build), 100_000).expect("something to draw with");
+        let samples = |app: &App| app.screen.as_ref().and_then(|s| s.drawing.as_ref()).map(|d| d.renderer.samples);
+        // each picture: the samples it was drawn with, and the milliseconds it took
+        let mut pictures = Vec::new();
+        while samples(&app) != Some(1) && pictures.len() < 100_000 {
+            let began = Instant::now();
+            assert!(app.frame());
+            pictures.push((samples(&app), began.elapsed().as_secs_f32() * 1000.0));
+        }
+        let after = &pictures[5.min(pictures.len())..];
+        let worst = after.iter().map(|p| p.1).fold(0.0, f32::max);
+        println!("{} pictures with 4 samples while those for 1 were built, the longest {worst:.1} ms", after.len());
+        assert!(samples(&app) == Some(1) && after.len() > 1, "it went on drawing as it was, and then changed: {pictures:?}");
     }
 
     #[test]

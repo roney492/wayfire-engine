@@ -1126,6 +1126,66 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
     return out;
 }
 
+// ---- by a game's own light, a material with no relief ----
+
+// What `shaded` gives by a game's own light for a material with no relief and no picture of what it
+// glows with, on a thing that is neither grass nor worn: there nothing is wet or snowed on, so two
+// pictures are read where `shaded` reads four, no relief is worked out and none of that is gone
+// through. `shine` is what the material's picture of its roughness and metalness says.
+fn owned(in: Out, front: bool, texel: vec3f, cover: f32, through: f32, shine: vec4f) -> Targets {
+    let look = in.thing.y & 15u;
+    var color: vec3f;
+    if look == 11u {  // no light falls on it: its own colours
+        color = toned(texel * in.color);
+    } else {
+        var normal = normalize(in.normal);
+        if !front && look != 4u {
+            normal = -normal;
+        }
+        let own = texel * in.color;
+        var rough = MATTE;
+        var metal = 0.0;
+        if surface.glow.w > 0.5 {
+            rough = clamp(surface.shine.x * shine.g, 0.0, 1.0);
+            metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
+        }
+        let f0 = mix(vec3f(0.04), own, metal);
+        color = toned(lit_plainly(own * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb + own * in.glow);
+    }
+    if (in.thing.y & PICKED) != 0u {
+        let facing = abs(dot(normalize(in.normal), normalize(frame.eye.xyz - in.pos)));
+        let breath = 1.0 - 0.35 * (0.5 + 0.5 * sin(frame.sun.w * 4.5));
+        color += vec3f(0.48, 1.0, 0.66) * (pow(1.0 - min(facing, 1.0), 2.4) * 1.5 + 0.16) * breath;
+    }
+    if (in.thing.y & HIT) != 0u {
+        color = mix(color, vec3f(1.0), 0.6);
+    }
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+@fragment
+fn fs_own(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv);
+    let shine = textureSample(shine_map, smp, in.uv);
+    let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
+    if cover <= 0.0 {
+        discard;
+    }
+    // cut-out pictures are leaves and fronds: let the light through them
+    let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
+    return owned(in, front, texel.rgb, cover, through, shine);
+}
+
+// The same for a picture with no holes, also on what bends by its bones: it never drops a pixel, so
+// the card need not shade what is hidden.
+@fragment
+fn fs_own_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    return owned(in, front, textureSample(picture, smp, in.uv).rgb, 1.0, 0.0, textureSample(shine_map, smp, in.uv));
+}
+
 // Falling water: strands that go down as fast as they have fallen far, and part on the way.
 fn falling(in: Out, normal: vec3f) -> Targets {
     let since = sqrt(max(in.uv.y, 0.0) * 0.204 + 0.05);  // seconds since it left the top

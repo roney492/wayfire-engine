@@ -226,8 +226,7 @@ fn a_game_with_a_light_of_its_own_has_nothing_on_the_card_that_it_never_draws() 
 #[test]
 #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
 fn by_its_own_light_a_window_keeps_neither_the_many_samples_nor_the_depth() {
-    let mut world = seen_flat();
-    card(&mut world, "wall", Vec3::ZERO, 2.0, [1.0; 3], Look::Plain);
+    let mut world = lean_scene(false);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let mut window = Renderer::new(&instance, None, 4).expect("a graphics card");
     let out = super::target(&window.device, SIZE, window.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
@@ -243,9 +242,77 @@ fn by_its_own_light_a_window_keeps_neither_the_many_samples_nor_the_depth() {
         window.draw(&world, SIZE, &color, Some(&out), None, &depth);
         assert!(!window.fit(&world));
     }
-    // with one sample nothing is drawn into the many, which are one pixel
+    // with one sample nothing is drawn into the many, which are one pixel; and a change of samples
+    // leaves on the card what of the world is there
+    let on_card = |r: &Renderer| (r.meshes.iter().filter(|m| m.buffers.is_some()).count(), r.pictures.len(), r.bound.is_some());
+    let before = on_card(&window);
     world.quality.msaa = 1;
-    assert!(window.fit(&world) && window.color_view(SIZE.0, SIZE.1).texture().width() == 1);
+    assert!(window.fit(&world) && window.samples == 1 && window.color_view(SIZE.0, SIZE.1).texture().width() == 1);
+    assert!(on_card(&window) == before && before.0 >= 5 && before.1 == 3 && before.2, "{before:?}");
     let (color, depth) = (window.color_view(SIZE.0, SIZE.1), window.depth_view(SIZE.0, SIZE.1));
     window.draw(&world, SIZE, &color, Some(&out), None, &depth);
+}
+
+/// A scene by a game's own light: a picture with holes and one without, a surface that shines and
+/// glows, a plain colour, a tint, leaves, and a fin with a bone that waves.
+fn lean_scene(relief: bool) -> World {
+    let mut world = seen_flat();
+    world.light = Some(Light {
+        sun: Vec3::new(0.4, 0.5, 1.0),
+        sun_color: [0.7, 0.6, 0.5],
+        ambient: [0.15, 0.2, 0.25],
+        fill: Vec3::new(-1.0, 0.2, 0.5),
+        fill_color: [0.1, 0.2, 0.3],
+        rim: [0.3, 0.3, 0.2],
+        fog: [0.2, 0.4, 0.6],
+        fog_density: 0.02,
+        caustics: 0.5,
+        caustics_size: 2.0,
+        ..Light::default()
+    });
+    let mut picture = image::RgbaImage::from_fn(8, 8, |x, y| image::Rgba([200, 30 * x as u8, 30 * y as u8, 255]));
+    let mut materials = vec![world.add_material(picture.clone())];
+    picture.put_pixel(3, 3, image::Rgba([0, 0, 0, 0]));
+    materials.push(world.add_material(picture));
+    materials.push(world.add_surface(crate::Surface { rough: 0.3, metal: 0.5, glow: [0.0, 0.1, 0.0] }));
+    if relief {
+        // a relief that is flat, which the long way reads and the short one never has to
+        for &m in &materials {
+            world.materials[m].normal = Some(Box::new(|| Some(image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 255])))));
+        }
+    }
+    for (i, material) in materials.into_iter().map(Some).chain([None]).enumerate() {
+        let mut ball = Mesh::capsule(0.5, 0.8, [0.9, 0.8, 0.7]);
+        ball.material = material;
+        let ball = world.add_mesh(ball);
+        world.add_static(&format!("ball{i}"), ball, Mat4::from_translation(Vec3::new(-6.0 + 2.5 * i as f32, 1.5, 0.0)), None);
+    }
+    world.set_tint("ball0", [0.5, 1.0, 1.0, 1.0]);
+    world.set_glow("ball3", 0.3);
+    world.set_look("ball1", Look::Foliage);
+    let mut fin = Mesh::card(Vec2::new(2.0, 1.0), [1.0, 0.9, 0.8], None).waving(Vec3::X, Vec3::Y);
+    fin.material = Some(0);
+    let bones = vec![crate::Bone { name: "root".into(), parent: None, rest: Vec3::ZERO }];
+    let skin = crate::Skin::new(&mut world, bones, fin, vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); 4]);
+    world.add_static("fin", skin.mesh, Mat4::from_translation(Vec3::new(-4.0, -2.5, 0.0)), None);
+    skin.bend(&mut world, "fin", &[Mat4::from_rotation_z(0.2)]);
+    world.set_wave("fin", 1.0, 0.3, 2.0);
+    world
+}
+
+#[test]
+#[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+fn the_short_way_of_drawing_by_a_games_own_light_gives_what_the_long_way_does() {
+    let (short, long) = (lean_scene(false), lean_scene(true));
+    let mut renderer = Renderer::offscreen();
+    let lean = renderer.capture(&short, SIZE.0, SIZE.1);
+    assert!(renderer.own_pipelines.is_some() && renderer.pictures.iter().all(|p| p.2), "none has a relief");
+    let mut renderer = Renderer::offscreen();
+    let full = renderer.capture(&long, SIZE.0, SIZE.1);
+    assert!(renderer.pictures.iter().all(|p| !p.2), "each has a relief too");
+    assert_eq!(lean.ids, full.ids, "the same things in the same pixels");
+    let drawn = lean.ids.iter().filter(|&&id| id != 0).count();
+    assert!(drawn > 4000 && (1..=5).all(|id| lean.ids.contains(&id)), "{drawn} pixels of things");
+    let worst = lean.rgba.iter().zip(&full.rgba).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst <= Some(2), "a colour is {worst:?} of 255 off");
 }

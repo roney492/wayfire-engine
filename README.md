@@ -244,6 +244,9 @@ the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire t
 
 A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`, `bounce`; the default is 4,
 `Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
+another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
+so no picture waits. Other `shadows` build the renderer anew, which a player sees as a pause.
 
 ## The valley
 

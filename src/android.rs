@@ -105,6 +105,9 @@ mod app {
         }
         // SAFETY: the game has only just started, and nothing of it reads the environment yet
         unsafe { std::env::set_var("XDG_DATA_HOME", home.join("data")) };
+        // what the card compiles of pipelines is kept for the next start (`Card::open_keeping`)
+        // SAFETY: as above
+        unsafe { std::env::set_var("WAYFIRE_PIPELINES", home.join("pipelines")) };
         if let Err(e) = std::env::set_current_dir(&files) {
             eprintln!("cannot go to {}: {e}", files.display());
         }

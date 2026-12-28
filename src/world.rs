@@ -2911,7 +2911,14 @@ impl World {
             let body = other.parent().map(|b| &self.physics.bodies[b]);
             let (depth, way) = (-touch.dist, pose.rotation * touch.normal1);
             let side = flat(way).normalize_or_zero();
-            match body {
+            // a door is a wall once it is locked, or as far as it turns the way they push it
+            let stands = other.parent().and_then(|b| self.hinges.iter().find(|h| h.body == b)).is_some_and(|hinge| {
+                let leaf = &self.physics.bodies[hinge.body];
+                let angle = turned(hinge.shut, *leaf.rotation());
+                let push = (pose.transform_point(touch.point1) - leaf.translation()).cross(way).y;
+                !leaf.is_dynamic() || if push > 0.0 { angle > hinge.range[1] - 0.02 } else { angle < hinge.range[0] + 0.02 }
+            });
+            match body.filter(|_| !stands) {
                 // a loose thing leans into them a little: it is what gives way, so they are not moved
                 Some(body) if body.is_dynamic() => {
                     if depth > CLIP_DEPTH {
@@ -3427,7 +3434,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
+    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3479,6 +3486,7 @@ impl World {
         match axis {
             "relief" => return self.relief_value(thing),
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
+            "trunk_in" => return self.trunk_in_walls(thing),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
             "open" => return self.opened(thing),
             "drops" => return self.sprays.iter().find(|s| s.name == thing).map(|s| s.live as f32),
@@ -4240,6 +4248,18 @@ mod tests {
         assert_eq!(run_script(with_door(), script), 0);
         let script = "wait 30\nKeyO 1\nwait 150\nput player 0 0 2.6 -60\nforward+run 60\nexpect door.swung < -99\nexpect clips 0";
         assert_eq!(run_script(with_door(), script), 0);
+        // nor is one gone further into by who is some way in it already, and once they stop they come out
+        // of it: shut, from the side it opens to, and locked, from the other
+        let script = "wait 30\nput player 0 0 2.27 180\nforward 60\nexpect door.swung > -0.5\nexpect z > 2.26\nwait 30\nexpect z > 2.3";
+        assert_eq!(run_script(with_door(), script), 0);
+        let mut world = with_door();
+        world.on_step(|w| {
+            if w.frame == 20 {
+                w.lock("door", true);
+            }
+        });
+        let script = "wait 30\nput player 0 0 1.73 0\nforward 60\nexpect z < 1.74\nwait 30\nexpect z < 1.7";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

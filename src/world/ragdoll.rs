@@ -18,6 +18,8 @@ pub use held::Hold;
 
 /// Set in the `user_data` of the solids and the bodies of whoever is limp. A name's number is below it.
 pub(super) const LIMP: u128 = 1 << 100;
+/// Metres that the flesh of one who is limp gives to what it is pressed on.
+const PRESSED: f32 = 0.015;
 /// A part of the trunk whose joint is this near that of the part it hangs from, as a share of the
 /// body's length, is one with it.
 const NEAR: f32 = 0.06;
@@ -897,10 +899,27 @@ impl World {
                         push += hit.normal * ((met - to).dot(hit.normal) + r * 0.6);
                     }
                 }
-                for end in [at * a + push, at * b + push] {
-                    let under = self.height_at(end.x, end.z).map_or(0.0, |y| y - end.y);
-                    if under > 0.0 && self.terrain.as_ref().is_some_and(|t| t.covers(end.x, end.z)) {
-                        push.y += under + r;
+                for end in [at * a, at * b] {
+                    let end = end + push;
+                    let Some(y) = self.height_at(end.x, end.z).filter(|_| self.terrain.as_ref().is_some_and(|t| t.covers(end.x, end.z))) else { continue };
+                    let way = self.normal_at(end.x, end.z);
+                    let over = (end.y - y) * way.y;
+                    push += way * (r - PRESSED - over).max(0.0);
+                }
+                // and nor does it sink in from the side, as the physics lets it for a while where the
+                // rest of them bears down on it: not in what stands there, nor in a heavy loose thing
+                let bears = |h: ColliderHandle, c: &Collider| {
+                    let heavy = |b: &RigidBody| b.is_fixed() || b.is_dynamic() && b.user_data & LIMP == 0 && b.mass() > 4.0;
+                    Some(c.user_data as usize) != self.ground && !self.is_walker(h) && !self.in_hands(c) && c.parent().is_none_or(|b| heavy(&self.physics.bodies[b]))
+                };
+                let filter = QueryFilter::default().groups(car::keep::living_groups()).exclude_sensors().predicate(&bears);
+                let flesh = Capsule::new(at * a, at * b, r);
+                for (_, other) in self.physics.query_pipeline_with_filter(filter).intersect_shape(Pose::from_translation(push), &flesh) {
+                    let pose = Pose::from_translation(push);
+                    let touch = self.physics.narrow_phase.query_dispatcher().contact(&pose.inv_mul(other.position()), &flesh, other.shape(), 0.0);
+                    // (what is through it is put back by the line of its bone)
+                    if let Some(touch) = touch.ok().flatten().filter(|t| -t.dist < 1.5 * r) {
+                        push -= touch.normal1 * (-touch.dist - PRESSED).max(0.0);
                     }
                 }
             }

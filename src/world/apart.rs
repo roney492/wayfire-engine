@@ -68,7 +68,7 @@ impl Done {
 /// The same for both, as last done and the frame before that.
 #[derive(Default)]
 pub(super) struct Kept {
-    frame: u64,
+    pub(super) frame: u64,
     now: [Done; 2],
     before: Option<[Done; 2]>,
 }
@@ -102,17 +102,17 @@ fn allowed(one: &Skin, other: &Skin, meant: &[Meant]) -> (Vec<Vec<f32>>, Vec<usi
 }
 
 /// The bones of a body by what they do when it gives way.
-struct Joints {
+pub(super) struct Joints {
     /// The back from the waist up, and the neck and the head.
-    turn: [Vec<usize>; 2],
+    pub(super) turn: [Vec<usize>; 2],
     /// Which of those a bone goes with, or 2 for the hips and the legs and 3 for the arms.
-    of: Vec<usize>,
+    pub(super) of: Vec<usize>,
     /// The upper arms, from joint to joint at rest.
     uppers: Vec<(usize, Vec3, Vec3)>,
 }
 
 impl Joints {
-    fn of(skin: &Skin) -> Joints {
+    pub(super) fn of(skin: &Skin) -> Joints {
         let named = |part: &str| (0..skin.bones.len()).filter(|&b| skin.bones[b].name.ends_with(part)).collect::<Vec<_>>();
         let back = [named("Spine"), named("Spine1"), named("Spine2")].concat();
         let neck = [named("Neck"), named("Head")].concat();

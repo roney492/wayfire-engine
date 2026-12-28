@@ -323,13 +323,15 @@ impl Skin {
             }
         }
         if !world.held_already(name) {
-            self.hold_joints(world, name, &mut moves, false);
+            let at = world.things.iter().position(|t| t.name == name).map(|i| crate::render::model_of(world, i));
+            self.hold_joints(world, name, at, &mut moves, false);
         }
         world.set_bones(name, moves);
     }
 
-    /// No joint past what it does, and no arm in the rest of them, of moves as the card has them.
-    fn hold_joints(&self, world: &mut World, name: &str, moves: &mut [Mat4], before: bool) {
+    /// No joint past what it does, no head or trunk in a wall they are stood by, and no arm in the rest of
+    /// them, of moves as the card has them of one who is drawn `at` a place.
+    fn hold_joints(&self, world: &mut World, name: &str, at: Option<Mat4>, moves: &mut [Mat4], before: bool) {
         let asked = moves.to_vec();
         let arms = self.has_arms();
         let Some(mut past) = world.jointed(name, moves, !arms) else { return };
@@ -337,6 +339,10 @@ impl Skin {
             let off = self.by.inverse();
             let mut asked: Vec<Mat4> = asked.iter().map(|&m| m * off).collect();
             let mut on: Vec<Mat4> = moves.iter().map(|&m| m * off).collect();
+            // (a hand stays on the wall as far as its arm goes: only what leans on it is kept off)
+            if let Some(at) = at {
+                world.keep_trunk_out(name, self, at, &mut on);
+            }
             // out of the rest of them first, and the hands are asked to be where that has them: no joint
             // goes too far to get there
             let posed = on.clone();
@@ -357,7 +363,8 @@ impl Skin {
     pub fn jointed(&self, world: &mut World, name: &str, moves: Vec<Mat4>) -> Vec<Mat4> {
         let off = self.by.inverse();
         let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * self.by).collect();
-        self.hold_joints(world, name, &mut moves, true);
+        let at = world.things.iter().position(|t| t.name == name).map(|i| crate::render::model_of(world, i));
+        self.hold_joints(world, name, at, &mut moves, true);
         moves.into_iter().map(|m| m * off).collect()
     }
 
@@ -374,7 +381,7 @@ impl Skin {
                 moves = seen.into_iter().map(|m| on * m).collect();
             }
         }
-        self.hold_joints(world, name, &mut moves, true);
+        self.hold_joints(world, name, Some(at), &mut moves, true);
         moves.into_iter().map(|m| m * off).collect()
     }
 

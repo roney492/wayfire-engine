@@ -36,8 +36,8 @@ pub struct Sunk {
 /// in a frame, and filing the triangles of one takes longer than all else.
 #[derive(Default)]
 pub(crate) struct Kept {
-    /// By which thing it is, and whether its arms are left out.
-    drawn: RefCell<HashMap<(usize, bool), Rc<Drawn>>>,
+    /// By which thing it is, and what is left out of it.
+    drawn: RefCell<HashMap<(usize, &'static str), Rc<Drawn>>>,
     sunk: RefCell<Vec<(Rc<Drawn>, Rc<Drawn>, Vec<Sunk>)>>,
 }
 
@@ -130,8 +130,8 @@ fn cell(p: Vec3, side: f32) -> [i32; 3] {
 }
 
 impl Drawn {
-    /// `armless`: without the faces of its arms and hands.
-    fn of(world: &World, name: &str, armless: bool) -> Option<Rc<Drawn>> {
+    /// Without the faces of its hands and of the arm on that side, unless `less` is nothing.
+    fn of(world: &World, name: &str, less: &'static str) -> Option<Rc<Drawn>> {
         let i = world.things.iter().position(|t| t.name == name)?;
         let thing = &world.things[i];
         let mesh = &world.meshes[thing.mesh];
@@ -139,7 +139,7 @@ impl Drawn {
             return None;
         }
         let (made, model) = ([mesh.revision, mesh.made], model_of(world, i));
-        if let Some(kept) = world.skins.drawn.borrow().get(&(i, armless)).filter(|kept| {
+        if let Some(kept) = world.skins.drawn.borrow().get(&(i, less)).filter(|kept| {
             let was = &kept.from;
             (was.mesh, was.made, was.model) == (thing.mesh, made, model) && was.bones == thing.bones
         }) {
@@ -152,8 +152,11 @@ impl Drawn {
             part.vertices.iter().for_each(|&v| parts[v as usize] = k);
         }
         let (mut faces, mut of) = (Vec::new(), Vec::new());
-        let arm = |f: &[u32]| ["Arm", "Hand"].iter().any(|name| mesh.parts[parts[f[0] as usize]].name.contains(name));
-        for face in mesh.indices.chunks_exact(3).filter(|f| !(armless && arm(f))) {
+        let out = |f: &[u32]| {
+            let name = &mesh.parts[parts[f[0] as usize]].name;
+            !less.is_empty() && (name.contains("Hand") || name.contains("Arm") && name.contains(less))
+        };
+        for face in mesh.indices.chunks_exact(3).filter(|f| !out(f)) {
             let corners = [face[0], face[1], face[2]].map(|v| at[v as usize]);
             faces.push(corners);
             of.push(parts[face[0] as usize]);
@@ -163,7 +166,7 @@ impl Drawn {
         let boxes = faces.iter().map(|[a, b, c]: &[Vec3; 3]| [a.min(*b).min(*c), a.max(*b).max(*c)]).collect();
         let names = mesh.parts.iter().map(|p| p.name.clone()).collect();
         let drawn = Rc::new(Drawn { from, at, cells: Cells::of(&faces, low, high), faces, boxes, parts, of, names, low, high });
-        world.skins.drawn.borrow_mut().insert((i, armless), drawn.clone());
+        world.skins.drawn.borrow_mut().insert((i, less), drawn.clone());
         Some(drawn)
     }
 
@@ -221,18 +224,22 @@ impl World {
     /// Where the skins of two characters are in one another as they are drawn now, the deepest place of
     /// each two parts, deepest first. Their hair counts as it hangs, not as it swings. For checking: it
     /// goes by every triangle, which takes longer than a step has. Of a character in itself it tells the
-    /// forearms and the hands that are in the rest of it.
+    /// forearms and the hands that are in the rest of it, but for hands in each other.
     pub fn skins_in(&self, one: &str, other: &str) -> Vec<Sunk> {
         let own = one == other;
-        let (Some(one), Some(other)) = (Drawn::of(self, one, false), Drawn::of(self, other, own)) else { return Vec::new() };
+        // (of itself, each arm in all but that arm)
+        let sides = if own { ["Left", "Right"] } else { [""; 2] };
+        let (Some(one), Some(other), Some(right)) = (Drawn::of(self, one, ""), Drawn::of(self, other, sides[0]), Drawn::of(self, other, sides[1])) else { return Vec::new() };
         let same = |f: &&(Rc<Drawn>, Rc<Drawn>, Vec<Sunk>)| Rc::ptr_eq(&f.0, &one) && Rc::ptr_eq(&f.1, &other);
         if let Some(kept) = self.skins.sunk.borrow().iter().find(same) {
             return kept.2.clone();
         }
         let mut looked: Vec<(f32, (usize, usize), Vec3, &Drawn)> = Vec::new();
-        for (from, to, turned) in [(&*one, &*other, false), (&*other, &*one, true)].into_iter().take(if own { 1 } else { 2 }) {
+        let second = if own { (&*one, &*right, false) } else { (&*other, &*one, true) };
+        for ((from, to, turned), side) in [(&*one, &*other, false), second].into_iter().zip(sides) {
             for (&p, &part) in from.at.iter().zip(&from.parts) {
-                if own && !["ForeArm", "Hand"].iter().any(|lower| from.names[part].contains(lower)) {
+                let name = &from.names[part];
+                if own && !(name.contains(side) && ["ForeArm", "Hand"].iter().any(|lower| name.contains(lower))) {
                     continue;
                 }
                 if p.cmplt(to.low).any() || p.cmpgt(to.high).any() {
@@ -269,7 +276,7 @@ impl World {
     /// How near the skin of any part of `one` whose name has `part` in it comes to the skin of `other`,
     /// as they are drawn now. None if that is 30 cm or more.
     pub fn skins_off(&self, one: &str, part: &str, other: &str) -> Option<f32> {
-        let (one, other) = (Drawn::of(self, one, false)?, Drawn::of(self, other, false)?);
+        let (one, other) = (Drawn::of(self, one, "")?, Drawn::of(self, other, "")?);
         let mine = one.at.iter().zip(&one.parts).filter(|&(_, &k)| one.names[k].contains(part));
         let near = mine.fold(FAR, |near, (&p, _)| other.nearest(p, near).map_or(near, |n| n.1));
         (near < FAR).then_some(near)
@@ -291,11 +298,11 @@ impl World {
         };
         match how {
             "in" => {
-                Drawn::of(self, one, false).and(Drawn::of(self, other, false))?;
+                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
                 Some(self.skins_in(one, other).iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))
             }
             "off" => {
-                Drawn::of(self, one, false).and(Drawn::of(self, other, false))?;
+                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
                 Some(self.skins_off(one, part, other).unwrap_or(FAR))
             }
             _ => None,
@@ -368,7 +375,7 @@ mod tests {
             world.add_static(name, skin.mesh, Mat4::IDENTITY, None);
             skin.bend(&mut world, name, &vec![Mat4::IDENTITY; count]);
         }
-        let drawn = |world: &World| Drawn::of(world, "anna", false).expect("she is there");
+        let drawn = |world: &World| Drawn::of(world, "anna", "").expect("she is there");
         let first = drawn(&world);
         assert!(Rc::ptr_eq(&first, &drawn(&world)), "she has not moved");
         world.place_thing("ben", Mat4::from_translation(Vec3::X * 1.02));

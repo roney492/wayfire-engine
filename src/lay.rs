@@ -464,23 +464,16 @@ impl Skin {
     pub(crate) fn lay_arm_round(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, round: Option<(&[Limb], [f32; 2])>, give: f32, lies: f32, gathers: f32, given: &mut Given) {
         let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { return };
         let meant = Quat::from_mat4(&moves[hand]);
-        // (nor into the rest of its own body, though that gives a little more)
-        let (beside, back) = (self.beside(side, moves), at.inverse());
-        let deepest = |dot: &Dot, p: Vec3| {
-            let own = beside.as_ref().and_then(|b| b.deep(dot, back.transform_point3(p)));
-            let own = own.map(|(deep, way)| (deep - crate::own::PRESS + give, at.transform_vector3(way)));
-            [other.deep(p), own].into_iter().flatten().max_by(|a, b| a.0.total_cmp(&b.0))
-        };
         self.give_way(side, moves, gathers, given, |moves| {
             if let Some((limbs, thick)) = round {
                 self.swing_clear([upper, fore, hand], side, at, moves, limbs, thick);
             }
-            let deep = self.keep_arm_off(side, at, moves, &deepest, give, false, round.is_some());
+            let deep = self.keep_arm_off(side, at, moves, &|_, p| other.deep(p), give, false, round.is_some());
             if lies <= 0.0 {
                 return deep;
             }
             self.rest_hand(side, at, moves, other, lies, meant);
-            self.keep_arm_off(side, at, moves, &deepest, give, lies > 0.99, round.is_some()).max(deep)
+            self.keep_arm_off(side, at, moves, &|_, p| other.deep(p), give, lies > 0.99, round.is_some()).max(deep)
         });
     }
 

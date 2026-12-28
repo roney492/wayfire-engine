@@ -63,6 +63,11 @@ pub(in crate::world) struct Limits {
     swung: HashMap<String, (u64, [f32; 2], Option<[f32; 2]>)>,
     /// And how each of their arms gave way to the rest of them, the same.
     off: HashMap<String, (u64, [Given; 2], Option<[Given; 2]>)>,
+    /// And how each leans back from a wall, and how far off it they are drawn, the same.
+    pub(in crate::world) leant: HashMap<String, (u64, (Quat, Vec3), Option<(Quat, Vec3)>)>,
+    /// The last frame each was said to have hold of somebody, or to be had hold of.
+    holds: HashMap<String, u64>,
+    carried: HashMap<String, u64>,
     /// Whether a pose may ask for anything: `World::limit_poses`.
     free: bool,
 }
@@ -130,13 +135,30 @@ impl World {
         self.limits.swung.insert(name.into(), (self.frame, now, before));
     }
 
+    /// The one of this name has another in their arms in this frame, or on their shoulder: before either is
+    /// posed. Where the arms of the two are then is for the game to say: brought off their own clothes, one
+    /// would go into the other. Nor is the one who is carried drawn off a wall alone, and out of those arms:
+    /// a game keeps the two of them clear of it. (`keep_apart` says the first of both by itself.)
+    pub fn has_hold(&mut self, name: &str, of: &str) {
+        for who in [name, of] {
+            self.limits.holds.insert(who.into(), self.frame);
+        }
+        self.limits.carried.insert(of.into(), self.frame);
+    }
+
+    pub(in crate::world) fn is_carried(&self, name: &str) -> bool {
+        self.limits.carried.get(name) == Some(&self.frame)
+    }
+
     /// The forearms and the hands of the one of this name out of the rest of them, going on from the frame
     /// before this one.
     pub(crate) fn keep_off_itself(&mut self, name: &str, skin: &crate::Skin, moves: &mut [Mat4]) {
         let was = self.limits.off.remove(name);
         let before = was.and_then(|(frame, now, before)| if frame == self.frame { before } else { (frame + 1 == self.frame).then_some(now) });
         let mut now = before.clone().unwrap_or_default();
-        skin.keep_off_itself(moves, &mut now, self.frame);
+        // (and what is in a hand goes where the hand goes, into the arm that was moved after it was put there)
+        let holds = self.limits.holds.get(name) == Some(&self.frame) || self.has_in_hand(name) || self.apart.iter().any(|(two, kept)| kept.frame + 1 >= self.frame && (two.0 == name || two.1 == name));
+        skin.keep_off_itself(moves, &mut now, self.frame, holds);
         self.limits.off.insert(name.into(), (self.frame, now, before));
     }
 
@@ -347,6 +369,51 @@ mod tests {
         let deep = world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth);
         println!("{told:?}, {quickest:.2} in a step; {deep:.3} in as it is posed");
         assert!(deep > 0.03, "this pose is in it: {deep}");
+    }
+
+    #[test]
+    fn a_forearm_does_not_go_through_the_other() {
+        let mut world = level();
+        let skin = person_with_hands(&mut world);
+        with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);
+        let bone = |name: &str| skin.bones.iter().position(|b| b.name.ends_with(name)).expect("a bone");
+        // the right forearm across her, well off her chest, and the left wrist in the middle of it
+        let mut pose = stood(&skin);
+        let ahead = skin.joint(&pose, bone("Spine1")) + Vec3::new(0.05, 0.0, 0.35);
+        skin.bend_arm(1, &mut pose, ahead, Vec3::new(-1.0, -0.5, 0.0));
+        let middle = skin.joint(&pose, bone("RightForeArm")).lerp(skin.joint(&pose, bone("RightHand")), 0.6);
+        skin.bend_arm(0, &mut pose, middle, Vec3::new(1.0, -0.5, 0.0));
+        let deep = |world: &World| world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth);
+        for _ in 0..60 {
+            world.step(&Input::default());
+            skin.bend(&mut world, "anna", &pose);
+        }
+        let (kept, sunk) = (deep(&world), world.skins_in("anna", "anna"));
+        world.limit_poses(false);
+        world.step(&Input::default());
+        skin.bend(&mut world, "anna", &pose);
+        println!("{kept:.3} in, {:.3} as it is posed; {sunk:?}", deep(&world));
+        assert!(kept < 0.012, "{sunk:?}");
+        assert!(deep(&world) > 0.02, "this pose is in it: {}", deep(&world));
+
+        // but whoever has something in their hands, or somebody, has their arms where the game put them:
+        // what they hold was laid by those, and would be in an arm that is moved after it
+        world.limit_poses(true);
+        let settles = |world: &mut World, holds: &dyn Fn(&mut World)| {
+            for _ in 0..60 {
+                world.step(&Input::default());
+                holds(world);
+                skin.bend(world, "anna", &pose);
+            }
+            deep(world)
+        };
+        world.held_by("axe", Some("anna"));
+        let with_axe = settles(&mut world, &|_| ());
+        world.held_by("axe", None);
+        let with_him = settles(&mut world, &|w| w.has_hold("anna", "him"));
+        let free = settles(&mut world, &|_| ());
+        println!("her forearm is {with_axe:.3} in the other with an axe, {with_him:.3} with him, {free:.3} with nothing");
+        assert!(with_axe > 0.02 && with_him > 0.02 && free < 0.012);
     }
 
     #[test]

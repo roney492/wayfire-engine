@@ -34,6 +34,12 @@ struct Frame {
     weather: vec4f,       // the rain, how wet it is, the cloud, how dark by night or by cloud
     haze: vec4f,          // how much thicker the haze is, seconds drops have fallen, snow in the air and lying
     fog: vec4f,           // 1 where a side's view is drawn, half the ground, what a metre is of fog_map, the ground's end on it
+    surf: vec4f,          // a sea's waves (shore.wgsl): how high, seconds between, how far up they run, 1 when there are any
+    sea: vec4f,           // the colour of deep water, and how thick it is
+    moss_tint: vec4f,     // w is 1 where no snow lies on the heights
+    rock_tint: vec4f,
+    sand_tint: vec4f,     // w is 1 when ground_map says in alpha where sand is
+    across: vec4f,        // metres each ground picture covers where a place has its own: earth, rock, sand and wet sand; or 0
 }
 
 struct Limb {
@@ -66,7 +72,8 @@ struct Surface {
 const PI = 3.14159265;
 const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
-const HAIR = 64u;    // and this: how far its hair has swung is just before them, after that
+const HAIR = 64u;    // and this: how far its hem, its sleeves and its hair have swung, four matrices, is just
+                     // before them, after that
 const PICKED = 128u; // and this: lit round its edges, as something picked is
 const HIT = 256u;    // and this: blinking white, as something just hit is
 const CLEAR = 0.08;  // leaves keep this far off a limb
@@ -91,6 +98,7 @@ struct Out {
     @location(2) color: vec3f,
     @location(3) uv: vec2f,
     @location(4) @interpolate(flat) thing: vec2u,
+    @location(5) thrown: vec4f,  // what `bounced` says, for grass, weed and leaves alone
 }
 
 // How far `p` is from the middle line of a limb, and the nearest point on it.
@@ -220,7 +228,8 @@ struct Pull {
     @location(9) first: u32,    // where its thing's bones begin
     @location(10) bones: vec4u,
     @location(11) weights: vec4f,
-    @location(12) hair: f32,  // how much of the swing of its thing's hair it takes
+    @location(12) hair: f32,  // how much of the swing of its thing's hair it takes; below 0, of its clothes:
+                              // the whole of it says which piece, and the rest how much
 }
 
 // The vertex carried by the weighted mix of its bones.
@@ -230,10 +239,17 @@ fn bent(in: In, pull: Pull) -> In {
         + bones[at.z] * pull.weights.z + bones[at.w] * pull.weights.w;
     var out = in;
     out.pos = (blend * vec4f(in.pos, 1.0)).xyz;
-    if (in.thing.y & HAIR) != 0u {
-        out.pos += bones[pull.first - 1u][0].xyz * pull.hair;
-    }
     out.normal = (blend * vec4f(in.normal, 0.0)).xyz;
+    if (in.thing.y & HAIR) != 0u && pull.hair != 0.0 {
+        if pull.hair > 0.0 {
+            out.pos += (bones[pull.first - 1u] * vec4f(in.pos, 1.0)).xyz * pull.hair;
+        } else {
+            let off = (bones[pull.first - 4u + u32(-pull.hair)] * vec4f(in.pos, 1.0)).xyz * fract(-pull.hair);
+            // cloth lies on the body, and comes away from it but not into it
+            let out_of = normalize(out.normal);
+            out.pos += off - out_of * min(dot(off, out_of), 0.0) * 0.85;
+        }
+    }
     return out;
 }
 
@@ -251,7 +267,16 @@ fn stood(in: In) -> Out {
 
 @vertex
 fn vs(in: In) -> Out {
-    return stood(in);
+    var out = stood(in);
+    // Blades and leaves are lit as the ground under them and the crown they are of, which is much the
+    // same from one corner to the next: asked for here, and not for each pixel of all that are in a view.
+    let look = in.thing.y & 15u;
+    if look == 3u || look == 7u {
+        out.thrown = bounced(out.pos, vec3f(0.0, 1.0, 0.0), normalize(frame.eye.xyz - out.pos));
+    } else if look == 4u {
+        out.thrown = bounced(out.pos, normalize(out.normal), normalize(frame.eye.xyz - out.pos));
+    }
+    return out;
 }
 
 struct SkinnedOut {
@@ -276,7 +301,7 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
     out.uv = at.uv;
     out.thing = at.thing;
     if (in.thing.y & WORN) != 0u {
-        let worn = bones[pull.first - select(1u, 2u, (in.thing.y & HAIR) != 0u)];
+        let worn = bones[pull.first - select(1u, 5u, (in.thing.y & HAIR) != 0u)];
         out.worn = worn[0];
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }
@@ -437,6 +462,11 @@ fn glint(normal: vec3f, view: vec3f, to: vec3f, f0: vec3f, rough: f32) -> vec3f 
 // `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
 // is matte, which gives back `albedo` alone.
 fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
+    return lit_with(bounced(pos, normal, normalize(frame.eye.xyz - pos)), albedo, normal, pos, through, f0, rough);
+}
+
+// The same, with what comes off other things, or in at a door, known already (bounce.wgsl).
+fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
@@ -451,7 +481,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
     var sky_share = 1.0;
-    for (var i = 0u; i < frame.lamp_count.x; i++) {
+    for (var i = 0u; i < frame.lamp_count.w; i++) {
         let lamp = frame.lamps[i];
         if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
             let away = lamp.at.xyz - pos;
@@ -474,9 +504,7 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
             }
         }
     }
-    // what has come off other things, or in at a door (bounce.wgsl)
-    let thrown = bounced(pos, normal, view);
-    // where that is not known, under a roof little of the sky gets in. A wall is asked a step out from
+    // where `thrown` is not known, under a roof little of the sky gets in. A wall is asked a step out from
     // itself, past the eaves, and leaves and grass, which do not roof anything, are as open as what is
     // over them.
     if thrown.w < 1.0 && frame.lamp_count.y == 0u {  // not on low graphics
@@ -496,6 +524,12 @@ fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough:
         back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
     }
     return albedo * (sun + around + lamps) + back;
+}
+
+// A relief is held as the two numbers it leans by: it is of length 1, and the third follows.
+fn leaning(by: vec2f) -> vec3f {
+    let two = by * 2.0 - 1.0;
+    return vec3f(two, sqrt(max(1.0 - dot(two, two), 0.0)));
 }
 
 // Tilt a surface by its normal map. The directions the picture runs in are worked out from how
@@ -525,7 +559,7 @@ fn water_level() -> f32 {
 // The colour of deep water under this sky, as toned as what it is mixed with.
 fn murk() -> vec3f {
     let light = frame.sky_light.rgb * 1.2 + frame.sun_color.rgb * max(frame.sun.y, 0.0) * 0.4;
-    return toned(vec3f(0.018, 0.075, 0.07) * light);
+    return toned(frame.sea.rgb * light);
 }
 
 // What is seen through water fades into its colour, red first, by how far through it the eye
@@ -541,7 +575,7 @@ fn drowned(color: vec3f, pos: vec3f) -> vec3f {
     // the share of the way from the eye that is in the water
     let share = under / max(abs(frame.eye.y - pos.y), 0.001);
     let through = distance(pos, frame.eye.xyz) * share;
-    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + under * vec3f(0.75, 0.4, 0.33)));
+    let left = exp(-(through * vec3f(0.5, 0.27, 0.23) + under * vec3f(0.75, 0.4, 0.33)) * frame.sea.w);
     let deep = murk();
     return deep + (color - deep) * left;
 }
@@ -572,7 +606,7 @@ fn layer(s: Spot, across: f32, n: i32) -> vec3f {
 }
 
 fn bump(s: Spot, across: f32, n: i32) -> vec3f {
-    return textureSampleGrad(ground_normal, smp, s.at / across, n, s.dx / across, s.dy / across).rgb;
+    return leaning(textureSampleGrad(ground_normal, smp, s.at / across, n, s.dx / across, s.dy / across).rg) * 0.5 + 0.5;
 }
 
 // The rock's relief from all three sides, as its colour is: what each side's normal map tilts, as
@@ -690,15 +724,26 @@ fn fs_ground(in: Out) -> Targets {
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
     // the sand reaches far up in places and hardly at all in others
     let reach = (noise(p * 0.07) - 0.5) * 1.8 + (noise(p * 0.9) - 0.5) * 0.35;
-    let sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4 + reach);
-    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y);
+    var sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4 + reach);
+    if frame.sand_tint.w > 0.5 {
+        // (none lies on a steep face)
+        sandy = smoothstep(0.25, 0.75, map.a + reach * 0.12) * smoothstep(0.62, 0.8, base.y);
+    }
+    let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y) * (1.0 - frame.moss_tint.w);
     // each picture is only read where some of it shows
     let covered = sandy >= 1.0 || snowy >= 1.0;
     var moss = vec3f(0.0);
-    if !covered {
+    let own = frame.across.x > 0.0;
+    if !covered && !own {
         moss = mix(layer(top, 6.0, 0), layer(top, 37.0, 0), 0.45);
     }
     moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+    moss *= frame.moss_tint.rgb;
+    // (a place's own pictures are of closer by)
+    let grain = select(1.0, frame.across.y / 7.0, own);
+    if own && !covered {
+        moss = earth(top);
+    }
     // the picture from above is the one most stretched on a face, so it gives way first
     var w = pow(max(abs(base) - vec3f(0.0, 0.25, 0.0), vec3f(0.0)), vec3f(8.0));
     w /= w.x + w.y + w.z;
@@ -713,19 +758,19 @@ fn fs_ground(in: Out) -> Targets {
         var near_rock = vec3f(0.0);
         var far_rock = vec3f(0.0);
         if w.x > 0.004 {
-            near_rock += layer(east, 11.0, 1) * w.x;
-            far_rock += layer(east, 47.0, 1) * w.x;
+            near_rock += layer(east, 11.0 * grain, 1) * w.x;
+            far_rock += layer(east, 47.0 * grain, 1) * w.x;
         }
         if w.y > 0.004 {
-            near_rock += layer(top, 11.0, 1) * w.y;
-            far_rock += layer(top, 47.0, 1) * w.y;
+            near_rock += layer(top, 11.0 * grain, 1) * w.y;
+            far_rock += layer(top, 47.0 * grain, 1) * w.y;
         }
         if w.z > 0.004 {
-            near_rock += layer(south, 11.0, 1) * w.z;
-            far_rock += layer(south, 47.0, 1) * w.z;
+            near_rock += layer(south, 11.0 * grain, 1) * w.z;
+            far_rock += layer(south, 47.0 * grain, 1) * w.z;
         }
         // the broad picture is a blur from close by
-        rock = mix(near_rock, far_rock, 0.45 * smoothstep(4.0, 40.0, distance(pos, frame.eye.xyz))) * 0.72;
+        rock = mix(near_rock, far_rock, 0.45 * smoothstep(4.0, 40.0, distance(pos, frame.eye.xyz))) * 0.72 * frame.rock_tint.rgb;
         let bed = vec3f(0.3, 1.0, 0.3);
         broken = crags(pos, dx, dy, w, 11.0) + crags(pos, dx, dy, w, 2.3) * 0.6 + crags(pos, dx, dy, w, 37.0) * 1.3
             + crags(pos * bed, dx * bed, dy * bed, w, 4.5) * 1.2;
@@ -734,8 +779,10 @@ fn fs_ground(in: Out) -> Targets {
     // moss catches on the ledges, and it is dim under them. On a face it is seen from the side too:
     // from above alone it would run down it in streaks
     var clinging = moss;
-    if rocky > 0.0 && !covered && w.y < 0.996 {
-        let tint = mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+    if own {
+        clinging = moss * mix(0.7, 1.0, w.y);
+    } else if rocky > 0.0 && !covered && w.y < 0.996 {
+        let tint = mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad)) * frame.moss_tint.rgb;
         clinging *= w.y;
         if w.x > 0.004 {
             clinging += layer(Spot(pos.zy, dx.zy, dy.zy), 6.0, 0) * tint * w.x;
@@ -747,9 +794,15 @@ fn fs_ground(in: Out) -> Targets {
     var stone = mix(rock, clinging * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
     var color = mix(moss, stone, rocky);
+    var sand = Beach(vec3f(0.0), vec3f(0.5, 0.5, 1.0));
     if sandy > 0.0 {
         // darker and lighter drifts of it
-        color = mix(color, layer(top, 4.0, 2) * mix(0.55, 0.9, noise(p * 0.33)), sandy);
+        if own {
+            sand = beach(top, pos.y);
+            color = mix(color, sand.color, sandy);
+        } else {
+            color = mix(color, layer(top, 4.0, 2) * mix(0.55, 0.9, noise(p * 0.33)) * frame.sand_tint.rgb, sandy);
+        }
     }
     // earth worn into two ruts with grass left between them, or gravel
     var middle = 0.0;
@@ -757,7 +810,10 @@ fn fs_ground(in: Out) -> Targets {
         let out = map.g * 8.0;
         let gravel = step(0.5, map.b);
         let rut = 1.0 - smoothstep(0.12, 0.42, abs(out - 0.8 + (noise(p * 0.8) - 0.5) * 0.25));
-        var bed = layer(top, 3.0, 2) * vec3f(0.56, 0.47, 0.37) * (0.8 + noise(p * 0.6) * 0.35) * (1.0 - 0.28 * rut);
+        var bed = layer(top, 3.0, 2) * vec3f(0.56, 0.47, 0.37) * mix(vec3f(1.0), frame.rock_tint.rgb, 0.7) * (0.8 + noise(p * 0.6) * 0.35) * (1.0 - 0.28 * rut);
+        if own {
+            bed = layer(top, frame.across.x, 0) * frame.moss_tint.rgb * (0.95 + noise(p * 0.6) * 0.3) * (1.0 - 0.2 * rut);
+        }
         if gravel > 0.0 {
             let stones = mix(0.17, dot(layer(top, 1.1, 1), vec3f(0.33)), 0.45);
             let pebble = noise(p * 11.0);
@@ -773,16 +829,24 @@ fn fs_ground(in: Out) -> Targets {
     // moss, sand and snow lie on what is level enough, and are tilted from above
     var tilt = vec3f(0.5, 0.5, 1.0);
     if rocky < 1.0 && !covered {
-        tilt = bump(top, 6.0, 0);
+        tilt = bump(top, select(6.0, frame.across.x, own), 0);
     }
     if rocky > 0.0 && !covered {
-        tilt = mix(tilt, bump(top, 11.0, 1), rocky);
+        tilt = mix(tilt, bump(top, 11.0 * grain, 1), rocky);
     }
     if sandy > 0.0 {
-        tilt = mix(tilt, bump(top, 4.0, 2), sandy);
+        if own {
+            tilt = mix(tilt, sand.tilt, sandy);
+        } else {
+            tilt = mix(tilt, bump(top, 4.0, 2), sandy);
+        }
     }
     if road > 0.0 {
-        tilt = mix(tilt, bump(top, 3.0, 2), road * (1.0 - middle));
+        if own {
+            tilt = mix(tilt, bump(top, frame.across.x, 0), road * (1.0 - middle));
+        } else {
+            tilt = mix(tilt, bump(top, 3.0, 2), road * (1.0 - middle));
+        }
     }
     if snowy > 0.0 {
         tilt = mix(tilt, bump(top, 8.0, 3), snowy);
@@ -804,7 +868,15 @@ fn fs_ground(in: Out) -> Targets {
     }
 
     // wet at the waterline; a crag is dim in its hollows
-    var albedo = color * mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y)) * ripples_of_light * in.color.r;
+    var damp = mix(0.55, 1.0, smoothstep(-0.1, 0.6, pos.y));
+    var film = 0.0;
+    if frame.surf.w > 0.0 && pos.y < water_level() + frame.surf.z * 2.0 {
+        let waves = soaked(pos, pos.y - water_level());
+        damp = mix(1.0, 0.55, waves.x);
+        film = waves.y * base.y * (1.0 - smoothstep(0.0, 0.2, under));
+        normal = normalize(mix(normal, base, waves.x * 0.7));
+    }
+    var albedo = color * damp * ripples_of_light * in.color.r;
     // rain darkens the ground and makes it shine; water stands in the level hollows
     var wet = 0.0;
     var puddle = 0.0;
@@ -826,6 +898,9 @@ fn fs_ground(in: Out) -> Targets {
     if wet > 0.0 {
         shown = glossed(shown, pos, normal, mix(wet * 0.3, 1.0, puddle));
     }
+    if film > 0.0 {
+        shown = glossed(shown, pos, normalize(mix(normal, base, 0.8)), film);
+    }
     var out: Targets;
     out.color = vec4f(hazed(drowned(shown, pos), pos), 1.0);
     out.id = in.thing.x;
@@ -841,12 +916,12 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 
 @fragment
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
-    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing), front, in.worn, in.height);
+    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0)), front, in.worn, in.height);
 }
 
 fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
-    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let tilt = leaning(textureSample(relief, smp, in.uv).rg);
     let shine = textureSample(shine_map, smp, in.uv);
     let glow = textureSample(glow_map, smp, in.uv).rgb;
     let dp1 = dpdx(in.pos);
@@ -866,7 +941,7 @@ fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
 @fragment
 fn fs_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
     let texel = textureSample(picture, smp, in.uv).rgb;
-    let tilt = textureSample(relief, smp, in.uv).xyz * 2.0 - 1.0;
+    let tilt = leaning(textureSample(relief, smp, in.uv).rg);
     let shine = textureSample(shine_map, smp, in.uv);
     let glow = textureSample(glow_map, smp, in.uv).rgb;
     let dp1 = dpdx(in.pos);
@@ -887,7 +962,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             // the tips go first
             albedo = mix(albedo, SNOW, laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0))));
         }
-        color = toned(lit(albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
+        color = toned(lit_with(in.thrown, albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
     } else {
         var normal = normalize(in.normal);
         if !front && look != 4u {
@@ -922,7 +997,13 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         }
         // a metal's colour is all in what it mirrors
         let f0 = mix(vec3f(0.04), own, metal);
-        color = toned(lit(own * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb * glow * (1.0 - white));
+        var light: vec3f;
+        if look == 4u {
+            light = lit_with(in.thrown, own * (1.0 - metal), normal, in.pos, through, f0, rough);
+        } else {
+            light = lit(own * (1.0 - metal), normal, in.pos, through, f0, rough);
+        }
+        color = toned(light + surface.glow.rgb * glow * (1.0 - white));
         if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone
             color = glossed(color, in.pos, normal, film * 0.5);
         }
@@ -1043,6 +1124,12 @@ fn vs_water(in: In) -> Out {
     var out = stood(in);
     // still at the very edge, so that it does not flicker in and out of the shore
     out.pos.y += swell(out.pos.xz).x * smoothstep(0.0, 0.35, in.color.r);
+    if frame.surf.w > 0.0 {
+        // up over the sand as far as the wave has got, and never under it
+        let high = surf(out.pos.xz, in.color.b).high;
+        let bed = select(water_level() - in.color.r, in.pos.y, in.color.r < 0.0);
+        out.pos.y = max(bed, water_level() + high) + select(0.0, out.pos.y - in.pos.y, in.color.r > 0.0);
+    }
     // what lies on the sand is drawn a little nearer than the sand is
     let nearer = select(0.0, 0.003, in.color.r < 0.1);
     out.clip = frame.view_proj * vec4f(mix(out.pos, frame.eye.xyz, nearer) + vec3f(0.0, nearer, 0.0), 1.0);
@@ -1058,7 +1145,14 @@ fn fs_water(in: Out) -> Targets {
     let p = in.pos.xz;
     let right = dpdx(p);
     let down = dpdy(p);
-    let depth = in.color.r;
+    let off_by = vec2f(dpdx(in.color.b), dpdy(in.color.b));
+    var depth = in.color.r;
+    let surfs = frame.surf.w > 0.0 && in.color.b < 90.0;
+    var wave_now: Surf;
+    if surfs {
+        wave_now = surf(p, in.color.b);
+        depth += wave_now.high;
+    }
     let to_eye = frame.eye.xyz - in.pos;
     let away = length(to_eye);
     let view = to_eye / away;
@@ -1068,7 +1162,8 @@ fn fs_water(in: Out) -> Targets {
     let lap = depth + edge * 0.035 + 0.03 * sin(t * 1.1 + noise(p * 0.19) * 9.0);
     let film = smoothstep(-0.05, 0.0, lap);      // 1 where there is any water
     let body = smoothstep(0.0, 0.22, lap);       // and where there is enough to stand in ripples
-    let damp = smoothstep(-0.24, -0.08, depth + edge * 0.06) * max(in.color.g, smoothstep(-0.03, 0.05, depth));
+    // (where there are waves the ground itself is wet: `soaked`)
+    let damp = select(smoothstep(-0.24, -0.08, depth + edge * 0.06) * max(in.color.g, smoothstep(-0.03, 0.05, depth)), film, frame.surf.w > 0.0);
     // the long waves, and the ripples of a breeze that comes in patches
     let breeze = mix(0.45, 1.15, noise(p * 0.07 + t * vec2f(0.05, 0.03)));
     let chop = ripples(p, right, down) * breeze * mix(0.2, 1.0, body);
@@ -1117,6 +1212,18 @@ fn fs_water(in: Out) -> Targets {
     foam += smoothstep(0.0, 0.006, lap) * exp(-max(lap, 0.0) / (0.005 + 0.03 * broken)) * froth;
     let lace = pow(1.0 - abs(noise(p * 2.7 + edge + t * vec2f(0.21, 0.13)) - noise(p * 3.1 - edge - t * vec2f(0.12, 0.2))), 12.0);
     foam += lace * smoothstep(0.0, 0.03, lap) * (1.0 - smoothstep(0.04, 0.2, lap)) * 0.55;
+    if surfs {
+        foam += surf_foam(wave_now, p, in.color.b, torn, pow(lace, 0.5)) * smoothstep(0.0, 0.08, lap);
+        foam += smoothstep(0.0, 0.006, lap) * exp(-max(lap, 0.0) / 0.05) * clamp(0.35 + torn + broken * 0.5, 0.0, 1.0) * 0.7;
+        // how the way to the shore changes along x and z, from how it does across the screen
+        let area = right.x * down.y - right.y * down.x;
+        var toward = vec2f(0.0);
+        if abs(area) > 1e-9 {
+            toward = vec2f(off_by.x * down.y - off_by.y * right.y, off_by.y * right.x - off_by.x * down.x) / area;
+        }
+        toward = toward / max(length(toward), 1.0);
+        slope += surf_slope(p, in.color.b, toward.x, toward.y) * smoothstep(0.0, 0.1, lap);
+    }
     foam = clamp(foam, 0.0, 1.0);
 
     if frame.weather.x > 0.0 && away < 25.0 {

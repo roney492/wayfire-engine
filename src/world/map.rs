@@ -132,7 +132,10 @@ impl Terrain {
             // painted in linear light, and shown on a screen
             Vec3::from_array(self.paint[at(z) * side + at(x)]).max(Vec3::ZERO).powf(1.0 / 2.2)
         });
-        let mut colour = own.unwrap_or_else(|| tint(over));
+        let mut colour = own.unwrap_or_else(|| match self.sand_at(x, z) {
+            Some(much) => blend(tint(over.max(1.5)), tint(0.0), much),
+            None => tint(over),
+        });
         colour = blend(colour, Vec3::new(0.30, 0.45, 0.27), wood * 0.75);
         let lie = self.lie(x, z);
         // level ground as it is, and the slopes lighter and darker by how they face the light

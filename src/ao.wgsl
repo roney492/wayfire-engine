@@ -1,7 +1,6 @@
 // Corners: how much of the sky each pixel can see past the things near it, from the depth picture
-// alone. `fs` writes that to a picture of its own, beside what the pixel's depth leaves of one;
-// `fs_smooth` averages it and multiplies the average over the finished frame. The `half` two do the
-// same from a picture half the size each way.
+// alone. `fs` writes that to a picture of its own, half the size each way, beside what the pixel's
+// depth leaves of one; `fs_smooth` averages it and multiplies the average over the finished frame.
 // In the window the depth picture is many-sampled, so render.rs renames its type below.
 
 struct Frame {  // the start of shader.wgsl's
@@ -88,25 +87,20 @@ fn open_share(pixel: vec2f, size: vec2f, own: vec2i) -> f32 {
     return mix(open, 1.0, smoothstep(haze * 0.5, haze, away));
 }
 
-@fragment
-fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    let left = 1.0 - textureLoad(depth, vec2i(at.xy), 0);
-    return vec4f(open_share(at.xy, vec2f(textureDimensions(depth)), vec2i(at.xy)), left, 0.0, 1.0);
-}
-
 // A quarter of the pixels are asked about, each for the four it lies among.
 @fragment
-fn fs_half(@builtin(position) at: vec4f) -> @location(0) vec4f {
+fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let size = vec2i(textureDimensions(depth));
     let p = min(vec2i(at.xy) * 2, size - 1);
     let left = 1.0 - textureLoad(depth, p, 0);
     return vec4f(open_share(vec2f(p) + 0.5, vec2f(size), vec2i(at.xy)), left, 0.0, 1.0);
 }
 
-// As `fs_smooth`, but what is of the same surface is told by this pixel's own depth, so that
-// edges stay where they are.
+// The average of what is of the same surface, told by this pixel's own depth, so that edges stay
+// where they are: what is left of the depth goes as one over the distance, so 0.04 of it is a
+// twenty-fifth of the distance.
 @fragment
-fn fs_smooth_half(@builtin(position) at: vec4f) -> @location(0) vec4f {
+fn fs_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
     let p = vec2i(at.xy);
     let left = 1.0 - textureLoad(depth, p, 0);
     if left <= 0.0 {
@@ -128,29 +122,4 @@ fn fs_smooth_half(@builtin(position) at: vec4f) -> @location(0) vec4f {
         return vec4f(vec3f(textureLoad(shade, min(p / 2, limit), 0).r), 1.0);
     }
     return vec4f(vec3f(sum / count), 1.0);
-}
-
-@fragment
-fn fs_smooth(@builtin(position) at: vec4f) -> @location(0) vec4f {
-    let p = vec2i(at.xy);
-    let limit = vec2i(textureDimensions(shade)) - 1;
-    let left = textureLoad(shade, p, 0).g;
-    if left <= 0.0 {
-        return vec4f(1.0);  // sky
-    }
-    var sum = 0.0;
-    var count = 0.0;
-    for (var y = -2; y < 2; y++) {
-        for (var x = -2; x < 2; x++) {
-            let q = clamp(p + vec2i(x, y), vec2i(0), limit);
-            // only of the same surface: what is left of the depth goes as one over the distance,
-            // so this is a twenty-fifth of the distance
-            let there = textureLoad(shade, q, 0).rg;
-            if abs(there.g - left) <= 0.04 * left {
-                sum += there.r;
-                count += 1.0;
-            }
-        }
-    }
-    return vec4f(vec3f(sum / max(count, 1.0)), 1.0);
 }

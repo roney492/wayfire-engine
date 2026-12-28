@@ -1,13 +1,15 @@
 //! Models from glTF files, and lighter copies of them for far away.
 
 use std::error::Error;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::prelude::Pose;
 
+use crate::pack::Key;
 use crate::world::Picture;
 use crate::{Mesh, Surface, Vertex, World};
 
@@ -93,22 +95,52 @@ pub(crate) fn tinted<'a>(
     own.map(move |[x, y, z]| [r * x, g * y, b * z])
 }
 
-/// A picture the model carries itself, read later.
-fn carried(path: &Path, bytes: Vec<u8>) -> Picture {
+/// A picture the model carries itself, read later, from the bytes that `held` gives.
+fn carried(path: &Path, held: impl Fn() -> Option<Vec<u8>> + 'static) -> Picture {
     let model = path.display().to_string();
-    Box::new(move || match image::load_from_memory(&bytes) {
+    let held = std::rc::Rc::new(held);
+    let bytes = held.clone();
+    let read = move || match image::load_from_memory(&held()?) {
         Ok(picture) => Some(shrunk(picture.to_rgba8())),
         Err(e) => {
             eprintln!("using a plain colour: a picture in {model}: {e}");
             None
         }
-    })
+    };
+    Picture::keyed(move || Some(Key::of(&bytes()?)), read)
+}
+
+/// Some of the bytes of a file, read when they are asked for: a model's pictures are not held in memory for as
+/// long as it is there.
+fn part_of(file: PathBuf, from: u64, count: usize) -> impl Fn() -> Option<Vec<u8>> {
+    move || {
+        let mut bytes = vec![0; count];
+        let read = std::fs::File::open(&file).and_then(|mut f| {
+            f.seek(SeekFrom::Start(from))?;
+            f.read_exact(&mut bytes)
+        });
+        read.map_err(|e| eprintln!("using a plain colour: {}: {e}", file.display())).ok()?;
+        Some(bytes)
+    }
+}
+
+/// Where in a .glb its binary part begins: after the 12 bytes of its head, its text, and the 8 bytes before each.
+fn binary_from(path: &Path) -> Option<u64> {
+    let mut head = [0; 20];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    let text = u32::from_le_bytes(head[12..16].try_into().ok()?);
+    (&head[..4] == b"glTF" && &head[16..] == b"JSON").then_some(28 + text as u64)
 }
 
 /// No side longer than `TEXTURE_LIMIT`, past which the card refuses a picture, or than the game has
 /// asked for.
 pub(crate) fn shrunk(picture: RgbaImage) -> RgbaImage {
-    within(picture, SIDE.load(Ordering::Relaxed))
+    within(picture, side())
+}
+
+/// The side that pictures are kept to now.
+pub(crate) fn side() -> u32 {
+    SIDE.load(Ordering::Relaxed)
 }
 
 fn within(picture: RgbaImage, side: u32) -> RgbaImage {
@@ -126,12 +158,24 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
     let folder = path.parent().unwrap_or(Path::new("."));
     match texture.source().source() {
         gltf::image::Source::View { view, .. } => {
-            let held = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?.to_vec();
-            Some(carried(path, held))
+            let held = buffers.get(view.buffer().index())?.get(view.offset()..view.offset() + view.length())?;
+            let file = match view.buffer().source() {
+                gltf::buffer::Source::Bin => binary_from(path).map(|from| (path.to_path_buf(), from)),
+                gltf::buffer::Source::Uri(uri) => Some((folder.join(uri), 0)).filter(|_| !uri.starts_with("data:")),
+            };
+            // it is there again when it is wanted, or it is held
+            let again = file.map(|(file, from)| part_of(file, from + view.offset() as u64, view.length()));
+            match again.filter(|again| again().as_deref() == Some(held)) {
+                Some(again) => Some(carried(path, again)),
+                None => {
+                    let held = held.to_vec();
+                    Some(carried(path, move || Some(held.clone())))
+                }
+            }
         }
         gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
             let held = bytes(path, uri).map_err(|e| eprintln!("using a plain colour: {e}")).ok()?;
-            Some(carried(path, held))
+            Some(carried(path, move || Some(held.clone())))
         }
         gltf::image::Source::Uri { uri, .. } => {
             let file = folder.join(uri);
@@ -139,7 +183,13 @@ fn later(path: &Path, buffers: &[Vec<u8>], texture: gltf::Texture, cut_out: bool
                 return None;
             }
             let holes = (cut_out && uri.contains("_diff_")).then(|| folder.join(uri.replace("_diff_", "_alpha_")));
-            Some(Box::new(move || {
+            let files = (file.clone(), holes.clone());
+            let key = move || {
+                let of = |f: &PathBuf| Some(Key::of(&std::fs::read(f).ok()?));
+                let holes = files.1.as_ref().and_then(of);
+                of(&files.0).map(|key| holes.map_or(key, |h| key.and(h)))
+            };
+            Some(Picture::keyed(key, move || {
                 let mut picture = shrunk(image::open(&file).ok()?.to_rgba8());
                 if let Some(holes) = holes.as_ref().and_then(|h| image::open(h).ok()) {
                     let size = picture.dimensions();
@@ -182,7 +232,7 @@ pub(crate) fn material_of(
         return None;
     }
     // with no picture it is white, and the colour is all in the vertices
-    let id = world.add_material_later(color.unwrap_or_else(|| Box::new(|| None)));
+    let id = world.add_material_later(color.unwrap_or_else(|| Picture::new(|| None)));
     let found = &mut world.materials[id];
     found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false));
     found.surface = surface;

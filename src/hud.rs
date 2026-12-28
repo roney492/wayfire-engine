@@ -331,7 +331,7 @@ fn sheet(
     let coloured = texels.len() == 4 * (width * height) as usize;
     let levels = if coloured { width.max(height).ilog2() + 1 } else { 1 };
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
+        label: Some(crate::cost::PICTURE),
         size,
         mip_level_count: levels,
         sample_count: 1,

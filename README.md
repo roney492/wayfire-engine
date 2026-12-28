@@ -37,7 +37,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 |---|---|
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles; ground too steep to walk on is broken rock with ledges and knobs, in what is drawn, what is solid and `height_at` alike |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
-| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, with hair that swings as they move from one line |
+| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, whose hair, hems and sleeves swing as they walk and in the wind by themselves |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🪑 **Models as text** | A chair, an axe or a house written in a small text language (boxes, outlines, lathe, loft, cuts, bevels, mirrors, parts that turn), loaded as it is and made anew when the file is saved; `wayfire shape` checks it, draws it from four sides and writes a GLB ([docs/SHAPES.md](docs/SHAPES.md)) |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
@@ -238,7 +238,7 @@ wayfire bench --sizes 1280x720,1920x1080 --shadows off,low,high --msaa 1,4
 
 Each row has the milliseconds of a simulation step (physics, `on_step`, posing, with no script watchers) and of
 a whole frame, its 95th and 99th percentile and worst, and fps; vsync caps none of it. With no settings asked
-for, the game is timed at 1920x1080, 1280x720 and 2560x1440, and at the first size with one thing changed: MSAA 1,
+for, the game is timed at 1920x1080, 1280x720 and 2560x1440, and at the first size with one thing changed: MSAA 4,
 shadows low, shadows off, render scale 0.5, bounced light off, low graphics. `--sizes`, `--msaa`, `--shadows`,
 `--scale`, `--bounce` and `--graphics` take lists, and every combination is timed.
 
@@ -256,8 +256,9 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `shadows`, `scale`, `bounce`; the default is 4,
-`Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=1 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`; the default is
+1, true, `Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 
 ## The valley
 
@@ -594,14 +595,15 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `wait until z > 5 600` | play with nothing held until the value compares so, 3600 frames at most or the number given; giving up fails the run as an `expect` does |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
-| `bench forward 600`, `bench around 600` | play those frames live, a step and a picture each, and time them; `around` turns the camera once round. Then `expect` knows `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms` and `fps` (see [Frame time and fps](#frame-time-and-fps)) |
+| `memory`, `memory 1280x720` | the MB held with a picture of 1920x1080, or the size given, drawn: on the card `textures`, `meshes`, `targets`, `probes` (of the bounced light), `other` and `card`, which is all it has set aside; in the program `held_meshes` and `sounds`; and `program`, all it has asked the system for, with the card's where the driver counts that. Then `expect memory.program < 2000` fails a run that is over |
+| `bench forward 600`, `bench around 600` | play those frames live, a step and a picture each, and time them; `around` turns the camera once round. Then `expect` knows `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms`, `fps`, and `own_ms`, `own_p99_ms` and `own_worst_ms`, which leave out what other programs were at (see [Frame time and fps](#frame-time-and-fps)) |
 | `shot file.png`, `shot wide.png 1280x720` | save a picture, 960x540 unless a size is given; `shot "my file.png"` for a name with spaces |
 | `listen` | each sound played since the last `listen`, and each loop, bed and music that can be heard |
 | `hour 21.5` | set the time of day |
 | `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stand a post on the ground at x and z, hang a cable between two posts (a fourth word is its slack), set a thing burning; `expect` then knows `p0.down`, `p0.burnt`, `wire.sag`, `wire.low`, `wire.held`, `wire.in` and `wire.on.car` |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees from shut, signed as its range is, `door.locked`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees from shut, signed as its range is, `door.locked`, `triangles` after `stats`, `step.worst` the milliseconds of work in the slowest step since that was last read, however busy the PC, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 The [playtest skill](.claude/skills/playtest/SKILL.md) has these and more: `tap`, `drag`, `window`, `clock`,
 `camera`, `tell`, `expect state`.

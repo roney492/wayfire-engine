@@ -75,6 +75,8 @@ pub(crate) struct Water {
     splashes: Vec<Splash>,
     pub(crate) splashed: u32,
     pub(crate) bubbles: crate::under::Bubbles,
+    /// The waves of a sea.
+    pub(crate) surf: Option<crate::shore::Surf>,
 }
 
 impl Water {
@@ -123,6 +125,8 @@ impl World {
             if !body.is_dynamic() || body.is_sleeping() {
                 continue;
             }
+            let at = body.translation();
+            let level = self.water_at(at.x, at.z).unwrap_or(level);
             let (mut lifts, mut under, mut all) = (Vec::new(), 0.0, 0.0);
             for (shape, pose, weighs) in parts(&self.physics.colliders, body) {
                 let room = shape.compute_aabb(&pose);
@@ -155,7 +159,7 @@ impl World {
 
     /// How far under the water a point is: 0 above it, and where there is none.
     pub fn water_depth(&self, at: Vec3) -> f32 {
-        self.water_level().map_or(0.0, |level| (level - at.y).max(0.0))
+        self.water_at(at.x, at.z).map_or(0.0, |level| (level - at.y).max(0.0))
     }
 
     /// Rings spreading from a point of the water: `strength` 0.1 (a stir) to 2.
@@ -194,7 +198,8 @@ impl World {
             water.rings.pop_front();
         }
         for person in self.people() {
-            let (feet, depth) = (person.feet, level - person.feet.y);
+            let feet = person.feet;
+            let depth = level + water.surf.as_ref().map_or(0.0, |s| s.high(feet.x, feet.z, now as f32 * DT)) - feet.y;
             // one who sits or lies is on something, not in the water
             let wet = depth > 0.03 && !person.held;
             let Some(wader) = water.waders.get_mut(person.name) else {
@@ -318,6 +323,14 @@ fn curve(p: [f32; 4], t: f32) -> f32 {
 /// Near a gentle shore the squares are cut small and go on up the sand, for what the waves wet, and
 /// `color[1]` is how much of that there is.
 pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option<f32>) -> Mesh {
+    surface_with(level, half, 0.0, ground, |_, _| 0.0)
+}
+
+/// The same for a sea whose waves run `run_up` metres up the sand, told how far each point is `off`
+/// dry ground, which goes into `color[2]`.
+pub(crate) fn surface_with(level: f32, half: f32, run_up: f32, ground: impl Fn(f32, f32) -> Option<f32>, off: impl Fn(f32, f32) -> f32) -> Mesh {
+    // waves need a finer surface as far out as they break, and as far up as they run
+    let (wets, shallow, round) = if run_up > 0.0 { (run_up + 0.1, 1.5, 7) } else { (WETS, SHALLOW, 1) };
     let mut cells = (2.0 * half / CELL).ceil().max(1.0) as usize;
     if ground(0.0, 0.0).is_none() {
         // with no ground there are no shores to follow
@@ -348,7 +361,10 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
         }
     };
     // low ground far from any water is dry
-    let by_water = |i: usize, j: usize| (0..9).any(|k| depths[(j + k / 3) * wide + i + k % 3] > 0.0);
+    let by_water = |i: usize, j: usize| {
+        let span = |at: usize| (at + 1).saturating_sub(round)..(at + 2 + round).min(wide);
+        span(j).any(|j| span(i).any(|i| depths[j * wide + i] > 0.0))
+    };
     // into how many each side of a square is cut: 0 where there is no water
     let cut = |i: usize, j: usize| {
         if i >= cells || j >= cells {
@@ -356,7 +372,7 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
         }
         let (low, high) = range(i, j);
         let near = || (0..4).any(|k| by_water(i + k % 2, j + k / 2));
-        let shore = high >= -WETS && low < SHALLOW && gentle(i, j) && near();
+        let shore = high >= -wets && low < shallow && gentle(i, j) && near();
         if shore { CUT } else { usize::from(high >= -0.1) }
     };
     // how much of what the waves wet shows: none by a steep square, nor farther up
@@ -377,7 +393,7 @@ pub(crate) fn surface(level: f32, half: f32, ground: impl Fn(f32, f32) -> Option
                     let y = if cut(i, j) == CUT { ground(x, z).map_or(level, |h| h.max(level)) } else { level };
                     let (s, t) = (a as f32 / CUT as f32, b as f32 / CUT as f32);
                     let across = |j: usize| shows(i, j) * (1.0 - s) + shows(i + 1, j) * s;
-                    let color = [smooth(u, v), across(j) * (1.0 - t) + across(j + 1) * t, 0.0];
+                    let color = [smooth(u, v), across(j) * (1.0 - t) + across(j + 1) * t, off(x, z)];
                     mesh.vertices.push(Vertex { pos: [x, y, z], normal: [0.0, 1.0, 0.0], color, uv: [0.0; 2] });
                     mesh.vertices.len() as u32 - 1
                 })

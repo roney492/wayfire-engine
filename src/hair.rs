@@ -1,213 +1,75 @@
-//! Hair that swings as its head moves. Which vertices of a character are hair is found once, from the
-//! model's own picture and shape, and one damped spring to a head carries them: no strands, no cloth.
+//! Which vertices of a character are hair, found once from the model's own picture and shape. `loose`
+//! swings them.
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 use std::f32::consts::TAU;
 
-use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::glamx::Vec3;
 
-use crate::render::model_of;
-use crate::{DT, Skin, World};
+use crate::loose::{Stands, Swing, over, round, strongest};
+use crate::{Skin, World};
 
-/// Farther than this in one step, and the head was put somewhere rather than moved there.
-const LEAP: f32 = 0.5;
-/// How much of a change in the head's pace shows in a step: a walker sets off and stops at once, and
-/// hair given all of that at once would snap.
-const FOLLOW: f32 = 0.12;
-/// The share of the head's gaining and losing speed that the hair does not go along with.
-const LAG: f32 = 0.45;
-
-/// The spring of a character's hair, the same for all that is drawn with its mesh.
-#[derive(Clone, Copy)]
-pub(crate) struct Hair {
-    /// The bone that carries it.
-    pub head: usize,
-    /// The middle of the hair, and the head's forward, up and right, in the mesh's own space.
-    pub root: Vec3,
-    pub axes: [Vec3; 3],
-    /// Metres it may swing back from where it lies; less the other ways.
-    reach: f32,
-    stiff: f32,
-    damp: f32,
-    /// How hard the air takes it.
-    drag: f32,
-}
-
-/// Where one thing's hair has swung to.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct Sway {
-    /// Where the head had the middle of the hair a step ago, and how fast it has been going.
-    held: Option<Vec3>,
-    going: Vec3,
-    /// How far the hair has swung from where the head holds it, and how fast that changes.
-    from: Vec3,
-    speed: Vec3,
-    /// Metres it is drawn from where it lies: ahead, up and to the right of the head.
-    pub off: Vec3,
-    /// The same in the thing's own space, as it is drawn.
-    pub shift: Vec3,
-}
-
-impl Hair {
-    /// The spring for hair that stands or hangs `loose` metres off its skull.
-    pub fn new(head: usize, root: Vec3, axes: [Vec3; 3], loose: f32) -> Hair {
-        let loose = loose.clamp(0.03, 0.3);
-        // long hair swings slower and farther than short
-        let beat = (0.8 / loose.sqrt()).clamp(1.6, 3.5) * TAU;
-        let reach = (0.35 * loose).clamp(0.04, 0.07);
-        // at a run of 5 m/s it trails by 0.7 of its reach
-        // ponytail: one spring a head and no gravity, so hair keeps its shape lying down; a chain of
-        // them if long hair must hang
-        let drag = 0.7 * reach * beat * beat / 5.0;
-        Hair { head, root, axes, reach, stiff: beat * beat, damp: 0.7 * beat, drag }
-    }
-
-    /// One step: the head now has the middle of the hair at `held` and faces along `axes`, and the air
-    /// goes `air`, all in the world. Returns how far the hair is drawn from where it lies.
-    fn swing(&self, sway: &mut Sway, held: Vec3, axes: [Vec3; 3], air: Vec3) -> Vec3 {
-        let was = match sway.held {
-            Some(was) if was.distance(held) < LEAP => was,
-            _ => {
-                *sway = Sway::default();
-                held
-            }
-        };
-        sway.held = Some(held);
-        let going = sway.going.lerp((held - was) / DT, FOLLOW);
-        let gaining = (going - sway.going) / DT;
-        sway.going = going;
-        // the spring home, what is left behind as the head gains speed, and the air going past
-        sway.speed += (-sway.from * self.stiff - gaining * LAG + (air - going - sway.speed) * self.drag) * DT;
-        // taken from what the speed comes to, which holds however stiff the spring
-        sway.speed /= 1.0 + self.damp * DT;
-        let [ahead, up, right] = axes;
-        // against the neck and the shoulders it stops
-        for into in [ahead, -up] {
-            let closing = sway.speed.dot(into);
-            if closing > 0.0 && sway.from.dot(into) > 0.0 {
-                sway.speed -= into * closing * 0.2;
-            }
-        }
-        // a blow or a hard stop stores nothing up
-        sway.from = (sway.from + sway.speed * DT).clamp_length_max(2.0 * self.reach);
-        // at rest, quite still
-        let slight = |v: Vec3, under: f32| v.length_squared() < under * under;
-        if air == Vec3::ZERO && slight(sway.from, 1e-4) && slight(sway.speed, 1e-3) && slight(going, 1e-3) {
-            (sway.from, sway.speed, sway.going) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
-        }
-        // soft, so that it comes against a limit without a knock
-        let within = |x: f32, low: f32, high: f32| {
-            let most = self.reach * if x < 0.0 { low } else { high };
-            most * (x / most).tanh()
-        };
+/// The spring of a character's hair, the same for all that is drawn with its mesh: three of them round
+/// the head, behind and before it on either side, so that each part of it lags in its own way.
+pub(crate) fn hair(head: usize, spots: [Vec3; 3], axes: [Vec3; 3], loose: f32, tall: f32) -> Swing {
+    let loose = loose.clamp(0.03, 0.3);
+    // long hair swings slower and farther than short
+    let beat = (0.28 / loose).clamp(1.2, 3.5) * TAU;
+    let reach = (0.55 * loose).clamp(0.055, 0.15);
+    Swing {
+        bone: head,
+        over: over(spots),
+        spots,
+        axes,
+        tall,
+        share: [1.0, 0.55, 0.55],
+        reach,
         // hardly into the face and neck, nor down into the shoulders
-        let [a, u, r] = [ahead, up, right].map(|way| sway.from.dot(way));
-        sway.off = Vec3::new(within(a, 1.0, 0.12), within(u, 0.15, 0.5), within(r, 0.5, 0.5));
-        ahead * sway.off.x + up * sway.off.y + right * sway.off.z
-    }
-}
-
-/// The wind as hair has it, `t` seconds in: in gusts, with a flutter across them.
-fn gust(wind: Vec3, t: f32) -> Vec3 {
-    let along = wind * (1.0 + 0.8 * (2.1 * t).sin() * (0.7 * t + 1.0).sin());
-    let across = wind.cross(Vec3::Y) * 0.4 * (7.3 * t).sin();
-    // a loose lock takes more of the air than of its own going through it
-    2.0 * (along + across)
-}
-
-impl World {
-    /// Swing the hair of everybody who has some.
-    pub(crate) fn swing_hair(&mut self) {
-        let wind = Vec3::new(self.weather.wind.x, 0.0, self.weather.wind.y);
-        let time = self.frame as f32 * DT;
-        for i in 0..self.things.len() {
-            let Some(hair) = self.meshes[self.things[i].mesh].hair else { continue };
-            let Some(&head) = self.things[i].bones.get(hair.head) else { continue };
-            let model = model_of(self, i);
-            let held: Mat4 = model * head;
-            // hidden, by a size of nothing
-            if held.determinant().abs() < 1e-9 {
-                self.things[i].sway = Sway::default();
-                continue;
-            }
-            let at = held.transform_point3(hair.root);
-            let axes = hair.axes.map(|a| held.transform_vector3(a).normalize_or_zero());
-            // no wind under a roof
-            let out = wind != Vec3::ZERO && !self.solid_near(at, Vec3::Y, 8.0, None);
-            let air = if out { gust(wind, time + i as f32 * 1.7) } else { Vec3::ZERO };
-            let mut sway = self.things[i].sway;
-            let off = hair.swing(&mut sway, at, axes, air);
-            sway.shift = model.inverse().transform_vector3(off);
-            self.things[i].sway = sway;
-        }
+        within: [[1.0, 0.1], [0.4, 0.6], [0.8, 0.8]],
+        stiff: beat * beat,
+        damp: 0.4 * beat,
+        // at a run of 5 m/s it trails by half its reach
+        drag: 0.5 * reach * beat * beat / 5.0,
+        lag: 1.3,
+        stops: true,
     }
 }
 
 impl Skin {
-    /// Find this character's hair and let it swing from now on, on everything that is bent with this
-    /// mesh: it trails as they go, swings as the head turns or stops, and stirs in `World::weather`'s
-    /// wind. Skin, clothes and eyes are not moved. Returns how many vertices are hair; with none, as
-    /// for a bald head or a rig with no bone named "head", the model is as before.
+    /// Find this character's hair once more: `Skin::load` and `Skin::new` have done it already, as they
+    /// do for all that walks upright and has arms, so a game has no call for this unless it has changed the model's
+    /// colours or shape since. It trails as they go, swings as the head turns or stops, bounces with
+    /// their steps and stirs in `World::weather`'s wind; skin and eyes are not moved. Returns how many
+    /// vertices are hair; with none, as for a bald head or a rig with no bone named "head", the model
+    /// is as before. `World::loose` says how much all of it swings.
     ///
     /// Hair is what has the colour of the top of the head and hangs together with it, so this is not
-    /// for a model in a hat. Call it as the model is loaded: after `transform`, with the model in
-    /// metres, +Y up and its toes ahead, and before clothes are cut from its mesh (`Mesh::garment`),
-    /// so that none are cut from loose hair.
+    /// for a model in a hat.
     pub fn grow_hair(&self, world: &mut World) -> usize {
-        let names: Vec<String> = self.bones.iter().map(|b| b.name.to_lowercase()).collect();
-        let Some(head) = names.iter().position(|n| n.ends_with("head")) else { return 0 };
-        // the way the toes point from the ankles, to the nearest of four; +Z for a rig without toes
-        let toes: Vec3 = (0..names.len())
-            .filter(|&i| names[i].contains("toe"))
-            .filter_map(|i| self.bones[i].parent.filter(|&p| !names[p].contains("toe")).map(|p| self.bones[i].rest - self.bones[p].rest))
-            .sum();
-        let forward = if toes.x.abs() > toes.z.abs() {
-            Vec3::X * toes.x.signum()
-        } else if toes.z < 0.0 {
-            Vec3::NEG_Z
-        } else {
-            Vec3::Z
-        };
-        let on_head: Vec<bool> = self
-            .pulls
-            .iter()
-            .map(|(by, weights)| {
-                let most = (1..4).fold(0, |best, k| if weights[k] > weights[best] { k } else { best });
-                std::iter::successors(Some(by[most]), |&b| self.bones[b].parent).any(|b| b == head)
-            })
-            .collect();
+        let Some(stands) = Stands::of(self) else { return 0 };
+        self.find_hair(world, &stands, &self.seen(world))
+    }
+
+    pub(crate) fn find_hair(&self, world: &mut World, stands: &Stands, colours: &[Vec3]) -> usize {
+        let on_head: Vec<bool> = self.pulls.iter().map(|pull| self.hangs_on(strongest(pull), stands.head)).collect();
+        let points = stands.points(self);
+        let joint = stands.at(self.bones[stands.head].rest);
         let mesh = &world.meshes[self.mesh];
-        let picture = mesh.material.and_then(|m| (world.materials[m].color)());
-        // each vertex as it is seen
-        let colours: Vec<Vec3> = mesh
-            .vertices
-            .iter()
-            .map(|v| {
-                let own = Vec3::from_array(v.color).powf(1.0 / 2.2);
-                let Some(picture) = &picture else { return own };
-                let at = |u: f32, side: u32| ((u.rem_euclid(1.0) * side as f32) as u32).min(side - 1);
-                let p = picture.get_pixel(at(v.uv[0], picture.width()), at(v.uv[1], picture.height()));
-                own * Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0
-            })
-            .collect();
-        let points: Vec<Vec3> = self.rest.iter().map(|v| Vec3::from_array(v.pos)).collect();
-        let joint = self.bones[head].rest;
-        let (weights, loose) = find(&points, &colours, &on_head, &mesh.indices, joint, forward);
-        let total: f32 = weights.iter().sum();
+        let (weights, loose) = find(&points, colours, &on_head, &mesh.indices, joint, Vec3::Z);
+        let hung: Vec<(Vec3, f32)> = points.iter().copied().zip(weights.iter().copied()).filter(|p| p.1 > 0.0).collect();
+        let total: f32 = hung.iter().map(|p| p.1).sum();
         if total <= 0.0 {
             return 0;
         }
-        let middle = points.iter().zip(&weights).map(|(&p, &w)| p * w).sum::<Vec3>() / total;
-        // from the model as it stands to the mesh, which the bones of a thing carry
-        let back = self.by.inverse();
-        let axes = [forward, Vec3::Y, forward.cross(Vec3::Y)].map(|a| back.transform_vector3(a).normalize());
+        let middle = hung.iter().map(|&(p, w)| p * w).sum::<Vec3>() / total;
+        let spots = round(&hung.iter().map(|p| p.0).collect::<Vec<_>>(), middle.y);
         let mesh = &mut world.meshes[self.mesh];
-        mesh.hair = Some(Hair::new(head, back.transform_point3(middle), axes, loose));
+        mesh.hair = Some(hair(stands.head, spots.map(|p| stands.back(self, p)), stands.axes(self), loose, stands.tall(self)));
         for (pull, &w) in mesh.pulled.iter_mut().zip(&weights) {
-            pull.hair = w;
+            pull.hair = if w > 0.0 { w } else { pull.hair.min(0.0) };
         }
-        weights.iter().filter(|&&w| w > 0.0).count()
+        hung.len()
     }
 }
 
@@ -406,75 +268,7 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
 
 #[cfg(test)]
 mod tests {
-    use rapier3d::glamx::Vec2;
-
     use super::*;
-    use crate::Mesh;
-    use crate::world::Pulled;
-
-    #[test]
-    fn hair_swings_as_the_head_moves_and_comes_to_rest() {
-        let mut world = World::new();
-        let mut mesh = Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 1.0 }; mesh.vertices.len()];
-        // long hair behind a head that faces +Z
-        mesh.hair = Some(Hair::new(0, Vec3::new(0.0, 0.0, -0.1), [Vec3::Z, Vec3::Y, Vec3::NEG_X], 0.2));
-        let mesh = world.add_mesh(mesh);
-        world.add_static("one", mesh, Mat4::IDENTITY, None);
-        let reach = world.meshes[mesh].hair.expect("set").reach;
-        let step = |world: &mut World, at: Vec3| {
-            world.set_bones("one", vec![Mat4::from_translation(at)]);
-            world.step(&Default::default());
-            (world.value("one.hair").expect("has hair"), world.value("one.trail").expect("has hair"))
-        };
-        for _ in 0..30 {
-            assert_eq!(step(&mut world, Vec3::ZERO), (0.0, 0.0), "still while the head is");
-        }
-        // two seconds at 3 m/s
-        let mut at = Vec3::ZERO;
-        let mut last = (0.0, 0.0);
-        for _ in 0..120 {
-            at.z += 3.0 * DT;
-            let now = step(&mut world, at);
-            assert!((now.0 - last.0).abs() < 0.015, "no jump from step to step: {last:?} to {now:?}");
-            last = now;
-        }
-        assert!(last.1 > 0.02 && last.0 < reach, "trails behind: {last:?}");
-        // and stands: it swings back past the middle only a little, and is still in three seconds
-        let mut forward = 0.0f32;
-        for _ in 0..180 {
-            let now = step(&mut world, at);
-            assert!((now.0 - last.0).abs() < 0.015, "no jump from step to step: {last:?} to {now:?}");
-            forward = forward.max(-now.1);
-            last = now;
-        }
-        assert!(forward > 0.0 && forward <= 0.12 * reach, "into the neck: {forward}");
-        assert!(last.0 < 5e-4, "not at rest: {last:?}");
-        // put a long way off, it goes along; then a turn of the head swings it sideways
-        assert_eq!(step(&mut world, Vec3::new(500.0, 0.0, 0.0)), (0.0, 0.0));
-        for i in 0..600 {
-            // at 26 m/s, to and fro, and now and then somewhere else altogether
-            let at = Vec3::splat(if i % 7 == 0 { 40.0 * (i % 3) as f32 } else { (i % 20) as f32 * 0.25 });
-            assert!(step(&mut world, at).0 <= 1.3 * reach, "bounded whatever the head does");
-        }
-        let turned = |world: &mut World, by: f32| {
-            world.set_bones("one", vec![Mat4::from_rotation_y(by)]);
-            world.step(&Default::default());
-            world.things[0].sway.off.z
-        };
-        for _ in 0..200 {
-            turned(&mut world, 0.0);
-        }
-        assert!((0..10).map(|i| turned(&mut world, 0.15 * i as f32)).any(|side| side.abs() > 0.01), "swings on a turn");
-        // and stirs in a wind
-        for _ in 0..200 {
-            turned(&mut world, 0.0);
-        }
-        world.weather.wind = Vec2::new(0.0, -0.5);
-        let stirred = (0..60).map(|_| (turned(&mut world, 0.0), world.value("one.hair").expect("has hair")).1);
-        let most = stirred.fold(0.0, f32::max);
-        assert!(most > 0.002 && most < reach, "stirs: {most}");
-    }
 
     #[test]
     fn hair_is_found_by_its_colour_and_not_the_face_or_the_clothes() {

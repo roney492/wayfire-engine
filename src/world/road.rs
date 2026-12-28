@@ -205,9 +205,14 @@ impl Terrain {
         line
     }
 
+    /// Squares a side of a map of the ground, a metre each.
+    pub(crate) fn map_side(&self) -> usize {
+        (self.cells as f32 * self.cell).round() as usize
+    }
+
     fn paint(&mut self, line: &[Vec2], road: &Road) {
         if self.roads.side == 0 {
-            let side = (self.cells as f32 * self.cell).round() as usize;
+            let side = self.map_side();
             let roads = &mut self.roads;
             (roads.side, roads.edge, roads.middle, roads.gravel) = (side, vec![8.0; side * side], vec![8.0; side * side], vec![false; side * side]);
         }
@@ -261,14 +266,16 @@ impl Terrain {
     }
 
     /// The road map as a picture for the ground to be painted from: red is how much is road, green
-    /// how far from its middle (8 m for all of it), blue gravel. One square of nothing with no road.
+    /// how far from its middle (8 m for all of it), blue gravel, and what is laid of sand in alpha. One square of
+    /// nothing with neither.
     pub(crate) fn road_picture(&self) -> RgbaImage {
-        let side = self.roads.side.max(1) as u32;
+        let side = if self.sand.is_empty() { self.roads.side.max(1) } else { self.map_side() } as u32;
         RgbaImage::from_fn(side, side, |x, z| {
             let k = (z * side + x) as usize;
-            let Some(&edge) = self.roads.edge.get(k) else { return image::Rgba([0, 255, 0, 255]) };
+            let sand = self.sand.get(k).copied().unwrap_or(255);
+            let Some(&edge) = self.roads.edge.get(k) else { return image::Rgba([0, 255, 0, sand]) };
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k] / 8.0), if self.roads.gravel[k] { 255 } else { 0 }, 255])
+            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k] / 8.0), if self.roads.gravel[k] { 255 } else { 0 }, sand])
         })
     }
 

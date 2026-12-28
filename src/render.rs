@@ -1,12 +1,16 @@
 //! Draws a world: colour and, beside it, which thing each pixel is.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 use rapier3d::glamx::{Mat4, Vec3, Vec4, camera};
 
+use crate::cost::{self, MESH, PICTURE, PROBE, TARGET, of_kind};
 use crate::crowd::{Kind, Sorted};
 use crate::hud::Painter;
+use crate::pack::{self, Key, Packed};
 use crate::water::{CONTACTS, DROPS, RINGS};
 use crate::weather::{OPEN_MAP, OPEN_REACH, OPEN_STEP, rain_view};
 use crate::world::{Material, Picture, Pulled};
@@ -21,7 +25,7 @@ const BENDS: u32 = 16;
 /// And to that of a character whose clothes show what they have been through: a matrix just before its
 /// bones says what.
 const WORN: u32 = 32;
-/// And to that of one whose hair swings: a matrix just before its bones, after that, says how far.
+/// And to that of one whose hair and clothes swing: matrices just before its bones, after that, say how far.
 const HAIR: u32 = 64;
 /// Drawn lit, as something picked is.
 const PICKED: u32 = 128;
@@ -115,6 +119,8 @@ struct Uniforms {
     haze: [f32; 4],
     /// The fog of war, as `World::fog_told` gives it.
     fog: [f32; 4],
+    /// The sea's waves, its colour and the ground's, as `World::shore_told` gives them.
+    shore: [[f32; 4]; 6],
 }
 
 /// Those nearest the eye, as `Uniforms` takes them.
@@ -243,6 +249,8 @@ struct Uploaded {
     radius: f32,
     /// The heights of its lowest vertex and its highest.
     span: [f32; 2],
+    /// The middle one of the three sides of the box round it: small for a stick or a blade.
+    wide: f32,
     revision: u32,
     /// Its pieces, found the first time only its vertices change and kept: they hang together as they did.
     pieces: Option<Vec<u32>>,
@@ -312,6 +320,8 @@ const PASSES: usize = 6;
 struct Clock {
     marks: wgpu::QuerySet,
     told: wgpu::Buffer,
+    /// The last mark read by `card_ms`.
+    last: u64,
 }
 
 impl Clock {
@@ -319,7 +329,7 @@ impl Clock {
         let count = 2 * PASSES as u32;
         let marks = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count });
         let usage = wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC;
-        Clock { marks, told: buffer(device, count as u64 * 8, usage) }
+        Clock { marks, told: buffer(device, count as u64 * 8, usage), last: 0 }
     }
 
     fn times(&self, pass: usize) -> wgpu::RenderPassTimestampWrites<'_> {
@@ -341,8 +351,8 @@ impl Clock {
         }
     }
 
-    /// Milliseconds by pass, of the last frame.
-    fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> [f32; PASSES] {
+    /// When each pass of the last frame began and ended, or of the last frame that had it.
+    fn marks(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> [[u64; 2]; PASSES] {
         let size = self.told.size();
         let here = buffer(device, size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let mut encoder = device.create_command_encoder(&Default::default());
@@ -351,7 +361,12 @@ impl Clock {
         here.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("the clock can be read"));
         device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
         let marks: Vec<u64> = bytemuck::pod_collect_to_vec(&here.slice(..).get_mapped_range().expect("just mapped"));
-        std::array::from_fn(|i| marks[2 * i + 1].saturating_sub(marks[2 * i]) as f32 * queue.get_timestamp_period() / 1e6)
+        std::array::from_fn(|i| [marks[2 * i], marks[2 * i + 1]])
+    }
+
+    /// Milliseconds by pass, of the last frame.
+    fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> [f32; PASSES] {
+        self.marks(device, queue).map(|[from, to]| to.saturating_sub(from) as f32 * queue.get_timestamp_period() / 1e6)
     }
 }
 
@@ -428,8 +443,6 @@ pub struct Renderer {
     open_uniforms: wgpu::Buffer,
     /// Corner shade: worked out into `shade`, then smoothed over the frame.
     ao_pipelines: [wgpu::RenderPipeline; 2],
-    /// The same for low graphics, with `shade` half the size each way.
-    ao_half: [wgpu::RenderPipeline; 2],
     /// A picture for `ao_pipelines`, and the size it was made at.
     shade: Option<((u32, u32), wgpu::TextureView)>,
     /// The game's text and rectangles.
@@ -455,6 +468,10 @@ pub struct Renderer {
     meshes: Vec<Uploaded>,
     /// By material, and whether it has no holes in it.
     pictures: Vec<(wgpu::BindGroup, bool)>,
+    /// Every picture there, by what is in it, and whether it has no holes.
+    pub(crate) there: RefCell<HashMap<(Key, pack::Kind, bool), (wgpu::TextureView, bool)>>,
+    /// Whether the card reads pictures in blocks.
+    blocks: bool,
     /// For what has no holes in its picture and bends for nobody: in the view, and its shadow.
     solid_pipelines: [wgpu::RenderPipeline; 2],
     /// Samples per pixel: 4 for the window, 1 where `look` needs to know what each pixel is.
@@ -473,6 +490,8 @@ pub struct Renderer {
     /// Targets for a scene drawn at another size than the picture.
     pub(crate) scaled: Option<crate::quality::Scaled>,
     bounce: bounce::Bounce,
+    /// Which world's things are on the card: `World::made`.
+    pub(crate) world: u64,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -533,6 +552,19 @@ fn sides(view_proj: Mat4) -> [Vec4; 6] {
     [w + x, w - x, w + y, w - y, z, w - z].map(|p| p / p.truncate().length())
 }
 
+/// The first `count` lamps with those whose light falls on anything the camera sees put first, in the
+/// order they were in, and how many those are: no pixel need ask the rest.
+fn lamps_in_view(sides: &[Vec4; 6], lamps: &mut [[[f32; 4]; 4]; LAMPS], count: u32) -> u32 {
+    let lamps = &mut lamps[..count as usize];
+    // (false is before true, and what is alike stays in order)
+    let hidden = |[_, _, low, high]: &[[f32; 4]; 4]| {
+        // the corner of its box that is farthest in, for each side of the view
+        sides.iter().any(|p| (0..3).map(|k| p[k] * if p[k] > 0.0 { high[k] } else { low[k] }).sum::<f32>() + p.w < 0.0)
+    };
+    lamps.sort_by_key(hidden);
+    lamps.iter().filter(|l| !hidden(l)).count() as u32
+}
+
 fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
     sides.iter().all(|p| p.truncate().dot(at) + p.w > -radius)
 }
@@ -552,7 +584,7 @@ fn beside_people((people, balls, ..): &Bodies, at: Vec3, radius: f32) -> bool {
 }
 
 fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false })
+    device.create_buffer(&wgpu::BufferDescriptor { label: cost::label(None), size, usage, mapped_at_creation: false })
 }
 
 pub(crate) fn filled(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -568,7 +600,7 @@ pub(crate) fn target(
     usage: wgpu::TextureUsages,
 ) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
+        label: cost::label(Some(TARGET)),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
@@ -601,20 +633,29 @@ pub(crate) fn halved(picture: &RgbaImage) -> RgbaImage {
     })
 }
 
-/// Pictures of one size as the layers of a texture, with mip levels.
+/// Pictures of one size and kind as the layers of a texture, with mip levels. Colours are `srgb`.
 fn texture(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
-    layers: &[RgbaImage],
-    format: wgpu::TextureFormat,
+    layers: &[Packed],
+    srgb: bool,
     dimension: wgpu::TextureViewDimension,
 ) -> wgpu::TextureView {
-    let (width, height) = layers[0].dimensions();
-    let levels = width.max(height).ilog2() + 1;
+    use wgpu::TextureFormat as F;
+    let first = &layers[0];
+    let format = match (first.blocks, first.kind, srgb) {
+        (true, pack::Kind::Relief, _) => F::Bc5RgUnorm,
+        (true, _, true) => F::Bc7RgbaUnormSrgb,
+        (true, _, false) => F::Bc7RgbaUnorm,
+        (false, pack::Kind::Relief, _) => F::Rg8Unorm,
+        (false, _, true) => F::Rgba8UnormSrgb,
+        (false, _, false) => F::Rgba8Unorm,
+    };
+    let (width, height) = first.size;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: None,
+        label: Some(PICTURE),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: layers.len() as u32 },
-        mip_level_count: levels,
+        mip_level_count: first.levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -622,49 +663,48 @@ fn texture(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    for (layer, first) in layers.iter().enumerate() {
-        let cut_out = first.pixels().any(|p| p.0[3] < 250);
-        let mut picture = first.clone();
-        for level in 0..levels {
-            let (w, h) = picture.dimensions();
-            let mut data = picture.clone();
-            if cut_out {
-                // averaging thins leaves out in the distance; give the small copies some cover back
-                for p in data.pixels_mut() {
-                    p.0[3] = (p.0[3] as f32 * (1.0 + level as f32 * 0.22)).min(255.0) as u8;
-                }
-            }
+    for (layer, packed) in layers.iter().enumerate() {
+        for (level, data) in packed.levels.iter().enumerate() {
+            let size = ((width >> level).max(1), (height >> level).max(1));
+            let (row, rows) = packed.rows(size);
+            // a copy smaller than a block is written as a whole one
+            let [w, h] = [size.0, size.1].map(|side| if packed.blocks { side.next_multiple_of(4) } else { side });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &texture,
-                    mip_level: level,
+                    mip_level: level as u32,
                     origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &data,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4 * w), rows_per_image: Some(h) },
+                data,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
                 wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
             );
-            if level + 1 < levels {
-                picture = halved(&picture);
-            }
         }
     }
     texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(dimension), ..Default::default() })
 }
 
-fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4]) -> Vec<RgbaImage> {
+/// The ground's four pictures, each as the card is to have it.
+fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4], kind: pack::Kind, blocks: bool) -> Vec<Packed> {
     (0..4)
         .map(|layer| {
-            let loaded = paths.and_then(|p| match image::open(&p[layer]) {
+            let read = |path: &PathBuf| match image::open(path) {
                 Ok(img) => Some(img.resize_exact(TEXTURE, TEXTURE, image::imageops::FilterType::Triangle).to_rgba8()),
                 Err(e) => {
-                    eprintln!("using a plain colour: {}: {e}", p[layer].display());
+                    eprintln!("using a plain colour: {}: {e}", path.display());
                     None
+                }
+            };
+            let loaded = paths.map(|p| &p[layer]).and_then(|path| {
+                let key = std::fs::read(path).ok().map(|bytes| Key::of(&bytes).and(Key::of(b"ground"))).filter(|_| blocks);
+                match key {
+                    Some(key) => pack::packed(key, kind, || read(path)),
+                    None => read(path).map(|picture| Packed::new(picture, kind, blocks)),
                 }
             });
             let [r, g, b] = plain[layer];
-            loaded.unwrap_or_else(|| RgbaImage::from_pixel(TEXTURE, TEXTURE, image::Rgba([r, g, b, 255])))
+            loaded.unwrap_or_else(|| Packed::new(RgbaImage::from_pixel(TEXTURE, TEXTURE, image::Rgba([r, g, b, 255])), kind, blocks))
         })
         .collect()
 }
@@ -749,7 +789,8 @@ impl Renderer {
         let wanted = wgpu::DeviceDescriptor {
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             // so that `stats` can say what each pass took, on the cards that tell
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+            // and pictures be held in blocks, on those that read them
+            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC),
             // a phone's card may have less than is asked for by default, so ask for what it has
             #[cfg(target_os = "android")]
             required_limits: adapter.limits(),
@@ -780,9 +821,14 @@ impl Renderer {
         software: Option<String>,
         card: String,
     ) -> Renderer {
+        let mut code = concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
+        if samples == 1 {
+            // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
+            code = code.replace("if cover <= 0.0 ||", "if cover < 0.5 ||");
+        }
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: None,
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("render/bounce.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(code.into()),
         });
         let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
@@ -1010,7 +1056,7 @@ impl Renderer {
             })
         });
         let depths = |side, layers| device.create_texture(&wgpu::TextureDescriptor {
-            label: None,
+            label: Some(TARGET),
             size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: layers },
             mip_level_count: 1,
             sample_count: 1,
@@ -1079,8 +1125,8 @@ impl Renderer {
             })
         };
         let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
-        let ao_half = [ao_pipeline("fs_half", SHADE, None), ao_pipeline("fs_smooth_half", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
+        let blocks = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         Renderer {
             device,
             queue,
@@ -1107,7 +1153,6 @@ impl Renderer {
             far_uniforms,
             open_uniforms,
             ao_pipelines,
-            ao_half,
             shade: None,
             painter,
             far_drawn: None,
@@ -1124,6 +1169,8 @@ impl Renderer {
             bound: None,
             meshes: Vec::new(),
             pictures: Vec::new(),
+            there: RefCell::default(),
+            blocks,
             samples,
             stats: Stats::default(),
             software,
@@ -1133,28 +1180,43 @@ impl Renderer {
             views,
             scaled: None,
             bounce,
+            world: 0,
         }
+    }
+
+    /// A picture on the card, and whether it has no holes: one there already serves every material that has it.
+    fn on_card(&self, picture: &Picture, kind: pack::Kind, srgb: bool) -> Option<(wgpu::TextureView, bool)> {
+        let mut pixels = None;
+        let key = picture.key().or_else(|| {
+            // made by the game as it runs: what is in it tells it apart
+            let made = crate::assets::shrunk(picture()?);
+            let key = Key::of(&made).and(Key::of(&made.width().to_le_bytes()));
+            pixels = Some(made);
+            Some(key)
+        })?;
+        let key = key.and(Key::of(&crate::assets::side().to_le_bytes()));
+        if let Some(there) = self.there.borrow().get(&(key, kind, srgb)) {
+            return Some(there.clone());
+        }
+        let read = || pixels.or_else(|| picture().map(crate::assets::shrunk));
+        let packed = if self.blocks { pack::packed(key, kind, read)? } else { Packed::new(read()?, kind, false) };
+        let view = texture(&self.device, &self.queue, std::slice::from_ref(&packed), srgb, wgpu::TextureViewDimension::D2);
+        self.there.borrow_mut().insert((key, kind, srgb), (view.clone(), packed.whole));
+        Some((view, packed.whole))
     }
 
     /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
     /// none is plain white and matte.
     fn picture(&self, material: Option<&Material>) -> (wgpu::BindGroup, bool) {
-        let mut whole = true;
-        let one = |picture: Option<&Picture>, plain: [u8; 4], format, whole: Option<&mut bool>| {
-            let plain = || RgbaImage::from_pixel(1, 1, image::Rgba(plain));
-            let made = picture.and_then(|p| p());
-            if let (Some(whole), Some(made)) = (whole, &made) {
-                *whole = made.pixels().all(|p| p[3] == 255);
-            }
-            let image = made.map_or_else(plain, crate::assets::shrunk);
-            let dimension = wgpu::TextureViewDimension::D2;
-            texture(&self.device, &self.queue, std::slice::from_ref(&image), format, dimension)
+        let one = |picture: Option<&Picture>, plain: [u8; 4], kind, srgb| {
+            let plain = || Picture::new(move || Some(RgbaImage::from_pixel(1, 1, image::Rgba(plain))));
+            let made = picture.and_then(|p| self.on_card(p, kind, srgb));
+            made.unwrap_or_else(|| self.on_card(&plain(), kind, srgb).expect("a plain colour"))
         };
-        let (srgb, numbers) = (wgpu::TextureFormat::Rgba8UnormSrgb, wgpu::TextureFormat::Rgba8Unorm);
-        let color = one(material.map(|m| &m.color), [255; 4], srgb, Some(&mut whole));
-        let normal = one(material.and_then(|m| m.normal.as_ref()), [128, 128, 255, 255], numbers, None);
-        let shine = one(material.and_then(|m| m.shine_map.as_ref()), [255; 4], numbers, None);
-        let glow = one(material.and_then(|m| m.glow_map.as_ref()), [255; 4], srgb, None);
+        let (color, whole) = one(material.map(|m| &m.color), [255; 4], pack::Kind::Colour, true);
+        let (normal, _) = one(material.and_then(|m| m.normal.as_ref()), [128, 128, 255, 255], pack::Kind::Relief, false);
+        let (shine, _) = one(material.and_then(|m| m.shine_map.as_ref()), [255; 4], pack::Kind::Shine, false);
+        let (glow, _) = one(material.and_then(|m| m.glow_map.as_ref()), [255; 4], pack::Kind::Colour, true);
         let surface = material.and_then(|m| m.surface);
         let said = surface.unwrap_or_default();
         let [r, g, b] = said.glow;
@@ -1181,22 +1243,23 @@ impl Renderer {
         let colours = ground_pictures(
             world.textures.as_ref(),
             [[86, 100, 55], [110, 105, 98], [170, 150, 110], [230, 232, 236]],
+            pack::Kind::Colour,
+            self.blocks,
         );
-        let colours = texture(&self.device, &self.queue, &colours, wgpu::TextureFormat::Rgba8UnormSrgb, array);
-        let normals = ground_pictures(world.normals.as_ref(), [[128, 128, 255]; 4]);
-        let normals = texture(&self.device, &self.queue, &normals, wgpu::TextureFormat::Rgba8Unorm, array);
+        let colours = texture(&self.device, &self.queue, &colours, true, array);
+        let normals = ground_pictures(world.normals.as_ref(), [[128, 128, 255]; 4], pack::Kind::Relief, self.blocks);
+        let normals = texture(&self.device, &self.queue, &normals, false, array);
         let (sky, daylight) = sky_picture(world.sky.as_deref());
-        let sky = texture(
-            &self.device,
-            &self.queue,
-            std::slice::from_ref(&sky),
-            wgpu::TextureFormat::Rgba8UnormSrgb,
-            wgpu::TextureViewDimension::D2,
-        );
+        let sky = match self.blocks {
+            true => pack::packed(Key::of(&sky).and(Key::of(b"sky")), pack::Kind::Colour, || Some(sky)).expect("a sky"),
+            false => Packed::new(sky, pack::Kind::Colour, false),
+        };
+        let sky = texture(&self.device, &self.queue, std::slice::from_ref(&sky), true, wgpu::TextureViewDimension::D2);
         // where the roads are, for the ground to be painted from. ponytail: taken once, when first
         // drawn, as roads are laid before there is a ground
         let map = world.terrain.as_ref().map_or_else(|| RgbaImage::from_pixel(1, 1, image::Rgba([0, 255, 0, 255])), |t| t.road_picture());
-        let map = texture(&self.device, &self.queue, std::slice::from_ref(&map), wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureViewDimension::D2);
+        let map = Packed::new(map, pack::Kind::Shine, false);
+        let map = texture(&self.device, &self.queue, std::slice::from_ref(&map), false, wgpu::TextureViewDimension::D2);
         let most = crate::fog::MOST as u32;
         let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let fog = target(&self.device, (most, most), wgpu::TextureFormat::Rg8Unorm, usage);
@@ -1244,12 +1307,18 @@ impl Renderer {
         for (i, mesh) in world.meshes.iter().enumerate() {
             let span = |v: &[Vertex]| v.iter().fold([f32::MAX, f32::MIN], |[l, h], v| [l.min(v.pos[1]), h.max(v.pos[1])]);
             let radius = |v: &[Vertex]| v.iter().map(|v| Vec3::from_array(v.pos).length_squared()).fold(0.0, f32::max).sqrt();
+            let wide = |v: &[Vertex]| {
+                let ends = |to: fn(Vec3, Vec3) -> Vec3, from: f32| v.iter().fold(Vec3::splat(from), |e, v| to(e, Vec3::from_array(v.pos)));
+                let size = ends(Vec3::max, f32::MIN) - ends(Vec3::min, f32::MAX);
+                size.element_sum() - size.max_element() - size.min_element()
+            };
             if i == self.meshes.len() {
                 self.meshes.push(Uploaded {
                     buffers: None,
                     count: mesh.indices.len() as u32,
                     radius: radius(&mesh.vertices),
                     span: span(&mesh.vertices),
+                    wide: wide(&mesh.vertices),
                     revision: mesh.revision,
                     pieces: None,
                     made: mesh.made,
@@ -1268,6 +1337,7 @@ impl Renderer {
                 }
                 self.meshes[i].radius = radius(&mesh.vertices);
                 self.meshes[i].span = span(&mesh.vertices);
+                self.meshes[i].wide = wide(&mesh.vertices);
                 self.meshes[i].revision = mesh.revision;
             }
         }
@@ -1279,16 +1349,11 @@ impl Renderer {
             return;
         }
         let mesh = &world.meshes[id];
-        let vertices = drawn(mesh, &pieces(mesh));
-        let vertices = bytemuck::cast_slice(&vertices);
-        let indices = bytemuck::cast_slice(&mesh.indices);
-        let pulled = (!mesh.pulled.is_empty())
-            .then(|| filled(&self.device, &self.queue, bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
-        self.meshes[id].buffers = Some((
-            filled(&self.device, &self.queue, vertices, wgpu::BufferUsages::VERTEX),
-            filled(&self.device, &self.queue, indices, wgpu::BufferUsages::INDEX),
-            pulled,
-        ));
+        let put = |data: &[u8], usage| of_kind(MESH, || filled(&self.device, &self.queue, data, usage));
+        let vertices = put(bytemuck::cast_slice(&drawn(mesh, &pieces(mesh))), wgpu::BufferUsages::VERTEX);
+        let indices = put(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
+        let pulled = (!mesh.pulled.is_empty()).then(|| put(bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
+        self.meshes[id].buffers = Some((vertices, indices, pulled));
     }
 
     /// The tiles of broken rock that are asked for, put on the card: made as they are come near, so
@@ -1300,8 +1365,9 @@ impl Renderer {
             let (device, queue) = (&self.device, &self.queue);
             let crag = self.crags.entry(tile).or_insert_with(|| {
                 let mesh = terrain.near_mesh(tile);
-                let vertices = filled(device, queue, bytemuck::cast_slice(&drawn(&mesh, &pieces(&mesh))), wgpu::BufferUsages::VERTEX);
-                let indices = filled(device, queue, bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
+                let put = |data: &[u8], usage| of_kind(MESH, || filled(device, queue, data, usage));
+                let vertices = put(bytemuck::cast_slice(&drawn(&mesh, &pieces(&mesh))), wgpu::BufferUsages::VERTEX);
+                let indices = put(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
                 (0, vertices, indices, mesh.indices.len() as u32)
             });
             crag.0 = self.drawn;
@@ -1412,9 +1478,10 @@ impl Renderer {
                     bones.push([worn, [low, (high - low).max(0.001), 0.0, 0.0], [0.0; 4], [0.0; 4]]);
                     one.look |= WORN;
                 }
-                let swings = world.meshes[thing.mesh].hair.is_some();
-                if swings && UNMOVED + bones.len() + thing.bones.len() < BONES {
-                    bones.push([thing.sway.shift.extend(0.0).to_array(), [0.0; 4], [0.0; 4], [0.0; 4]]);
+                if thing.sway.on && UNMOVED + bones.len() + crate::loose::CLOTHS + thing.bones.len() < BONES {
+                    let (cloth, hair) = thing.sway.told();
+                    bones.extend(cloth);
+                    bones.push(hair);
                     one.look |= HAIR;
                 }
                 one.bones = (UNMOVED + bones.len()) as u32;
@@ -1657,7 +1724,7 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
         let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
-        self.plan_bounce(world, eye, target - eye, sky_light);
+        of_kind(PROBE, || self.plan_bounce(world, eye, target - eye, sky_light));
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
@@ -1670,6 +1737,7 @@ impl Renderer {
             let far = 1.0e9;
             lamps[k] = [at.extend(34.0).to_array(), [9.0, 8.2, 6.6, 1.0], [-far, -far, -far, way.x], [far, far, far, way.y]];
         }
+        let lamps_seen = lamps_in_view(&sides(view_proj), &mut lamps, lamp_count);
         let (open_view, deep) = rain_view(falling, eye);
         let open_view = open_kept.map_or(open_view, |(_, view, ..)| view);
         if open_again {
@@ -1699,7 +1767,7 @@ impl Renderer {
             sky_light: sky_light.extend(1.0).to_array(),
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
-            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), 0],
+            lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), lamps_seen],
             sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
@@ -1718,6 +1786,7 @@ impl Renderer {
             weather: [weather.rain, weather.wet, weather.overcast, dark].map(|v| v.clamp(0.0, 1.0)),
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
             fog,
+            shore: world.shore_told(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
@@ -1727,7 +1796,7 @@ impl Renderer {
                 view_proj: clipped.to_cols_array_2d(),
                 inverse: plain.inverse().to_cols_array_2d(),
                 eye: under.extend(1.0).to_array(),
-                lamp_count: [lamp_count, 0, 0, 0],
+                lamp_count: [lamp_count, 0, 0, lamp_count],
                 // what is in the mirror is above the water and seen through none of it
                 water: [water[0], 0.0, 0.0, 0.0],
                 ..uniforms
@@ -1910,8 +1979,8 @@ impl Renderer {
                 draw(&mut pass, run);
             }
         }
-        let low = world.graphics == Graphics::Low;
-        let shaded = if low { (width.div_ceil(2), height.div_ceil(2)) } else { (width, height) };
+        // (asked about at half the size each way: what comes of it is soft, and looks the same)
+        let shaded = (width.div_ceil(2), height.div_ceil(2));
         if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
             let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
@@ -1919,14 +1988,11 @@ impl Renderer {
         }
         let Some((_, shade)) = &self.shade else { return };
         let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
-        let mut inputs = [
+        let inputs = [
             vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }],
+            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }, seen],
         ];
-        if low {
-            inputs[1].push(seen);
-        }
-        let shading = if low { &self.ao_half } else { &self.ao_pipelines }.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+        let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
         for (i, ((pipeline, entries), onto)) in shading.enumerate() {
             let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: None,
@@ -1975,7 +2041,7 @@ impl Renderer {
         let drawn = wgpu::TextureUsages::RENDER_ATTACHMENT;
         let view = |format, samples, usage| {
             let made = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: None,
+                label: Some(TARGET),
                 size: wgpu::Extent3d { width: size.0, height: size.1, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: samples,
@@ -2033,7 +2099,7 @@ impl Renderer {
     fn attachment(&self, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::TextureView {
         self.device
             .create_texture(&wgpu::TextureDescriptor {
-                label: None,
+                label: Some(TARGET),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: self.samples,
@@ -2047,6 +2113,26 @@ impl Renderer {
                 texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
+    }
+
+    /// Have the passes of the frames from now on timed, where the card tells, or no longer.
+    pub(crate) fn time_passes(&mut self, on: bool) {
+        if !on {
+            self.clock = None;
+        } else if self.clock.is_none() && self.device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            self.clock = Some(Clock::new(&self.device));
+        }
+    }
+
+    /// What the card worked on the last frame's passes, in milliseconds: only on those it had, as one that is not
+    /// drawn leaves the marks of the time before. Another program's work goes between frames and not into a pass.
+    pub(crate) fn card_ms(&mut self) -> Option<f32> {
+        let marks = self.clock.as_ref()?.marks(&self.device, &self.queue);
+        let clock = self.clock.as_mut()?;
+        let new = marks.iter().filter(|m| m[0] > clock.last && m[1] >= m[0]);
+        let worked = new.map(|m| m[1] - m[0]).sum::<u64>() as f32 * self.queue.get_timestamp_period() / 1e6;
+        clock.last = marks.iter().map(|m| m[1]).fold(clock.last, u64::max);
+        Some(worked)
     }
 
     /// Draw `frames` times with no window, the game's text and rectangles included. Returns the
@@ -2153,6 +2239,11 @@ impl Renderer {
     /// Draw with no window and bring the pixels back.
     pub fn capture(&mut self, world: &World, width: u32, height: u32) -> Frame {
         self.bounce.settle = true;
+        self.next_frame(world, width, height)
+    }
+
+    /// The same with its light as far as it has come, as one frame after another in a window.
+    fn next_frame(&mut self, world: &World, width: u32, height: u32) -> Frame {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
         let color = target(&self.device, (width, height), self.format, usage);
         let ids = self.id_target(width, height);
@@ -2241,6 +2332,18 @@ mod tests {
         assert!(!lit(Vec3::new(-2.0, 1.5, 0.0)), "from the room");
         assert!(!lit(Vec3::new(3.0, 1.5, 0.0)), "from the next room");
         assert!(!pane_lit(&house, Vec3::new(60.0, 1.0, 0.0), Vec3::ZERO), "no lamp by it");
+    }
+
+    #[test]
+    fn lamps_that_light_nothing_in_view_are_put_last() {
+        let view = camera::rh::proj::directx::perspective(1.0, 1.0, 0.1, 2000.0) * camera::rh::view::look_to_mat4(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+        let room = |z: f32| [Vec3::new(-2.0, -1.0, z - 2.0), Vec3::new(2.0, 1.0, z + 2.0)];
+        // behind, ahead, about the eye, and behind
+        let many = [5.0, -6.0, 1.0, 8.0].map(|z| Lamp { at: Vec3::new(0.0, 0.0, z), color: [1.0; 3], reach: 8.0, room: room(z), sky: 1.0 });
+        let (mut lamps, count) = lamps_near(&many, Vec3::ZERO, 1.0);
+        assert_eq!(count, 4);
+        assert_eq!(lamps_in_view(&sides(view), &mut lamps, count), 2);
+        assert_eq!([0, 1, 2, 3].map(|i| lamps[i][0][2]), [1.0, -6.0, 5.0, 8.0]);
     }
 
     #[test]

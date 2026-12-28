@@ -3,10 +3,14 @@
 
 use std::path::{Path, PathBuf};
 
+mod again;
+mod shore;
+pub use shore::Shore;
 mod android;
 mod assets;
 mod bench;
 mod body;
+mod cost;
 mod crowd;
 mod fog;
 mod day;
@@ -22,7 +26,9 @@ mod hud;
 mod lay;
 mod on_skin;
 mod own;
+mod pack;
 mod live;
+mod loose;
 mod quality;
 mod refine;
 mod render;
@@ -144,6 +150,9 @@ pub fn run(world: World) {
 /// title, icon and splash, and `build` makes the world behind the splash.
 pub fn run_with(front: Front, build: impl FnOnce() -> World + 'static) {
     use_terminal();
+    script::begun();
+    // where pictures are kept, before a script's run has its folders pointed elsewhere
+    pack::folder();
     let args = ours(std::env::args().skip(1));
     let (data, args) = match args.as_slice() {
         [flag, folder, rest @ ..] if flag == "--data" => (Some(Path::new(folder)), rest),

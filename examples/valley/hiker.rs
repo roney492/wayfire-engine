@@ -255,7 +255,6 @@ impl Hiker {
         let turn = Quat::from_rotation_y(across.z.atan2(across.x));
         let sized = Mat4::from_scale_rotation_translation(Vec3::splat(scale), turn, Vec3::Y * (-sole * scale));
         skin.transform(sized);
-        skin.grow_hair(world);
         // the model's fingers are webbed to one another: hands with fingers of their own, as bare as his face
         let face = at(&skin, "Head")? + Vec3::new(0.0, 0.05, -0.09);
         skin.remake_hands(world, |p| p.distance(face) < 0.05);

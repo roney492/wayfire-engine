@@ -28,8 +28,12 @@ impl Shadows {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Quality {
-    /// Samples a pixel in the window: 4, or 1, which is quicker on a weak card and has rough edges.
+    /// Samples a pixel in the window: 1, its edges smoothed after by `edges`, or 4, which keep thin things
+    /// a little finer and take a fifth more time on a weak card.
     pub msaa: u32,
+    /// With one sample a pixel, edges are smoothed in the finished picture: most of what 4 samples do
+    /// for a small part of what they cost. With 4 it is not asked.
+    pub edges: bool,
     pub shadows: Shadows,
     /// The scene is drawn at this share of the window's width and height, 0.25 to 2, and stretched
     /// to it. The game's text is drawn after, and stays sharp.
@@ -43,16 +47,18 @@ pub struct Quality {
 impl Default for Quality {
     fn default() -> Quality {
         // a phone has no frames to spare for it
-        Quality { msaa: 4, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android") }
+        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android") }
     }
 }
 
 impl Quality {
-    /// Set `msaa`, `shadows`, `scale` or `bounce` from words; false if they are not one of those and its value.
+    /// Set `msaa`, `edges`, `shadows`, `scale` or `bounce` from words; false if they are not one of those and its value.
     pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
             ("msaa", "1") => self.msaa = 1,
             ("msaa", "4") => self.msaa = 4,
+            ("edges", "off") => self.edges = false,
+            ("edges", "on") => self.edges = true,
             ("shadows", "off") => self.shadows = Shadows::Off,
             ("shadows", "low") => self.shadows = Shadows::Low,
             ("shadows", "high") => self.shadows = Shadows::High,
@@ -102,6 +108,8 @@ pub(crate) struct Scaled {
     one: wgpu::TextureView,
     depth: wgpu::TextureView,
     stretch: wgpu::util::TextureBlitter,
+    /// In its place with one sample a pixel: the same, with the edges smoothed.
+    smooth: Option<(wgpu::RenderPipeline, wgpu::BindGroup)>,
 }
 
 impl Renderer {
@@ -109,12 +117,19 @@ impl Renderer {
     /// that the caller keeps must then be made anew. One that tells what each pixel is stays as it is.
     pub(crate) fn fit(&mut self, world: &World) -> bool {
         let quality = of(world);
-        if self.ids || (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
+        let another = world.made != self.world;
+        if self.ids || !another && (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
             return false;
         }
         let (device, queue) = (self.device.clone(), self.queue.clone());
         let (software, card) = (self.software.take(), std::mem::take(&mut self.card));
+        let there = self.there.take();
         *self = Renderer::made(device, queue, self.format, self.views, quality.msaa, false, quality.shadows.side(), software, card);
+        self.world = world.made;
+        if !another {
+            // the pictures are the same ones; another world has its own, and those of the last are let go
+            self.there = there.into();
+        }
         true
     }
 
@@ -133,32 +148,95 @@ impl Renderer {
             Some(onto) if self.samples == 1 => (onto, None),
             _ => (color, resolve),
         };
-        let scale = of(world).scale;
+        let Quality { scale, edges, .. } = of(world);
+        let edges = edges && self.samples == 1;
         // what each pixel is, is told at the size asked for
-        if scale == 1.0 || ids.is_some() {
+        if (scale == 1.0 && !edges) || ids.is_some() {
             return self.draw_scene(world, size, color, resolve, ids, depth);
         }
         let most = self.device.limits().max_texture_dimension_2d;
         let share = |side: u32| ((side as f32 * scale).round() as u32).clamp(1, most);
         let small = (share(size.0), share(size.1));
-        let kept = self.scaled.take().filter(|kept| kept.size == small).unwrap_or_else(|| self.scaled_to(small));
+        let kept = self.scaled.take().filter(|kept| kept.size == small && kept.smooth.is_some() == edges);
+        let kept = kept.unwrap_or_else(|| self.scaled_to(small, edges));
         let (into, averaged) = match &kept.many {
             Some(many) => (many, Some(&kept.one)),
             None => (&kept.one, None),
         };
         self.draw_scene(world, small, into, averaged, None, &kept.depth);
         let mut encoder = self.device.create_command_encoder(&Default::default());
-        kept.stretch.copy(&self.device, &mut encoder, &kept.one, resolve.unwrap_or(color));
+        let onto = resolve.unwrap_or(color);
+        match &kept.smooth {
+            Some((pipeline, group)) => {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: onto,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            None => kept.stretch.copy(&self.device, &mut encoder, &kept.one, onto),
+        }
         self.queue.submit([encoder.finish()]);
         self.scaled = Some(kept);
     }
 
-    fn scaled_to(&self, size: (u32, u32)) -> Scaled {
+    /// What smooths the edges of `one`.
+    fn smoother(&self, one: &wgpu::TextureView) -> (wgpu::RenderPipeline, wgpu::BindGroup) {
+        let shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(include_str!("edges.wgsl").into()),
+        });
+        let pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: None,
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(self.format.into())],
+            }),
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(one) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        (pipeline, group)
+    }
+
+    fn scaled_to(&self, size: (u32, u32), edges: bool) -> Scaled {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let one = crate::render::target(&self.device, size, self.format, usage).create_view(&Default::default());
         Scaled {
             size,
+            smooth: edges.then(|| self.smoother(&one)),
             many: (self.samples > 1).then(|| self.color_view(size.0, size.1)),
-            one: crate::render::target(&self.device, size, self.format, usage).create_view(&Default::default()),
+            one,
             depth: self.depth_view(size.0, size.1),
             stretch: wgpu::util::TextureBlitterBuilder::new(&self.device, self.format)
                 .sample_type(wgpu::FilterMode::Linear)
@@ -173,10 +251,10 @@ mod tests {
 
     #[test]
     fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
-        let game = Quality { msaa: 8, shadows: Shadows::Low, scale: f32::NAN, bounce: true };
-        assert_eq!(game.over(""), Quality { msaa: 4, shadows: Shadows::Low, scale: 1.0, bounce: true });
-        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off");
-        assert_eq!(run, Quality { msaa: 1, shadows: Shadows::Off, scale: 0.5, bounce: false });
+        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true };
+        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off edges=off");
+        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
     }
 }

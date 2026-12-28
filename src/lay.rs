@@ -37,11 +37,15 @@ pub(crate) const GATHERS: f32 = 0.05;
 /// is still in something, in metres, for another way out to be looked for.
 const KEPT: f32 = 0.8;
 const CAUGHT: f32 = 0.01;
+/// Sent further than this from how it is, in radians, it is looked whether the pose has a nearer way.
+const SENT: f32 = 0.25;
 /// What is to go back by more than this, in radians, has turned round; how much of the count of those is left
-/// at the next step; and past how many it trembles between two ways.
+/// at the next step (it can tremble slowly too); past how many it does; and how many are counted at the most,
+/// or it would be long in getting on its way again once it is sent somewhere for good.
 const BACK: f32 = 0.004;
-const FORGETS: f32 = 0.8;
+const FORGETS: f32 = 0.95;
 const TREMBLES: f32 = 1.3;
+const COUNTS: f32 = 5.0;
 /// How far a hand that is laid on something is turned from how its pose has it, in radians.
 const TILT: f32 = 0.8;
 
@@ -60,7 +64,7 @@ impl Tremble {
     pub fn sent(&mut self, off: Vec3) {
         self.0 *= FORGETS;
         if off.length() > BACK {
-            self.0 += f32::from(u8::from(off.dot(self.1) < 0.0));
+            self.0 = (self.0 + f32::from(u8::from(off.dot(self.1) < 0.0))).min(COUNTS);
             self.1 = off;
         }
     }
@@ -521,9 +525,15 @@ impl Skin {
         };
         let mut anew = moves.to_vec();
         let deep = lay(moves, KEPT);
-        // caught where there is no way out of it: over to where the pose alone would have it
-        if deep > CAUGHT && lay(&mut anew, 0.0) < deep * 0.7 {
-            moves.copy_from_slice(&anew);
+        // caught where there is no way out of it, or sent far, as through a leg that has come down on it and
+        // out at the other side: over to where the pose alone would have it, if that is out of it or nearer by
+        let most = |moves: &[Mat4], of: &dyn Fn(usize) -> Quat| arm.iter().enumerate().map(|(k, &b)| self.local(moves, b).angle_between(of(k))).fold(0.0, f32::max);
+        let far = most(moves, &|k| given.0[k] * posed[k]) > SENT;
+        if deep > CAUGHT || far {
+            let alone = lay(&mut anew, 0.0);
+            if alone < deep * 0.7 || far && alone < CAUGHT && most(&anew, &|k| posed[k]) < 0.5 * most(moves, &|k| posed[k]) {
+                moves.copy_from_slice(&anew);
+            }
         }
         for (k, &bone) in arm.iter().enumerate() {
             let to = (self.local(moves, bone) * posed[k].inverse()).normalize();
@@ -889,7 +899,7 @@ mod tests {
         let skin = Skin::of(0, arms(), Vec::new(), Vec::new());
         let HandBones { upper, .. } = skin.hand_bones(0).expect("a hand");
         let (mut given, mut last) = (Given::default(), vec![Mat4::IDENTITY; skin.bones.len()]);
-        for step in 0..60 {
+        for step in 0..90 {
             // up in the one step and down in the next, and then up for good
             let way = if step >= 40 || step % 2 == 0 { 0.2 } else { -0.2 };
             let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];

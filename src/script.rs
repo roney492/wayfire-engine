@@ -88,8 +88,10 @@ pub(crate) enum Step {
     Drag(Vec2),
     /// A key that may be down already goes down anew.
     Tap(String),
-    /// The pixels of the window, and the seconds since 1970.
+    /// The pixels of the window, those a screen's cutout takes at its left, top, right and bottom,
+    /// and the seconds since 1970.
     Window(u32, u32),
+    Insets([u32; 4]),
     Clock(u64),
     /// Whether the fingerprint is this.
     ExpectState { line: usize, state: u64 },
@@ -219,6 +221,10 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
                 let (width, height) = size.split_once('x').ok_or_else(bad)?;
                 let side = |s: &str| s.parse().ok().filter(|n| (1..=16384).contains(n)).ok_or_else(bad);
                 Step::Window(side(width)?, side(height)?)
+            }
+            ["insets", left, top, right, bottom] => {
+                let side = |s: &str| s.parse().map_err(|_| bad());
+                Step::Insets([side(left)?, side(top)?, side(right)?, side(bottom)?])
             }
             ["clock", seconds] => Step::Clock(seconds.parse().map_err(|_| bad())?),
             ["expect", "state", state] => {
@@ -395,6 +401,23 @@ mod tests {
         let script = "expect focused true\nKeyE 5\nfocus off\nwait 1\nexpect focused false\nexpect paused true\n\
                       focus on\nexpect focused true";
         assert_eq!(super::run_script(world, script), 0);
+    }
+
+    #[test]
+    fn a_script_says_what_a_phones_cutout_takes_and_a_game_reads_it_in_its_own_units() {
+        let mut world = World::new();
+        assert_eq!(world.insets(), [0.0; 4]);
+        world.on_step(|w| {
+            let [left, top, right, bottom] = w.insets();
+            for (name, units) in [("left", left), ("top", top), ("right", right), ("bottom", bottom)] {
+                w.report(name, units);
+            }
+        });
+        // a window twice 720 high has two pixels to a unit
+        let script = "window 3200x1440\ninsets 160 0 80 40\nwait 1\nexpect left 80\nexpect top 0\nexpect right 40\nexpect bottom 20\n\
+                      insets 0 0 0 0\nwait 1\nexpect left 0";
+        assert_eq!(super::run_script(world, script), 0);
+        assert_eq!(super::run_script(World::new(), "insets 1 2 3"), 2, "four numbers");
     }
 
     #[test]
@@ -926,6 +949,7 @@ fn play_noting(
                 world.hold(key);
             }
             Step::Window(width, height) => world.resized(*width, *height),
+            Step::Insets(cutout) => world.cutout = *cutout,
             Step::Clock(now) => world.clock = (*now, world.frame),
             Step::ExpectState { line, state } => {
                 let got = world.fingerprint();
@@ -1097,10 +1121,10 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
     let (counts, ms, parts) = r.measure_passes(world, width, height, 30);
-    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.1}")).collect();
+    let parts: String = parts.iter().map(|(name, ms)| format!(" {name}_ms={ms:.2}")).collect();
     let software = if r.software.is_some() { " software=true" } else { "" };
     let line = format!(
-        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.1} size={width}x{height} samples={}{parts}{software}",
+        "stats frame={} draws={} instances={} triangles={} shadow_triangles={} ms={ms:.2} size={width}x{height} samples={}{parts}{software}",
         world.frame, counts.draws, counts.instances, counts.triangles, counts.shadow_triangles, r.samples,
     );
     Some((counts, line))
@@ -1132,8 +1156,8 @@ fn listen(world: &mut World) {
 
 /// Say in words what is on the screen.
 fn look(world: &World, frame: &Frame) {
-    let (eye, target) = world.camera();
-    let view = crate::render::zoomed(eye, target, WIDTH as f32 / HEIGHT as f32, world.camera.zoom);
+    let eye = world.camera().0;
+    let view = crate::render::view_of(world, WIDTH as f32 / HEIGHT as f32);
     // one pass over the picture: pixel count and box for each id
     let ids = world.things.len() + world.batches.len() + 2;
     let mut seen = vec![(0u32, WIDTH, HEIGHT, 0, 0); ids];

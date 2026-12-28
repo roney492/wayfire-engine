@@ -40,6 +40,15 @@ struct Frame {
     rock_tint: vec4f,
     sand_tint: vec4f,     // w is 1 when ground_map says in alpha where sand is
     across: vec4f,        // metres each ground picture covers where a place has its own: earth, rock, sand and wet sand; or 0
+    own: vec4f,           // the game's own light: 1 when there is one, how thick its fog is, how much light is white
+    fill: vec4f,          // the way to its second light,
+    fill_color: vec4f,    // that light,
+    ambient: vec4f,       // the light from all round,
+    mist: vec4f,          // what its fog fades into
+    background: vec4f,    // and what is behind everything
+    rim: vec4f,           // its light on edges
+    caustic: vec4f,       // light dancing as under water: how strong, one over a patch's size, how fast, under what height
+    gaze: vec4f,          // the way the camera looks; w is 1 when it has no perspective
 }
 
 struct Limb {
@@ -76,6 +85,7 @@ const HAIR = 64u;    // and this: how far its hem, its sleeves and its hair have
                      // before them, after that
 const PICKED = 128u; // and this: lit round its edges, as something picked is
 const HIT = 256u;    // and this: blinking white, as something just hit is
+const WAVES = 512u;  // and this: bent by a wave, which way and how much being where others have their piece's middle
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -89,6 +99,8 @@ struct In {
     @location(7) m3: vec4f,
     @location(8) thing: vec2u,  // id for `look`, and how to treat the surface
     @location(13) piece: vec3f,  // the middle of the leaf or blade this is part of
+    @location(14) tint: vec4f,   // multiplies its colours; how solid it is counts only for what is seen through
+    @location(15) wave: vec4f,   // how far through its wave it is, how far it swings, the radians of wave along it; its glow
 }
 
 struct Out {
@@ -99,6 +111,7 @@ struct Out {
     @location(3) uv: vec2f,
     @location(4) @interpolate(flat) thing: vec2u,
     @location(5) thrown: vec4f,  // what `bounced` says, for grass, weed and leaves alone
+    @location(7) @interpolate(flat) glow: f32,  // light it gives off in its own colours
 }
 
 // How far `p` is from the middle line of a limb, and the nearest point on it.
@@ -202,7 +215,15 @@ fn inside(p: vec3f) -> bool {
 }
 
 fn placed(in: In) -> vec3f {
-    var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.pos, 1.0)).xyz;
+    var own = in.pos;
+    if (in.thing.y & WAVES) != 0u {
+        // a wave runs from the end that stays to the end that swings most, which it moves by the square
+        let share = length(in.piece);
+        if share > 0.0001 {
+            own += in.piece * (in.wave.y * share * sin(in.wave.z * share - in.wave.x));
+        }
+    }
+    var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(own, 1.0)).xyz;
     let look = in.thing.y & 15u;
     if look == 3u {  // grass leans with the wind, more at the tip
         let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
@@ -216,7 +237,7 @@ fn placed(in: In) -> vec3f {
         let wag = sin(frame.sun.w * 13.0 + (in.m3.x + in.m3.z) * 5.0 - in.uv.y * 2.5) * (0.06 + in.uv.y * in.uv.y);
         world += normalize(in.m0.xyz) * wag * length(in.m2.xyz) * 0.12;
     }
-    if (in.thing.y & BENDS) != 0u {
+    if (in.thing.y & (BENDS | WAVES)) == BENDS {
         let mid = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.piece, 1.0)).xyz;
         world = aside(world, in.m3.xyz, mid);
     }
@@ -259,9 +280,10 @@ fn stood(in: In) -> Out {
     out.clip = frame.view_proj * vec4f(world, 1.0);
     out.pos = world;
     out.normal = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.normal, 0.0)).xyz;
-    out.color = in.color;
+    out.color = in.color * in.tint.rgb;
     out.uv = in.uv;
     out.thing = in.thing;
+    out.glow = in.wave.w;
     return out;
 }
 
@@ -279,6 +301,83 @@ fn vs(in: In) -> Out {
     return out;
 }
 
+// ---- what is seen through: a thing less than solid, `Look::Sheer` and `Look::Shine` ----
+
+struct ClearOut {
+    @builtin(position) clip: vec4f,
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec4f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) thing: vec2u,
+    @location(7) @interpolate(flat) glow: f32,
+}
+
+fn cleared(at: Out, solid: f32) -> ClearOut {
+    return ClearOut(at.clip, at.pos, at.normal, vec4f(at.color, solid), at.uv, at.thing, at.glow);
+}
+
+// ---- what no light falls on: `Look::Unlit` ----
+
+fn unlit(in: Out, texel: vec4f, cover: f32) -> Targets {
+    var out: Targets;
+    out.color = vec4f(hazed(toned(texel.rgb * in.color), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+@fragment
+fn fs_unlit(in: Out) -> Targets {
+    let texel = textureSample(picture, smp, in.uv);
+    let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
+    if cover <= 0.0 {
+        discard;
+    }
+    return unlit(in, texel, cover);
+}
+
+@fragment
+fn fs_unlit_solid(in: Out) -> Targets {
+    return unlit(in, textureSample(picture, smp, in.uv), 1.0);
+}
+
+@vertex
+fn vs_clear(in: In) -> ClearOut {
+    return cleared(stood(in), in.tint.a);
+}
+
+@vertex
+fn vs_clear_skinned(in: In, pull: Pull) -> ClearOut {
+    return cleared(stood(bent(in, pull)), in.tint.a);
+}
+
+// Its colour weighted by how solid it is; what is added as light covers nothing.
+@fragment
+fn fs_clear(in: ClearOut, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv);
+    let look = in.thing.y & 15u;
+    var color = texel.rgb * in.color.rgb;
+    let cover = texel.a * in.color.a;
+    if look < 11u {
+        var normal = normalize(in.normal);
+        if !front {
+            normal = -normal;
+        }
+        color = lit(color, normal, in.pos, 0.0, vec3f(0.0), MATTE) + color * in.glow;
+    }
+    color = toned(color);
+    var out: Targets;
+    if look == 13u {
+        // the game's own fog takes of a light what it takes of anything
+        let left = select(1.0, exp(-far_off(in.pos) * frame.own.y), frame.own.x > 0.5);
+        out.color = vec4f(color * cover * left, 0.0);
+    } else {
+        out.color = vec4f(hazed(color, in.pos) * cover, cover);
+    }
+    out.id = in.thing.x;
+    return out;
+}
+
 struct SkinnedOut {
     @builtin(position) clip: vec4f,
     @location(0) pos: vec3f,
@@ -288,6 +387,7 @@ struct SkinnedOut {
     @location(4) @interpolate(flat) thing: vec2u,
     @location(5) @interpolate(flat) worn: vec4f,  // wet up to this height, and all over
     @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
+    @location(7) @interpolate(flat) glow: f32,
 }
 
 @vertex
@@ -300,6 +400,7 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
     out.color = at.color;
     out.uv = at.uv;
     out.thing = at.thing;
+    out.glow = at.glow;
     if (in.thing.y & WORN) != 0u {
         let worn = bones[pull.first - select(1u, 5u, (in.thing.y & HAIR) != 0u)];
         out.worn = worn[0];
@@ -402,7 +503,24 @@ fn sky_at(d: vec3f) -> vec3f {
     return mix(textureSampleLevel(sky, smp, uv, 0.0).rgb, grey, frame.weather.z);
 }
 
+// Hable's film curve, with the exposure Godot's "Filmic" gives it.
+fn rolled(c: vec3f) -> vec3f {
+    const A = 0.88;
+    const B = 0.6;
+    const C = 0.1;
+    const D = 0.2;
+    const E = 0.01;
+    const F = 0.3;
+    return (c * (A * c + C * B) + D * E) / (c * (A * c + B) + D * F) - E / F;
+}
+
 fn toned(c: vec3f) -> vec3f {  // a film-like curve (Narkowicz's fit of ACES)
+    if frame.own.x > 0.5 {  // a game with its own light says how much of it is white, or shows its colours as they are
+        if frame.own.z <= 0.0 {
+            return clamp(c, vec3f(0.0), vec3f(1.0));
+        }
+        return clamp(rolled(max(c, vec3f(0.0))) / rolled(vec3f(frame.own.z)), vec3f(0.0), vec3f(1.0));
+    }
     return clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), vec3f(0.0), vec3f(1.0));
 }
 
@@ -423,7 +541,20 @@ fn fogged(color: vec3f, pos: vec3f) -> vec3f {
     return mix(vec3f(0.008, 0.009, 0.012), mix(recalled, color, known.g), known.r);
 }
 
+// How far into a game's own fog a place is: from where the fog starts, and to an eye with no
+// perspective by how deep in the picture it is.
+fn far_off(pos: vec3f) -> f32 {
+    let away = pos - frame.eye.xyz;
+    return max(select(length(away), dot(away, frame.gaze.xyz), frame.gaze.w > 0.5) - frame.fill_color.w, 0.0);
+}
+
 fn hazed(color: vec3f, pos: vec3f) -> vec3f {
+    if frame.own.x > 0.5 {
+        if frame.own.y <= 0.0 {
+            return color;
+        }
+        return mix(color, toned(frame.mist.rgb), 1.0 - exp(-far_off(pos) * frame.own.y));
+    }
     return fogged(through_air(color, pos), pos);
 }
 
@@ -459,6 +590,55 @@ fn glint(normal: vec3f, view: vec3f, to: vec3f, f0: vec3f, rough: f32) -> vec3f 
     return fresnel * (a * a / (d * d)) * hidden * nl;
 }
 
+// The web of light under rippled water, at a place on the plane the sun looks down on: 0 in the
+// dark between its threads to 1 on them.
+fn web(p: vec2f, t: f32) -> f32 {
+    let a = sin(p.x * 6.3 + sin(p.y * 4.1 + t) * 1.6 + t * 0.7);
+    let b = sin(p.y * 5.7 + sin(p.x * 3.3 - t * 0.8) * 1.6 - t * 0.5);
+    let near = 1.0 - abs(a + b) * 0.5;
+    return near * near * near * near;
+}
+
+// By a game's own light: the same from all round, its sun where that is not in shadow, a second
+// light with no shadow, the lamps and a light on the edges. Nothing comes off other things or the sky.
+fn lit_plainly(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
+    let soft = frame.fill.w;
+    let facing = dot(normal, frame.sun.xyz);
+    let direct = max((facing + soft) / (1.0 + soft), 0.0) + through * max(-facing, 0.0);
+    var sun = frame.sun_color.rgb;
+    if frame.own.w > 0.5 {
+        sun *= sunlit(pos, normal);
+    }
+    if frame.caustic.x > 0.0 && pos.y < frame.caustic.w {
+        // as the sun sees it, so that the light falls in shafts along its way
+        let side = normalize(cross(frame.sun.xyz, vec3f(0.0, 0.0, 1.0)) + vec3f(1e-5, 0.0, 0.0));
+        let p = vec2f(dot(pos, side), dot(pos, cross(frame.sun.xyz, side))) * frame.caustic.y;
+        sun *= 1.0 + frame.caustic.x * (web(p, frame.sun.w * frame.caustic.z) * 3.0 - 0.6);
+    }
+    var view = normalize(frame.eye.xyz - pos);
+    if frame.gaze.w > 0.5 {
+        view = -frame.gaze.xyz;
+    }
+    var light = frame.ambient.rgb + sun * direct + frame.fill_color.rgb * max(dot(normal, frame.fill.xyz), 0.0);
+    let edge = 1.0 - max(dot(normal, view), 0.0);
+    light += frame.rim.rgb * (edge * edge * edge * (0.5 + 0.5 * facing));
+    for (var i = 0u; i < frame.lamp_count.x; i++) {
+        let lamp = frame.lamps[i];
+        if all(pos >= lamp.low.xyz) && all(pos <= lamp.high.xyz) {
+            let away = lamp.at.xyz - pos;
+            let far = length(away);
+            let fade = clamp(1.0 - pow(far / lamp.at.w, 4.0), 0.0, 1.0);
+            let face = max(dot(normal, away / max(far, 0.001)) * 0.6 + 0.4, 0.0);
+            light += lamp.color.rgb * face * fade * fade / max(far, 1.0);
+        }
+    }
+    var back = vec3f(0.0);
+    if rough <= 1.0 {
+        back = glint(normal, view, frame.sun.xyz, f0, rough) * sun;
+    }
+    return albedo * light + back;
+}
+
 // `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
 // is matte, which gives back `albedo` alone.
 fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
@@ -470,6 +650,9 @@ fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f3
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
+    if frame.own.x > 0.5 {
+        return lit_plainly(albedo, normal, pos, through, f0, rough);
+    }
     let in_sun = sunlit(pos, normal) * dappled(pos);
     let sun = direct * in_sun * frame.sun_color.rgb;
     let shines = rough <= 1.0;
@@ -916,7 +1099,7 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 
 @fragment
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
-    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0)), front, in.worn, in.height);
+    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0), in.glow), front, in.worn, in.height);
 }
 
 fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
@@ -955,7 +1138,9 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
     dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f, holes: bool) -> Targets {
     let look = in.thing.y & 15u;
     var color: vec3f;
-    if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
+    if look == 11u {  // no light falls on it: its own colours
+        color = toned(texel * in.color);
+    } else if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
         let rained = select(0.0, 0.3 * frame.weather.y, look == 3u);
         var albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - rained);
         if look == 3u && frame.haze.w > 0.0 {  // weed is under water, where none lies
@@ -1003,7 +1188,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         } else {
             light = lit(own * (1.0 - metal), normal, in.pos, through, f0, rough);
         }
-        color = toned(light + surface.glow.rgb * glow * (1.0 - white));
+        color = toned(light + surface.glow.rgb * glow * (1.0 - white) + own * in.glow);
         if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone
             color = glossed(color, in.pos, normal, film * 0.5);
         }
@@ -1020,6 +1205,66 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
     out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
     out.id = in.thing.x;
     return out;
+}
+
+// ---- by a game's own light, a material with no relief ----
+
+// What `shaded` gives by a game's own light for a material with no relief and no picture of what it
+// glows with, on a thing that is neither grass nor worn: there nothing is wet or snowed on, so two
+// pictures are read where `shaded` reads four, no relief is worked out and none of that is gone
+// through. `shine` is what the material's picture of its roughness and metalness says.
+fn owned(in: Out, front: bool, texel: vec3f, cover: f32, through: f32, shine: vec4f) -> Targets {
+    let look = in.thing.y & 15u;
+    var color: vec3f;
+    if look == 11u {  // no light falls on it: its own colours
+        color = toned(texel * in.color);
+    } else {
+        var normal = normalize(in.normal);
+        if !front && look != 4u {
+            normal = -normal;
+        }
+        let own = texel * in.color;
+        var rough = MATTE;
+        var metal = 0.0;
+        if surface.glow.w > 0.5 {
+            rough = clamp(surface.shine.x * shine.g, 0.0, 1.0);
+            metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
+        }
+        let f0 = mix(vec3f(0.04), own, metal);
+        color = toned(lit_plainly(own * (1.0 - metal), normal, in.pos, through, f0, rough) + surface.glow.rgb + own * in.glow);
+    }
+    if (in.thing.y & PICKED) != 0u {
+        let facing = abs(dot(normalize(in.normal), normalize(frame.eye.xyz - in.pos)));
+        let breath = 1.0 - 0.35 * (0.5 + 0.5 * sin(frame.sun.w * 4.5));
+        color += vec3f(0.48, 1.0, 0.66) * (pow(1.0 - min(facing, 1.0), 2.4) * 1.5 + 0.16) * breath;
+    }
+    if (in.thing.y & HIT) != 0u {
+        color = mix(color, vec3f(1.0), 0.6);
+    }
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(color, in.pos), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}
+
+@fragment
+fn fs_own(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    let texel = textureSample(picture, smp, in.uv);
+    let shine = textureSample(shine_map, smp, in.uv);
+    let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
+    if cover <= 0.0 {
+        discard;
+    }
+    // cut-out pictures are leaves and fronds: let the light through them
+    let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
+    return owned(in, front, texel.rgb, cover, through, shine);
+}
+
+// The same for a picture with no holes, also on what bends by its bones: it never drops a pixel, so
+// the card need not shade what is hidden.
+@fragment
+fn fs_own_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
+    return owned(in, front, textureSample(picture, smp, in.uv).rgb, 1.0, 0.0, textureSample(shine_map, smp, in.uv));
 }
 
 // Falling water: strands that go down as fast as they have fallen far, and part on the way.
@@ -1547,6 +1792,12 @@ fn vs_sky(@builtin(vertex_index) i: u32) -> SkyOut {
 
 @fragment
 fn fs_sky(in: SkyOut) -> Targets {
+    if frame.own.x > 0.5 {
+        var plain: Targets;
+        plain.color = vec4f(toned(frame.background.rgb), 1.0);
+        plain.id = 0u;
+        return plain;
+    }
     let far = frame.inverse * vec4f(in.ndc, 1.0, 1.0);
     let d = normalize(far.xyz / far.w - frame.eye.xyz);
     var color = sky_at(d);

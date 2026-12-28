@@ -65,7 +65,7 @@ mod wrists;
 pub use android::{AndroidApp, run_android, run_android_with};
 pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
-pub use front::{Front, icon_from, logo, use_terminal};
+pub use front::{Front, Loading, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
 pub use on_skin::Flank;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.
@@ -97,9 +97,15 @@ pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
     Meant, Posed,
-    Batch, Bird, Birds, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, Manner, MapView, Mesh, Motion, Mover, Over, Passing, Place, Post, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Batch, Bird, Birds, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Over, Passing, Place, Post, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vault, Vertex, World,
 };
+
+/// A colour as a screen has it (a Godot `Color`, a web colour) as the light it stands for: what a mesh's
+/// colours, a tint and a [`Light`] are given in. The game's text and rectangles take a screen's as it is.
+pub fn linear(screen: [f32; 3]) -> [f32; 3] {
+    screen.map(hud::linear)
+}
 
 /// The folder a game keeps a player's things in, by the game's name: under `APPDATA` on Windows.
 /// Under `--run` and `--live` it is an empty one made for that run, so that a script never reads or

@@ -116,21 +116,52 @@ impl Renderer {
     /// Build anew what is built for the world's settings, if they have changed. True if so: targets
     /// that the caller keeps must then be made anew. One that tells what each pixel is stays as it is.
     pub(crate) fn fit(&mut self, world: &World) -> bool {
+        self.fit_by(world, true)
+    }
+
+    /// The same for a window, where no picture waits: for another number of samples to a pixel it
+    /// goes on drawing with the number it has, while what the other takes is built on a thread of its
+    /// own, and takes that when it is done.
+    pub(crate) fn fit_soon(&mut self, world: &World) -> bool {
+        self.fit_by(world, false)
+    }
+
+    fn fit_by(&mut self, world: &World, wait: bool) -> bool {
         let quality = of(world);
-        let another = world.made != self.world;
-        if self.ids || !another && (self.samples, self.shadow_side) == (quality.msaa, quality.shadows.side()) {
+        if self.ids {
             return false;
         }
-        let (device, queue) = (self.device.clone(), self.queue.clone());
-        let (software, card) = (self.software.take(), std::mem::take(&mut self.card));
-        let there = self.there.take();
-        *self = Renderer::made(device, queue, self.format, self.views, quality.msaa, false, quality.shadows.side(), software, card);
-        self.world = world.made;
-        if !another {
-            // the pictures are the same ones; another world has its own, and those of the last are let go
-            self.there = there.into();
+        // with a light of the game's own the depth of a scene is let go once drawn: a target of another kind
+        let lone = world.light.is_some();
+        let another = world.made != self.world;
+        if another || self.shadow_side != quality.shadows.side() {
+            let there = self.there.take();
+            *self = Renderer::made(self.card_again(), quality.msaa, false, quality.shadows.side());
+            self.lone = lone;
+            self.world = world.made;
+            if !another {
+                // the pictures are the same ones; another world has its own, and those of the last are let go
+                self.there = there.into();
+            }
+            return true;
         }
-        true
+        let mut changed = std::mem::replace(&mut self.lone, lone) != lone;
+        // (one begun for a number no longer asked for is left to end by itself)
+        let begun = self.soon.take().filter(|(samples, _)| *samples == quality.msaa).map(|(_, building)| building);
+        if self.samples != quality.msaa {
+            let building = begun.unwrap_or_else(|| self.sample_soon(quality.msaa));
+            if wait || building.is_finished() {
+                let made = building.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+                self.resample(made, quality.msaa);
+                changed = true;
+            } else {
+                self.soon = Some((quality.msaa, building));
+            }
+        }
+        if changed {
+            self.scaled = None;
+        }
+        changed
     }
 
     /// A frame of the world, its scene at the size the settings ask for.
@@ -211,7 +242,7 @@ impl Renderer {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: self.kept.as_ref().map(|(cache, _)| cache),
         });
         let sampler = self.device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear,

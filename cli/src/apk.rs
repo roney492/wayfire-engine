@@ -132,6 +132,8 @@ struct Game {
     version_code: u64,
     version_name: String,
     orientation: String,
+    /// The game shakes the phone (`World::buzz`), which Android wants asked for.
+    vibrates: bool,
     /// Where in the game's working folder on the phone, and from where here.
     assets: Vec<(String, PathBuf)>,
     /// The library cargo makes, by its name with no `lib` before it.
@@ -176,6 +178,7 @@ fn game() -> Result<Game, String> {
         version_code: said["version-code"].as_u64().unwrap_or(1),
         version_name: text("version-name").unwrap_or_else(|| package["version"].as_str().unwrap_or("1").to_string()),
         orientation: text("orientation").unwrap_or_else(|| "sensorLandscape".into()),
+        vibrates: said["vibrates"].as_bool().unwrap_or(false),
         assets: said["assets"]
             .as_object()
             .into_iter()
@@ -189,11 +192,12 @@ fn game() -> Result<Game, String> {
 
 fn xml(game: &Game, target_sdk: u32, debuggable: bool) -> String {
     let icon = if game.icon.is_some() { "\n        android:icon=\"@mipmap/icon\"" } else { "" };
+    let vibrate = if game.vibrates { "\n    <uses-permission android:name=\"android.permission.VIBRATE\"/>" } else { "" };
     format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="{id}" android:versionCode="{code}" android:versionName="{name}">
-    <uses-sdk android:minSdkVersion="{MIN_SDK}" android:targetSdkVersion="{target_sdk}"/>
+    <uses-sdk android:minSdkVersion="{MIN_SDK}" android:targetSdkVersion="{target_sdk}"/>{vibrate}
     <application android:label="{label}"{icon}
         android:hasCode="false" android:extractNativeLibs="true" android:debuggable="{debuggable}">
         <activity android:name="android.app.NativeActivity" android:exported="true"
@@ -409,6 +413,7 @@ mod tests {
             version_code: 7,
             version_name: "1.2".into(),
             orientation: "sensorLandscape".into(),
+            vibrates: false,
             assets: Vec::new(),
             library: "cats_dogs".into(),
             target: "target".into(),

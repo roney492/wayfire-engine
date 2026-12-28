@@ -144,6 +144,20 @@ pub struct Mesh {
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.
     pub(crate) lighter: Vec<(usize, f32)>,
+    /// How it bends when it is waved, from `waving` and `pulsing`.
+    pub(crate) wave: Option<Wave>,
+}
+
+/// How a mesh bends when it is waved.
+#[derive(Clone, Copy)]
+pub(crate) struct Wave {
+    /// From the end that stays to the end that swings most.
+    pub(crate) along: Vec3,
+    /// The way it swings; none for one that swells about that line.
+    pub(crate) across: Option<Vec3>,
+    /// Where the mesh begins along that line, and how long it is: lighter copies of it keep these.
+    pub(crate) low: f32,
+    pub(crate) long: f32,
 }
 
 /// The four bones that pull a vertex, as the card takes them.
@@ -168,13 +182,65 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, cloth: Default::default(), lighter: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
     pub fn sheet(color: [f32; 3]) -> Mesh {
         let corner = |x: f32, y: f32| Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], color, uv: [0.0; 2] };
         Mesh::new(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], vec![0, 1, 2, 0, 2, 3], None)
+    }
+
+    /// A flat picture, `half` its width and height each way from its middle, facing +Z: the whole of its
+    /// material's picture, the right way up to one who looks along -Z. For `Look::Unlit`, `Look::Sheer`
+    /// and `Look::Shine`: a painted backdrop, a bubble, a ray of light, a soft shadow on the ground.
+    pub fn card(half: Vec2, color: [f32; 3], material: Option<usize>) -> Mesh {
+        let corner = |x: f32, y: f32| Vertex {
+            pos: [x * half.x, y * half.y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            color,
+            uv: [x * 0.5 + 0.5, 0.5 - y * 0.5],
+        };
+        Mesh::new(vec![corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)], vec![0, 1, 2, 0, 2, 3], material)
+    }
+
+    /// A flat wall facing +Z, from `-half` to `half` across, that shades from one colour to the next
+    /// up its `bands` of (height, colour), lowest first: a sky, deep water. No picture is needed.
+    pub fn bands(half: f32, bands: &[(f32, [f32; 3])]) -> Mesh {
+        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
+        for (i, &(y, color)) in bands.iter().enumerate() {
+            let v = 1.0 - i as f32 / (bands.len().max(2) - 1) as f32;
+            for (x, u) in [(-half, 0.0), (half, 1.0)] {
+                mesh.vertices.push(Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], color, uv: [u, v] });
+            }
+            if i > 0 {
+                let a = 2 * i as u32 - 2;
+                mesh.indices.extend([a, a + 1, a + 3, a, a + 3, a + 2]);
+            }
+        }
+        mesh
+    }
+
+    /// Say how this mesh bends when it is waved by `World::set_wave`, a fish as it swims or a plant in
+    /// a current: `along` goes from the end that stays still (the nose, the root) to the end that
+    /// swings most (the tail, the tip), and `across` is the way it swings, both in the mesh's own space.
+    /// The card bends it as it is drawn, each thing of this mesh in its own time. Say it of the mesh as
+    /// it will stay: its length is measured now.
+    pub fn waving(self, along: Vec3, across: Vec3) -> Mesh {
+        self.waved(along.normalize_or(Vec3::Z), Some(across.normalize_or(Vec3::X)))
+    }
+
+    fn waved(mut self, along: Vec3, across: Option<Vec3>) -> Mesh {
+        let at = self.vertices.iter().map(|v| Vec3::from_array(v.pos).dot(along));
+        let (low, high) = at.fold((f32::MAX, f32::MIN), |(l, h), a| (l.min(a), h.max(a)));
+        self.wave = Some(Wave { along, across, low, long: (high - low).max(1e-6) });
+        self
+    }
+
+    /// The same for one that swells and narrows about the line `along`, least at the end that goes
+    /// from and most at the end it goes to: a jellyfish's bell, something that breathes.
+    pub fn pulsing(self, along: Vec3) -> Mesh {
+        self.waved(along.normalize_or(Vec3::Y), None)
     }
 
     /// A box; its picture repeats every two metres.
@@ -292,6 +358,69 @@ pub struct Lamp {
     pub sky: f32,
 }
 
+/// A game's own light, in place of the sky's: `world.light`. Colours are linear red, green and blue
+/// ([`linear`](crate::linear) makes them of the colours of a screen), times as much as wanted.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Light {
+    /// The way to the sun, of any length.
+    pub sun: Vec3,
+    pub sun_color: [f32; 3],
+    /// How far round to the side away from it the sun's light reaches, 0 to 1: 0 is the hard light of
+    /// noon, and 0.5 the soft shading of a picture book.
+    pub soft: f32,
+    /// The way to a second light, which casts no shadow, and its colour: black is none.
+    pub fill: Vec3,
+    pub fill_color: [f32; 3],
+    /// Light that falls on everything alike.
+    pub ambient: [f32; 3],
+    /// Light on the edges of things, where their surface turns away from the eye, most on the side the
+    /// sun is on: black is none.
+    pub rim: [f32; 3],
+    /// What things fade into with distance from the eye, and how fast: `d` units past `fog_start`
+    /// `1 - exp(-d * fog_density)` of a thing's colour is the fog's, and nearer than that none of it,
+    /// so that what is in front keeps its colours. 0 is no fog. To a camera with no perspective
+    /// (`camera.ortho`) the distance is how deep in the picture a thing is, the same from edge to edge.
+    pub fog: [f32; 3],
+    pub fog_density: f32,
+    pub fog_start: f32,
+    /// Where nothing is drawn.
+    pub background: [f32; 3],
+    /// 0 shows colours as they are worked out, and all past 1 as 1. Above 0, bright colours are
+    /// rolled off as film does (Hable's curve), and this much light is white.
+    pub white: f32,
+    /// The sun's light dancing as it does under rippled water: how much, 0 for none and 1 for as much
+    /// again where it is brightest; how many units one of its patches is across; how fast it moves, 1
+    /// being a calm sea's; and the height it is under, as the water's level.
+    pub caustics: f32,
+    pub caustics_size: f32,
+    pub caustics_speed: f32,
+    pub caustics_below: f32,
+}
+
+impl Default for Light {
+    /// A plain white day with no fog.
+    fn default() -> Light {
+        Light {
+            sun: Vec3::new(0.4, 1.0, 0.3),
+            sun_color: [1.0; 3],
+            soft: 0.0,
+            fill: Vec3::Y,
+            fill_color: [0.0; 3],
+            ambient: [0.4; 3],
+            rim: [0.0; 3],
+            fog: [0.5; 3],
+            fog_density: 0.0,
+            fog_start: 0.0,
+            background: [0.5, 0.7, 0.9],
+            white: 0.0,
+            caustics: 0.0,
+            caustics_size: 1.0,
+            caustics_speed: 1.0,
+            caustics_below: f32::MAX,
+        }
+    }
+}
+
 /// How much drawing is done for the look of it, `world.graphics`.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub enum Graphics {
@@ -329,12 +458,25 @@ pub enum Look {
     /// from its top, and the red of its colour how thick it falls there, 0 to 1. It casts no shadow, and
     /// `look` sees past it.
     Falls = 10,
+    /// Its picture times its colour and tint, as bright in the dark as by day: no light falls on it and
+    /// it casts no shadow. See-through parts of the picture are cut out. A backdrop, a painted sky.
+    Unlit = 11,
+    /// The same, seen through: as solid as its picture's alpha times its tint's. Drawn after all that is
+    /// solid, the farthest first, and hides nothing behind it from what is drawn later.
+    Sheer = 12,
+    /// The same, but added to what is behind it and hiding none of it: a ray of light, a beam, a glow.
+    Shine = 13,
 }
 
 impl Look {
     /// Seen through, and drawn after all that is not.
     pub(crate) fn clear(self) -> bool {
         matches!(self, Look::Glass | Look::Falls)
+    }
+
+    /// Mixed over what is behind it by how solid it is.
+    pub(crate) fn sheer(self) -> bool {
+        matches!(self, Look::Sheer | Look::Shine)
     }
 }
 
@@ -460,6 +602,11 @@ pub(crate) struct Thing {
     pub worn: crate::Worn,
     /// Where its hair and its clothes have swung to.
     pub sway: crate::loose::Sway,
+    /// Multiplies its colours, and how solid it is: `set_tint`.
+    pub tint: [f32; 4],
+    /// How far through its wave it is, how far it swings, how many radians of wave it has along it
+    /// (`set_wave`), and how much it glows (`set_glow`).
+    pub wave: [f32; 4],
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -571,11 +718,15 @@ pub struct Camera {
     pub aside: f32,
     /// How many times nearer things look, as through a sight: 1 is the eye's own.
     pub zoom: f32,
+    /// Seen without perspective, as from the side in a picture book: how many of the world's units
+    /// the view is high. Things are as big however far off they are, and all from the eye to twenty
+    /// such heights away is drawn. None, as at the start, is the eye's own perspective.
+    pub ortho: Option<f32>,
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0 }
+        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0, ortho: None }
     }
 }
 
@@ -892,6 +1043,8 @@ pub struct World {
     pub(crate) drag_new: Vec2,
     /// The pixels of the window.
     pub(crate) window: (u32, u32),
+    /// Pixels in from its left, top, right and bottom edges that a screen's cutout takes.
+    pub(crate) cutout: [u32; 4],
     /// The seconds since 1970, and the frame at which it was that late.
     pub(crate) clock: (u64, u64),
     /// Writes down what comes in, for the bug key.
@@ -908,6 +1061,11 @@ pub struct World {
     /// Still held, but let go of by `release_keys`.
     pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
+    /// Those held at the last step, and those of them let go by this one.
+    keys_were: BTreeSet<String>,
+    keys_released: BTreeSet<String>,
+    /// How many times the game has shaken the phone.
+    buzzes: u32,
     /// Names of things that have been removed.
     pub(crate) gone: BTreeSet<String>,
     /// Counts the changes to what casts the far shadow.
@@ -962,6 +1120,15 @@ pub struct World {
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
     /// it changes.
     pub weather: crate::Weather,
+    /// The game's own sun, second light, light from all round, fog and background, in place of the sky
+    /// photograph's or the hour's: set again whenever it changes, each step for a day of the game's own.
+    /// With it nothing is taken from the sky, the weather or light off other things, and corners are not
+    /// darkened: a surface shows its colour times (ambient + sun, where it is not in shadow, + fill +
+    /// lamps), faded into the fog. None, as at the start, is the engine's daylight.
+    pub light: Option<Light>,
+    /// A tint for each instance of a batch, by the batch's name: `tint_batch`. And its wave and glow.
+    pub(crate) batch_tints: HashMap<String, Vec<[f32; 4]>>,
+    pub(crate) batch_waves: HashMap<String, Vec<[f32; 4]>>,
     /// High, as at the start, or low for a weak card: `world.graphics = Graphics::Low`.
     pub graphics: Graphics,
     /// Samples to a pixel, shadows and the size of the scene; see `Quality`.
@@ -1420,7 +1587,7 @@ impl World {
             let collider = ColliderBuilder::new(shape).position(pose).user_data(id as u128).collision_groups(fixed_groups());
             self.physics.insert_collider(collider, Some(body));
         }
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: at, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
         self.still += 1;
     }
 
@@ -1429,7 +1596,7 @@ impl World {
         let id = self.name_id(name);
         let body = self.physics.insert_body(RigidBodyBuilder::dynamic().translation(at).ccd_enabled(true));
         self.physics.insert_collider(shape.user_data(id as u128).collision_groups(loose_groups()), Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
     }
 
     /// Something that turns about the upright line through its origin, as a door or a gate does.
@@ -1456,7 +1623,7 @@ impl World {
             .additional_mass_properties(MassProperties::new(Vec3::ZERO, mass, inertia));
         let body = self.physics.insert_body(body);
         self.physics.insert_collider(collider, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
         self.hinges.push(Hinge { body, shut: at.rotation, range });
     }
 
@@ -1717,7 +1884,7 @@ impl World {
             .solver_groups(car::keep::stepping_groups())
             .user_data(id as u128);
         let collider = self.physics.insert_collider(shape, Some(body));
-        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false });
+        self.things.push(Thing { name: name.into(), mesh, look: Look::Plain, body, local: Mat4::IDENTITY, moved: false, bones: Vec::new(), worn: Default::default(), sway: Default::default(), hidden: false, tint: [1.0; 4], wave: [0.0; 4] });
         let controller = KinematicCharacterController {
             autostep: Some(CharacterAutostep {
                 max_height: CharacterLength::Absolute(0.35),
@@ -1859,6 +2026,61 @@ impl World {
         if std::mem::replace(&mut thing.hidden, on) != on && !thing.moved && self.physics.bodies[thing.body].is_fixed() {
             self.still += 1;
         }
+    }
+
+    /// How a thing's surface is drawn: `Look::Plain` at first. `Look::Unlit` for what no light falls on,
+    /// `Look::Sheer` and `Look::Shine` for what is seen through.
+    pub fn set_look(&mut self, name: &str, look: Look) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("set_look", name) };
+        thing.look = look;
+    }
+
+    /// Multiply a thing's colours by red, green and blue, and say how solid it is: `[1.0; 4]`, as at the
+    /// start, leaves it as it is. Under 1 solid, a thing of any look is seen through as `Look::Sheer`
+    /// is, lit as it was: one that fades out, a jellyfish.
+    pub fn set_tint(&mut self, name: &str, tint: [f32; 4]) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("set_tint", name) };
+        thing.tint = tint;
+    }
+
+    /// The tint of a thing, as `set_tint` left it.
+    pub fn tint(&self, name: &str) -> Option<[f32; 4]> {
+        self.things.iter().find(|t| t.name == name).map(|t| t.tint)
+    }
+
+    /// Bend a thing whose mesh says how it waves (`Mesh::waving`, `Mesh::pulsing`): `phase` is how far
+    /// through the wave it is, in radians, which the game moves on each step as fast as the thing swims;
+    /// `reach` how far the far end swings, as a share of the mesh's length; and `turns` how many radians
+    /// of wave lie along it at once: 0 swings all of it together, as a plant sways, and 4 is a fish.
+    /// The far end goes `reach * sin(turns - phase)`, and what is nearer the still end less, by the square.
+    pub fn set_wave(&mut self, name: &str, phase: f32, reach: f32, turns: f32) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("set_wave", name) };
+        thing.wave = [phase, reach, turns, thing.wave[3]];
+    }
+
+    /// Light a thing gives off in its own colours, besides what falls on it: 0, as at the start, is
+    /// none, and 1 as bright as its picture. It lights nothing round it.
+    pub fn set_glow(&mut self, name: &str, glow: f32) {
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("set_glow", name) };
+        thing.wave[3] = glow;
+    }
+
+    /// `set_wave` and `set_glow` for each instance of a batch, in the order of its instances: phase,
+    /// reach, turns and glow. So a shoal is one batch, drawn at once, each fish in its own time.
+    pub fn wave_batch(&mut self, name: &str, waves: Vec<[f32; 4]>) {
+        if !self.batches.iter().any(|b| b.name == name) {
+            return self.unknown("wave_batch", name);
+        }
+        self.batch_waves.insert(name.into(), waves);
+    }
+
+    /// The same for each instance of a batch, in the order of its instances; those past the end of
+    /// the list are left as they are. How solid one is counts in a `Look::Sheer` or `Look::Shine` batch.
+    pub fn tint_batch(&mut self, name: &str, tints: Vec<[f32; 4]>) {
+        if !self.batches.iter().any(|b| b.name == name) {
+            return self.unknown("tint_batch", name);
+        }
+        self.batch_tints.insert(name.into(), tints);
     }
 
     /// Bend a skinned thing's mesh on the card: `bones[i]` takes what hangs on bone `i` from where it
@@ -2170,6 +2392,22 @@ impl World {
         self.keys_pressed.contains(key)
     }
 
+    /// Whether it was let go by this frame: `released("MouseLeft")` is a finger lifted, or the mouse's
+    /// button, at the end of a tap or a drag.
+    pub fn released(&self, key: &str) -> bool {
+        self.keys_released.contains(key)
+    }
+
+    /// Shake the phone for so many milliseconds, as an answer to a touch. A computer has nothing to
+    /// shake; a script counts them (`expect buzzes 1`). On Android the game's Cargo.toml must say
+    /// `vibrates = true` under `[package.metadata.apk]`.
+    pub fn buzz(&mut self, milliseconds: u32) {
+        self.buzzes += 1;
+        #[cfg(target_os = "android")]
+        crate::android::buzz(milliseconds);
+        let _ = milliseconds;
+    }
+
     /// Whether the window has the focus: a game may pause when it does not. A script says with
     /// `focus off` and `focus on`.
     pub fn focused(&self) -> bool {
@@ -2208,6 +2446,17 @@ impl World {
         self.keys_dropped.remove(key);
     }
 
+    /// How far in from the left, top, right and bottom edges of [`screen`](World::screen), in its
+    /// units, a phone's screen is cut into by its camera or its round corners: keep buttons and words
+    /// out of those strips, and draw the picture behind them all the same. All zero on a PC and on a
+    /// screen with nothing cut out of it; a script says `insets 80 0 0 0`, in pixels of its window.
+    /// It changes as a phone is turned round, so ask at each step.
+    pub fn insets(&self) -> [f32; 4] {
+        let units = self.hud.screen / Vec2::new(self.window.0.max(1) as f32, self.window.1.max(1) as f32);
+        let [left, top, right, bottom] = self.cutout.map(|pixels| pixels as f32);
+        [left * units.x, top * units.y, right * units.x, bottom * units.y]
+    }
+
     /// The window has this many pixels.
     pub(crate) fn resized(&mut self, width: u32, height: u32) {
         self.window = (width, height);
@@ -2234,7 +2483,9 @@ impl World {
 
     /// Hold these and nothing else, as a line of a script does.
     pub(crate) fn hold_only(&mut self, keys: &[String]) {
-        self.keys_down.retain(|k| keys.contains(k));
+        // (a finger a script has laid down stays down until it is lifted, and is the mouse's button)
+        let finger = self.pointer.is_some();
+        self.keys_down.retain(|k| keys.contains(k) || (finger && k == "MouseLeft"));
         self.keys_dropped.retain(|k| keys.contains(k));
         keys.iter().for_each(|k| self.hold(k));
     }
@@ -2372,8 +2623,13 @@ impl World {
         self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
+        // (with nothing held, as mostly, none of this asks for memory)
+        let held: BTreeSet<String> = self.keys_down.union(&self.keys_pressed).cloned().collect();
+        self.keys_released = self.keys_were.difference(&held).cloned().collect();
+        self.keys_were = held;
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
+        self.hud.clip = None;
         self.turn_widgets();
         if self.paused {
             // what was struck has been told, and is not struck again
@@ -3094,6 +3350,25 @@ impl World {
         (eye, target)
     }
 
+    /// Where a place in the world is on the screen the game writes on (see `screen`), for a label or a
+    /// pointer over it; none behind the eye. It may be off the screen's edge.
+    pub fn to_screen(&self, at: Vec3) -> Option<Vec2> {
+        let screen = self.hud.screen;
+        let clip = crate::render::view_of(self, screen.x / screen.y) * at.extend(1.0);
+        (clip.w > 0.0).then(|| (Vec2::new(clip.x, -clip.y) / clip.w * 0.5 + 0.5) * screen)
+    }
+
+    /// The line of sight through a place on that screen, as under the pointer or a finger: where it
+    /// starts and the way it goes, a unit long. What is `t` along it is at `start + way * t`. With
+    /// `camera.ortho` every such line goes the way the camera looks.
+    pub fn screen_ray(&self, at: Vec2) -> (Vec3, Vec3) {
+        let screen = self.hud.screen;
+        let back = crate::render::view_of(self, screen.x / screen.y).inverse();
+        let ndc = (at / screen * 2.0 - 1.0) * Vec2::new(1.0, -1.0);
+        let (near, far) = (back.project_point3(ndc.extend(0.0)), back.project_point3(ndc.extend(1.0)));
+        (near, (far - near).normalize_or(Vec3::Z))
+    }
+
     /// Where the game's camera is and the way it looks, a unit long: what is at the middle of the
     /// screen is along this. A shot is aimed by it.
     pub fn aim(&self) -> (Vec3, Vec3) {
@@ -3167,6 +3442,7 @@ impl World {
             "paused" => return Some(self.paused as u8 as f32),
             "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
+            "buzzes" => return Some(self.buzzes as f32),
             "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
             "bubbles" => return self.water.as_ref().map(|w| w.bubbles.made as f32),
             "camera.depth" => return Some(self.water_depth(self.camera().0)),
@@ -3311,6 +3587,29 @@ mod tests {
 
     use super::*;
     use crate::run_script;
+
+    #[test]
+    fn a_place_on_the_screen_and_a_place_in_the_world_are_each_found_from_the_other() {
+        let mut world = World::new();
+        world.camera.fixed = Some((Vec3::new(3.0, 2.0, 10.0), Vec3::new(3.0, 2.0, 0.0)));
+        for ortho in [None, Some(720.0), Some(9.0)] {
+            world.camera.ortho = ortho;
+            for at in [Vec2::new(640.0, 360.0), Vec2::new(100.0, 50.0), Vec2::new(1200.0, 700.0)] {
+                let (from, way) = world.screen_ray(at);
+                let back = world.to_screen(from + way * 7.0).expect("in front of the eye");
+                assert!((back - at).length() < 0.05, "{ortho:?}: {at} came back as {back}");
+                // with no perspective every line of sight goes the camera's way, a unit of the world a unit of the screen
+                if ortho == Some(720.0) {
+                    assert!((way + Vec3::Z).length() < 1e-4, "{way}");
+                    let there = Vec3::new(3.0 + at.x - 640.0, 2.0 + 360.0 - at.y, 0.0);
+                    assert!((from + way * 10.0 - there).length() < 0.01, "{}", from + way * 10.0);
+                }
+            }
+        }
+        assert_eq!(world.to_screen(Vec3::new(3.0, 2.0, 5.0)), Some(Vec2::new(640.0, 360.0)));
+        world.camera.ortho = None;
+        assert_eq!(world.to_screen(Vec3::new(3.0, 2.0, 11.0)), None, "behind the eye");
+    }
 
     #[test]
     fn what_has_gone_by_leaves_a_wake_that_swings_and_dies_away() {

@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use image::RgbaImage;
 
 /// Part of every kept picture's name: change it when what is made of a picture changes.
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 /// A kept picture that no game has read for so long is thrown away.
 const OLD: Duration = Duration::from_secs(60 * 24 * 60 * 60);
 /// Smaller ones than this many texels are made again each time.
@@ -82,6 +82,9 @@ impl Packed {
         let whole = picture.pixels().all(|p| p[3] == 255);
         let cut_out = picture.pixels().any(|p| p[3] < 250);
         let (mut levels, mut picture) = (Vec::new(), picture);
+        if cut_out {
+            crate::render::bleed(&mut picture);
+        }
         let count = sizes(size).count();
         for level in 0..count {
             let smaller = (level + 1 < count).then(|| crate::render::halved(&picture));

@@ -40,6 +40,7 @@ text script with no window and answers in text.
 - `examples/planted` a small scene with twelve bugs to try `wayfire soak` on
 - `examples/valley` the game, `examples/valley/walk.txt` and `sounds.txt` its scripts
 - `examples/rts` two sides of soldiers seen from above, to time a crowd in; `rts.txt` and `bench.txt` its scripts
+- `examples/reef` a reef seen from the side: a camera with no perspective, a light of the game's own, looks that take no light or are seen through, meshes that wave; `reef.txt` checks it and `cost.txt` times it
 - `examples/first` the small game and test that `wayfire new` (`cli/src/new.rs`) starts a game with
 - `bench/` memory measurement and the Godot comparison scene
 

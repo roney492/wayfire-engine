@@ -17,6 +17,8 @@ use crate::world::{Material, Picture, Pulled};
 use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 
 mod bounce;
+#[cfg(test)]
+mod plain;
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -31,6 +33,9 @@ const HAIR: u32 = 64;
 const PICKED: u32 = 128;
 /// Drawn blinking white, as something just hit is.
 const HIT: u32 = 256;
+/// Bent by a wave as it is drawn: its vertices say which way and how much, where others have the
+/// middle of their piece.
+const WAVES: u32 = 512;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -121,6 +126,248 @@ struct Uniforms {
     fog: [f32; 4],
     /// The sea's waves, its colour and the ground's, as `World::shore_told` gives them.
     shore: [[f32; 4]; 6],
+    /// The game's own light (`World::light`): 1 when there is one, how thick its fog is and how much
+    /// light is white; the way to its second light and that light's colour; the light from all round;
+    /// what its fog fades into; and what is behind everything.
+    own: [f32; 4],
+    fill: [f32; 4],
+    fill_color: [f32; 4],
+    ambient: [f32; 4],
+    mist: [f32; 4],
+    background: [f32; 4],
+    /// The light on edges; how strong the dancing light is, one over the size of its patches, its
+    /// speed and the height it is under; and the way the camera looks, with 1 when it has no perspective.
+    rim: [f32; 4],
+    caustic: [f32; 4],
+    gaze: [f32; 4],
+}
+
+const PER_VERTEX: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
+const PER_THING: [wgpu::VertexAttribute; 8] = wgpu::vertex_attr_array![
+    4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32, 14 => Float32x4, 15 => Float32x4
+];
+const PER_PULL: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
+
+/// What a pipeline is given of a mesh: its vertices, each thing drawn of it, and for one with bones
+/// what pulls each vertex.
+fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+    let layout = |array_stride: usize, step_mode, attributes| Some(wgpu::VertexBufferLayout { array_stride: array_stride as u64, step_mode, attributes });
+    [
+        layout(size_of::<Drawn>(), wgpu::VertexStepMode::Vertex, &PER_VERTEX[..]),
+        layout(size_of::<Instance>(), wgpu::VertexStepMode::Instance, &PER_THING[..]),
+        layout(size_of::<Pulled>(), wgpu::VertexStepMode::Vertex, &PER_PULL[..]),
+    ]
+}
+
+/// The shader of a scene, for so many samples to a pixel.
+fn scene_shader(device: &wgpu::Device, samples: u32) -> wgpu::ShaderModule {
+    let mut code = concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
+    if samples == 1 {
+        // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
+        code = code.replace("if cover <= 0.0 ", "if cover < 0.5 ");
+    }
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(code.into()) })
+}
+
+/// What the pipelines of a scene are made with: where, the shader, the layouts of a material, of what
+/// the water mirrors in the place of one and of the light that comes off things, and what the card
+/// has kept of compiling them before.
+struct Forge<'a> {
+    device: &'a wgpu::Device,
+    shader: &'a wgpu::ShaderModule,
+    layouts: [&'a wgpu::BindGroupLayout; 3],
+    cache: Option<&'a wgpu::PipelineCache>,
+}
+
+impl Forge<'_> {
+    #[allow(clippy::too_many_arguments)]
+    fn pipeline(
+        &self,
+        frame: &wgpu::BindGroupLayout,
+        vs: &str,
+        fs: &str,
+        buffers: &[Option<wgpu::VertexBufferLayout>],
+        targets: &[Option<wgpu::ColorTargetState>],
+        write: bool,
+        compare: wgpu::CompareFunction,
+        bias: wgpu::DepthBiasState,
+        count: u32,
+        cover: bool,
+    ) -> wgpu::RenderPipeline {
+        let [picture, mirror, bounce] = self.layouts;
+        let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: None,
+            // the water has no material, and reads what it mirrors in the place of one; a shadow is not lit
+            bind_group_layouts: &[Some(frame), Some(if fs == "fs_water" { mirror } else { picture }), Some(bounce).filter(|_| !vs.starts_with("vs_shadow"))],
+            immediate_size: 0,
+        });
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: None,
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: self.shader, entry_point: Some(vs), compilation_options: Default::default(), buffers },
+            // both sides: leaves and grass are single sheets
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(write),
+                depth_compare: Some(compare),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: wgpu::MultisampleState { count, mask: !0, alpha_to_coverage_enabled: cover && count > 1 },
+            // a shadow with no holes is only depth
+            fragment: (!fs.is_empty()).then(|| wgpu::FragmentState {
+                module: self.shader,
+                entry_point: Some(fs),
+                compilation_options: Default::default(),
+                targets,
+            }),
+            multiview_mask: None,
+            cache: self.cache,
+        })
+    }
+}
+
+/// The pipelines that are built for a number of samples to a pixel: those that draw into the scene,
+/// and those that shade its corners from its depth.
+pub(crate) struct Sampled {
+    /// What they are built of: it is another for one sample (`scene_shader`).
+    shader: wgpu::ShaderModule,
+    ground: wgpu::RenderPipeline,
+    mesh: wgpu::RenderPipeline,
+    sky: wgpu::RenderPipeline,
+    solid: wgpu::RenderPipeline,
+    skinned: wgpu::RenderPipeline,
+    glass: wgpu::RenderPipeline,
+    water: wgpu::RenderPipeline,
+    spray: wgpu::RenderPipeline,
+    smoke: wgpu::RenderPipeline,
+    clear: [wgpu::RenderPipeline; 2],
+    unlit: [wgpu::RenderPipeline; 2],
+    afloat: crate::under::Afloat,
+    rain: [wgpu::RenderPipeline; 3],
+    ao: [wgpu::RenderPipeline; 2],
+    /// For what a game's own light falls on, where there is such a light.
+    own: Option<[wgpu::RenderPipeline; 4]>,
+}
+
+impl Forge<'_> {
+    fn sampled(&self, queue: &wgpu::Queue, frame_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, ids: bool, samples: u32, own: bool) -> Sampled {
+        let pulled = vertex_layouts();
+        let buffers = &pulled[..2];
+        // ids cannot be drawn with more than one sample, so a smoothed picture goes without
+        let colour = [Some(format.into()), Some(IDS.into())];
+        let colour = &colour[..if ids { 2 } else { 1 }];
+        let less = wgpu::CompareFunction::Less;
+        let flat = wgpu::DepthBiasState::default();
+        let always = wgpu::CompareFunction::Always;
+        // panes are mixed over what is behind them, and leave its depth and its id alone
+        let see_through = [
+            Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            }),
+            Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: wgpu::ColorWrites::empty() }),
+        ];
+        let see_through = &see_through[..colour.len()];
+        // water and its spray give their colour already weighted by how much they cover, so that a
+        // glint can add light and hide nothing
+        let over = |ids: wgpu::ColorWrites| {
+            [
+                Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: ids }),
+            ]
+        };
+        let (wet, spray) = (over(wgpu::ColorWrites::ALL), over(wgpu::ColorWrites::empty()));
+        let (wet, spray) = (&wet[..colour.len()], &spray[..colour.len()]);
+        let scene = |vs, fs, buffers: &[Option<wgpu::VertexBufferLayout>], targets, write, compare, cover| {
+            self.pipeline(frame_layout, vs, fs, buffers, targets, write, compare, flat, samples, cover)
+        };
+
+        // corners are darkened afterwards, from the depth picture alone
+        let mut ao_code = include_str!("ao.wgsl").to_string();
+        if samples > 1 {
+            ao_code = ao_code.replace("texture_depth_2d", "texture_depth_multisampled_2d");
+        }
+        let ao_shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: None,
+            source: wgpu::ShaderSource::Wgsl(ao_code.into()),
+        });
+        let darken = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::Src,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let ao_pipeline = |entry: &str, format, blend| {
+            self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: None,
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &ao_shader,
+                    entry_point: Some("vs"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &ao_shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                multiview_mask: None,
+                cache: self.cache,
+            })
+        };
+        Sampled {
+            shader: self.shader.clone(),
+            ground: scene("vs", "fs_ground", buffers, colour, true, less, false),
+            mesh: scene("vs", "fs_mesh", buffers, colour, true, less, true),
+            sky: scene("vs_sky", "fs_sky", &[], colour, false, always, false),
+            solid: scene("vs", "fs_solid", buffers, colour, true, less, false),
+            skinned: scene("vs_skinned", "fs_skinned", &pulled, colour, true, less, true),
+            glass: scene("vs", "fs_glass", buffers, see_through, false, less, false),
+            water: scene("vs_water", "fs_water", buffers, wet, true, less, false),
+            spray: scene("vs_spray", "fs_spray", &[], spray, false, less, false),
+            smoke: scene("vs_smoke", "fs_smoke", buffers, spray, false, less, false),
+            // what is seen through, and what is added as light: weighted by how solid it is, as spray is
+            clear: [("vs_clear", buffers), ("vs_clear_skinned", &pulled[..])].map(|(vs, buffers)| scene(vs, "fs_clear", buffers, spray, false, less, false)),
+            // what no light falls on: one that may have holes, and one that never drops a pixel
+            unlit: [("fs_unlit", true), ("fs_unlit_solid", false)].map(|(fs, cover)| scene("vs", fs, buffers, colour, true, less, cover)),
+            afloat: crate::under::Afloat::new(self.device, queue, |vs, fs, buffers| {
+                self.pipeline(frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
+            }),
+            rain: ["vs_drop", "vs_strike", "vs_flake"].map(|vs| scene(vs, "fs_drop", &[], spray, false, less, false)),
+            ao: [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))],
+            own: own.then(|| self.own(frame_layout, format, ids, samples)),
+        }
+    }
+
+    /// The pipelines for what a game's own light falls on and has no relief (`fs_own`): things that
+    /// stand and things with bones, each with holes in its picture and without.
+    fn own(&self, frame_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, ids: bool, samples: u32) -> [wgpu::RenderPipeline; 4] {
+        let buffers = vertex_layouts();
+        let colour = [Some(format.into()), Some(IDS.into())];
+        let colour = &colour[..if ids { 2 } else { 1 }];
+        let (less, flat) = (wgpu::CompareFunction::Less, wgpu::DepthBiasState::default());
+        [("vs", 2, "fs_own"), ("vs", 2, "fs_own_solid"), ("vs_skinned", 3, "fs_own"), ("vs_skinned", 3, "fs_own_solid")]
+            .map(|(vs, n, fs)| self.pipeline(frame_layout, vs, fs, &buffers[..n], colour, true, less, flat, samples, fs == "fs_own"))
+    }
 }
 
 /// Those nearest the eye, as `Uniforms` takes them.
@@ -162,8 +409,22 @@ fn pieces(mesh: &Mesh) -> Vec<u32> {
     (0..up.len()).map(|i| root(&mut up, i) as u32).collect()
 }
 
-/// Each vertex with the middle of its piece, or with its own place in a mesh with none.
+/// Each vertex with the middle of its piece, or with its own place in a mesh with none; one that waves
+/// has in its place the way it swings, as long as its share of the way to the end that swings most.
 fn drawn(mesh: &Mesh, pieces: &[u32]) -> Vec<Drawn> {
+    if let Some(crate::world::Wave { along, across, low, long }) = mesh.wave {
+        return mesh
+            .vertices
+            .iter()
+            .map(|&vertex| {
+                let at = Vec3::from_array(vertex.pos);
+                let share = (at.dot(along) - low) / long;
+                // what swells goes straight out from its middle line
+                let way = across.unwrap_or_else(|| (at - along * at.dot(along)).normalize_or_zero());
+                Drawn { vertex, piece: (way * share).to_array() }
+            })
+            .collect();
+    }
     if pieces.is_empty() {
         return mesh.vertices.iter().map(|&vertex| Drawn { vertex, piece: vertex.pos }).collect();
     }
@@ -212,9 +473,10 @@ fn pane_lit(lamps: &[Lamp], at: Vec3, eye: Vec3) -> bool {
 }
 
 /// The lamps nearest the eye, as the shader takes them, each as strong as `strength` makes it.
-fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32) -> ([[[f32; 4]; 4]; LAMPS], u32) {
-    let mut near: Vec<(f32, &Lamp)> =
-        lamps.iter().map(|l| (l.at.distance(eye), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
+/// An eye without perspective (`flat`) is as near to all of them as it could be.
+fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32, flat: bool) -> ([[[f32; 4]; 4]; LAMPS], u32) {
+    let far = |l: &Lamp| if flat { 0.0 } else { l.at.distance(eye) };
+    let mut near: Vec<(f32, &Lamp)> = lamps.iter().map(|l| (far(l), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = [[[0.0; 4]; 4]; LAMPS];
     for (to, &(d, lamp)) in out.iter_mut().zip(&near) {
@@ -238,6 +500,11 @@ pub(crate) struct Instance {
     look: u32,
     /// Where a skinned thing's bones begin in the store.
     bones: u32,
+    /// Multiplies its colours, and how solid it is.
+    tint: [f32; 4],
+    /// How far through its wave it is, how far it swings in its mesh's units, the radians of wave along
+    /// it, and how much it glows.
+    wave: [f32; 4],
 }
 
 struct Uploaded {
@@ -277,6 +544,12 @@ struct Run {
     skinned: bool,
     /// Some of it is bent out of somebody's way.
     bends: bool,
+    /// Mixed over what is behind it, after all else: how deep in the view it is, 0 at the eye.
+    sheer: Option<f32>,
+    /// No light falls on it.
+    unlit: bool,
+    /// Nothing of it is grass, worn or bent out of a way: by a game's own light, `fs_own` draws it.
+    lean: bool,
 }
 
 /// What the sky photograph says about the light.
@@ -294,6 +567,10 @@ struct Bound {
     plain: wgpu::BindGroup,
     /// What of the ground a side has ever seen, and sees now: a texel for each square of the fog.
     fog: wgpu::Texture,
+    /// What `frame` and `mirrored` are made of besides what the renderer keeps: the ground's colours
+    /// and relief, the sky, the roads and the fog, and how shadows are compared.
+    views: [wgpu::TextureView; 5],
+    compare: wgpu::Sampler,
 }
 
 /// What one frame asked of the card.
@@ -421,6 +698,10 @@ pub struct Renderer {
     mesh_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
     smoke_pipeline: wgpu::RenderPipeline,
+    /// What is seen through or added as light, of things that do not bend and of those that do.
+    clear_pipelines: [wgpu::RenderPipeline; 2],
+    /// What no light falls on, with holes and without.
+    unlit_pipelines: [wgpu::RenderPipeline; 2],
     sky_pipeline: wgpu::RenderPipeline,
     water_pipeline: wgpu::RenderPipeline,
     mirror_layout: wgpu::BindGroupLayout,
@@ -466,8 +747,8 @@ pub struct Renderer {
     instances: wgpu::Buffer,
     bound: Option<Bound>,
     meshes: Vec<Uploaded>,
-    /// By material, and whether it has no holes in it.
-    pictures: Vec<(wgpu::BindGroup, bool)>,
+    /// By material, whether it has no holes in it, and whether it has neither relief nor a picture of what glows.
+    pictures: Vec<(wgpu::BindGroup, bool, bool)>,
     /// Every picture there, by what is in it, and whether it has no holes.
     pub(crate) there: RefCell<HashMap<(Key, pack::Kind, bool), (wgpu::TextureView, bool)>>,
     /// Whether the card reads pictures in blocks.
@@ -489,9 +770,22 @@ pub struct Renderer {
     pub(crate) views: bool,
     /// Targets for a scene drawn at another size than the picture.
     pub(crate) scaled: Option<crate::quality::Scaled>,
+    /// The game has a light of its own (`fit` sees it): nothing then reads the depth of a scene once it
+    /// is drawn, and `depth_view` gives one that need not be kept.
+    pub(crate) lone: bool,
     bounce: bounce::Bounce,
     /// Which world's things are on the card: `World::made`.
     pub(crate) world: u64,
+    shader: wgpu::ShaderModule,
+    /// For what a game's own light falls on and has no relief (`fs_own`): things that stand and
+    /// things with bones, each with holes in its picture and without. Made when first wanted.
+    own_pipelines: Option<[wgpu::RenderPipeline; 4]>,
+    /// Pipelines for another number of samples to a pixel, being built on a thread of their own.
+    pub(crate) soon: Option<(u32, std::thread::JoinHandle<Sampled>)>,
+    /// What the card has compiled of pipelines and the file it is kept in, and whether there is
+    /// anything new in it to write there.
+    pub(crate) kept: Option<(wgpu::PipelineCache, PathBuf)>,
+    unkept: bool,
 }
 
 /// The graphics card, or, with none or when `software` asks, the system's software adapter.
@@ -502,7 +796,12 @@ fn adapter(
 ) -> Result<wgpu::Adapter, String> {
     let ask = |force_fallback_adapter| {
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            // `WAYFIRE_CARD=low` takes the weaker card of two, to measure what a frame costs on it
+            power_preference: if std::env::var("WAYFIRE_CARD").is_ok_and(|said| said == "low") {
+                wgpu::PowerPreference::LowPower
+            } else {
+                wgpu::PowerPreference::HighPerformance
+            },
             compatible_surface: surface,
             force_fallback_adapter,
             ..Default::default()
@@ -525,6 +824,24 @@ pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
     let fov = 2.0 * (30f32.to_radians().tan() / zoom.max(0.1)).atan();
     camera::rh::proj::directx::perspective(fov, aspect, 0.1, 2000.0)
         * camera::rh::view::look_at_mat4(eye, target, up)
+}
+
+/// What the world's camera sees, in a picture `aspect` times as wide as it is high.
+pub(crate) fn view_of(world: &World, aspect: f32) -> Mat4 {
+    let (eye, target) = world.camera();
+    let zoom = world.camera.zoom;
+    let Some(height) = world.camera.ortho else { return zoomed(eye, target, aspect, zoom) };
+    let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
+    let high = (height / zoom.max(0.1)).max(1e-3) * 0.5;
+    camera::rh::proj::directx::orthographic(-high * aspect, high * aspect, -high, high, 0.0, 20.0 * height.max(1e-3))
+        * camera::rh::view::look_at_mat4(eye, target, up)
+}
+
+/// Half the width of the two squares shadows are drawn for. An eye without perspective sees as much
+/// however far off it is, so its close square takes in all of its view.
+fn shadow_reach(world: &World, aspect: f32) -> [f32; 2] {
+    let wide = world.camera.ortho.map_or(0.0, |height| height * aspect.max(1.0) * 0.55);
+    [SHADOW_REACH[0].max(wide), SHADOW_REACH[1].max(4.0 * wide)]
 }
 
 /// Where a thing's mesh is drawn now.
@@ -571,8 +888,8 @@ fn seen(sides: &[Vec4; 6], at: Vec3, radius: f32) -> bool {
 
 /// Whether the shadow of something at `at` can fall on anything the camera sees: whether what it
 /// sweeps, away from the light and as far as the close square is deep, comes into view.
-fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3) -> bool {
-    let end = at - sun * 2.0 * (SHADOW_REACH[0] + SHADOW_DEEP);
+fn shades_seen(sides: &[Vec4; 6], at: Vec3, radius: f32, sun: Vec3, reach: f32) -> bool {
+    let end = at - sun * 2.0 * (reach + SHADOW_DEEP);
     // the edge is soft, and looked for a little off the surface
     let radius = radius + 0.5;
     sides.iter().all(|p| p.truncate().dot(at).max(p.truncate().dot(end)) + p.w > -radius)
@@ -633,6 +950,25 @@ pub(crate) fn halved(picture: &RgbaImage) -> RgbaImage {
     })
 }
 
+/// Give each pixel that is wholly see-through the colour of the solid ones round it. It is still
+/// not seen, but where the card blends it with a neighbour to draw the picture larger, the edge of a
+/// shape then fades in its own colour and not through a dark rim.
+pub(crate) fn bleed(picture: &mut RgbaImage) {
+    let (width, height) = picture.dimensions();
+    let before = picture.clone();
+    for (x, y, pixel) in picture.enumerate_pixels_mut().filter(|(_, _, p)| p.0[3] == 0) {
+        let (mut sum, mut weight) = ([0u32; 3], 0u32);
+        for (nx, ny) in (y.saturating_sub(1)..(y + 2).min(height)).flat_map(|ny| (x.saturating_sub(1)..(x + 2).min(width)).map(move |nx| (nx, ny))) {
+            let [r, g, b, a] = before.get_pixel(nx, ny).0.map(u32::from);
+            sum = [sum[0] + r * a, sum[1] + g * a, sum[2] + b * a];
+            weight += a;
+        }
+        if weight > 0 {
+            *pixel = image::Rgba([(sum[0] / weight) as u8, (sum[1] / weight) as u8, (sum[2] / weight) as u8, 0]);
+        }
+    }
+}
+
 /// Pictures of one size and kind as the layers of a texture, with mip levels. Colours are `srgb`.
 fn texture(
     device: &wgpu::Device,
@@ -687,6 +1023,8 @@ fn texture(
 
 /// The ground's four pictures, each as the card is to have it.
 fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4], kind: pack::Kind, blocks: bool) -> Vec<Packed> {
+    // with no photographs each layer is one colour, and one texel of it is as good as a million
+    let side = if paths.is_some() { TEXTURE } else { 1 };
     (0..4)
         .map(|layer| {
             let read = |path: &PathBuf| match image::open(path) {
@@ -704,7 +1042,7 @@ fn ground_pictures(paths: Option<&[PathBuf; 4]>, plain: [[u8; 3]; 4], kind: pack
                 }
             });
             let [r, g, b] = plain[layer];
-            loaded.unwrap_or_else(|| Packed::new(RgbaImage::from_pixel(TEXTURE, TEXTURE, image::Rgba([r, g, b, 255])), kind, blocks))
+            loaded.unwrap_or_else(|| Packed::new(RgbaImage::from_pixel(side, side, image::Rgba([r, g, b, 255])), kind, blocks))
         })
         .collect()
 }
@@ -758,6 +1096,86 @@ fn sky_picture(path: Option<&Path>) -> (RgbaImage, Daylight) {
     (picture, Daylight { sun: sun.normalize(), sky, ground: sky * Vec3::new(0.5, 0.45, 0.34) })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Renderers built on this thread, for a check that a window builds one.
+    pub(crate) static BUILT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// A graphics card opened to draw on, with nothing built on it yet: a window is told of it and the
+/// splash painted with it before there is a world to say what a renderer is built for.
+pub(crate) struct Card {
+    pub(crate) device: wgpu::Device,
+    pub(crate) queue: wgpu::Queue,
+    pub(crate) format: wgpu::TextureFormat,
+    /// Whether a window can be painted on without sRGB.
+    pub(crate) views: bool,
+    /// Its name, when it is the software adapter and not a graphics card.
+    pub(crate) software: Option<String>,
+    pub(crate) name: String,
+    /// What it compiled of pipelines in an earlier run, and the file that is kept in.
+    kept: Option<(wgpu::PipelineCache, PathBuf)>,
+}
+
+impl Card {
+    /// The graphics card, or with none the software adapter.
+    pub(crate) fn open(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>) -> Result<Card, String> {
+        Card::open_keeping(instance, surface, std::env::var_os("WAYFIRE_PIPELINES").map(PathBuf::from))
+    }
+
+    /// The same, keeping in `folder` what the card compiles of pipelines, if it is one that gives
+    /// that out and takes it back (a phone's, by Vulkan): it then need not compile them at the next
+    /// start, which takes a phone seconds. The Android start names a folder in `WAYFIRE_PIPELINES`;
+    /// a PC's driver keeps its own.
+    pub(crate) fn open_keeping(instance: &wgpu::Instance, surface: Option<&wgpu::Surface>, folder: Option<PathBuf>) -> Result<Card, String> {
+        // the variable tries, on a machine with a card, what one without does
+        let adapter = adapter(instance, surface, std::env::var_os("WAYFIRE_SOFTWARE").is_some())?;
+        let found = adapter.get_info();
+        let software = (found.device_type == wgpu::DeviceType::Cpu).then(|| found.name.clone());
+        let file = folder.zip(wgpu::util::pipeline_cache_key(&found)).map(|(folder, name)| folder.join(name));
+        let mut features = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC;
+        if file.is_some() {
+            features |= wgpu::Features::PIPELINE_CACHE;
+        }
+        // The default takes graphics memory in very large blocks, so one more small picture can
+        // cost hundreds of megabytes.
+        let wanted = wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            // so that `stats` can say what each pass took, on the cards that tell, and pictures be
+            // held in blocks, on those that read them
+            required_features: adapter.features() & features,
+            // a phone's card may have less than is asked for by default, so ask for what it has
+            #[cfg(target_os = "android")]
+            required_limits: adapter.limits(),
+            ..Default::default()
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wanted)).map_err(|e| format!("no graphics device: {e}"))?;
+        let format = match surface {
+            Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
+            None => wgpu::TextureFormat::Rgba8UnormSrgb,
+        };
+        // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
+        let views = surface.is_none()
+            || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
+        let kept = file.filter(|_| device.features().contains(wgpu::Features::PIPELINE_CACHE)).map(|file| {
+            let data = std::fs::read(&file).ok();
+            // SAFETY: the file is what `keep_pipelines` wrote of `get_data`, or nothing. wgpu looks at
+            // its head, and with `fallback` begins anew where it is of another card, driver or wgpu.
+            let cache = unsafe {
+                device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: None, data: data.as_deref(), fallback: true })
+            };
+            (cache, file)
+        });
+        Ok(Card { device, queue, format, views, software, name: found.name, kept })
+    }
+
+    /// The format the game's text and the splash are painted in.
+    pub(crate) fn painted(&self) -> wgpu::TextureFormat {
+        if self.views { self.format.remove_srgb_suffix() } else { self.format }
+    }
+}
+
 impl Renderer {
     /// One that draws with no window, one sample to a pixel. With no graphics card it draws in
     /// software.
@@ -780,56 +1198,38 @@ impl Renderer {
         surface: Option<&wgpu::Surface>,
         samples: u32,
     ) -> Result<Renderer, String> {
-        // the variable tries, on a machine with a card, what one without does
-        let adapter = adapter(instance, surface, std::env::var_os("WAYFIRE_SOFTWARE").is_some())?;
-        let found = adapter.get_info();
-        let software = (found.device_type == wgpu::DeviceType::Cpu).then(|| found.name.clone());
-        // The default takes graphics memory in very large blocks, so one more small picture can
-        // cost hundreds of megabytes.
-        let wanted = wgpu::DeviceDescriptor {
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
-            // so that `stats` can say what each pass took, on the cards that tell
-            // and pictures be held in blocks, on those that read them
-            required_features: adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TEXTURE_COMPRESSION_BC),
-            // a phone's card may have less than is asked for by default, so ask for what it has
-            #[cfg(target_os = "android")]
-            required_limits: adapter.limits(),
-            ..Default::default()
-        };
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wanted)).map_err(|e| format!("no graphics device: {e}"))?;
-        let format = match surface {
-            Some(s) => s.get_default_config(&adapter, 1, 1).ok_or("the graphics card cannot draw to the window")?.format,
-            None => wgpu::TextureFormat::Rgba8UnormSrgb,
-        };
-        // ponytail: where a window cannot be seen without sRGB, see-through colours mix a shade paler
-        let views = surface.is_none()
-            || adapter.get_downlevel_capabilities().flags.contains(wgpu::DownlevelFlags::SURFACE_VIEW_FORMATS);
-        Ok(Renderer::made(device, queue, format, views, samples, samples == 1, SHADOW_MAP, software, found.name))
+        Ok(Renderer::made(Card::open(instance, surface)?, samples, samples == 1, SHADOW_MAP))
     }
 
-    /// The pipelines and targets on a device, built anew when a setting they are built with changes.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn made(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        format: wgpu::TextureFormat,
-        views: bool,
-        samples: u32,
-        ids: bool,
-        shadow_side: u32,
-        software: Option<String>,
-        card: String,
-    ) -> Renderer {
-        let mut code = concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
-        if samples == 1 {
-            // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
-            code = code.replace("if cover <= 0.0 ||", "if cover < 0.5 ||");
+    /// The card it draws on, to build another on: this one is of no use after.
+    pub(crate) fn card_again(&mut self) -> Card {
+        Card {
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+            format: self.format,
+            views: self.views,
+            software: self.software.take(),
+            name: std::mem::take(&mut self.card),
+            kept: self.kept.take(),
         }
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        });
+    }
+
+    /// One for a window, built as this world's settings ask: once, where building one before there
+    /// is a world would have it built again as soon as there is.
+    pub(crate) fn fitted(card: Card, world: &World) -> Renderer {
+        let quality = crate::quality::of(world);
+        let mut made = Renderer::made(card, quality.msaa, false, quality.shadows.side());
+        made.lone = world.light.is_some();
+        made.world = world.made;
+        made
+    }
+
+    /// The pipelines and targets on a card, built anew when a setting they are built with changes.
+    pub(crate) fn made(card: Card, samples: u32, ids: bool, shadow_side: u32) -> Renderer {
+        #[cfg(test)]
+        BUILT.with(|built| built.set(built.get() + 1));
+        let Card { device, queue, format, views, software, name: card, kept } = card;
+        let shader = scene_shader(&device, samples);
         let painter = Painter::new(&device, &queue, if views { format.remove_srgb_suffix() } else { format });
 
         let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
@@ -886,150 +1286,39 @@ impl Renderer {
 
         let mirror_layout = layout(&[entry(5, flat_picture)]);
 
-        let vertex =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x3, 3 => Float32x2, 13 => Float32x3];
-        let per_thing = wgpu::vertex_attr_array![
-            4 => Float32x4, 5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Uint32x2, 9 => Uint32
-        ];
-        let per_pull = wgpu::vertex_attr_array![10 => Uint16x4, 11 => Float32x4, 12 => Float32];
-        let buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Drawn>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &vertex,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Instance>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &per_thing,
-            }),
-        ];
-        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout], &buffers);
-        let pipeline = |frame: &wgpu::BindGroupLayout,
-                        vs: &str,
-                        fs: &str,
-                        buffers: &[Option<wgpu::VertexBufferLayout>],
-                        targets: &[Option<wgpu::ColorTargetState>],
-                        write: bool,
-                        compare: wgpu::CompareFunction,
-                        bias: wgpu::DepthBiasState,
-                        count: u32,
-                        cover: bool| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: None,
-                // the water has no material, and reads what it mirrors in the place of one; a shadow is not lit
-                bind_group_layouts: &[
-                    Some(frame),
-                    Some(if fs == "fs_water" { &mirror_layout } else { &picture_layout }),
-                    Some(&bounce.layout).filter(|_| !vs.starts_with("vs_shadow")),
-                ],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                // both sides: leaves and grass are single sheets
-                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH,
-                    depth_write_enabled: Some(write),
-                    depth_compare: Some(compare),
-                    stencil: Default::default(),
-                    bias,
-                }),
-                multisample: wgpu::MultisampleState {
-                    count,
-                    mask: !0,
-                    alpha_to_coverage_enabled: cover && count > 1,
-                },
-                // a shadow with no holes is only depth
-                fragment: (!fs.is_empty()).then(|| wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let [vertex_layout, instance_layout] = buffers.clone();
-        let pulled = [
-            vertex_layout,
-            instance_layout,
-            Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Pulled>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &per_pull,
-            }),
-        ];
-        // ids cannot be drawn with more than one sample, so a smoothed picture goes without
-        let colour = [Some(format.into()), Some(IDS.into())];
-        let colour = &colour[..if ids { 2 } else { 1 }];
+        let pulled = vertex_layouts();
+        let buffers = [pulled[0].clone(), pulled[1].clone()];
+        let cache = kept.as_ref().map(|(cache, _)| cache);
+        let bounce = bounce::Bounce::new(&device, &shader, [&frame_layout, &picture_layout], cache);
+        let forge = Forge { device: &device, shader: &shader, layouts: [&picture_layout, &mirror_layout, &bounce.layout], cache };
         let less = wgpu::CompareFunction::Less;
-        let flat = wgpu::DepthBiasState::default();
-        let ground_pipeline =
-            pipeline(&frame_layout, "vs", "fs_ground", &buffers, colour, true, less, flat, samples, false);
-        let mesh_pipeline = pipeline(&frame_layout, "vs", "fs_mesh", &buffers, colour, true, less, flat, samples, true);
-        let always = wgpu::CompareFunction::Always;
-        let sky_pipeline = pipeline(&frame_layout, "vs_sky", "fs_sky", &[], colour, false, always, flat, samples, false);
         let slope = wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 };
         let shadow_pipeline =
-            pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
-        let solid_pipelines = [
-            pipeline(&frame_layout, "vs", "fs_solid", &buffers, colour, true, less, flat, samples, false),
-            pipeline(&shadow_layout, "vs_shadow", "", &buffers, &[], true, less, slope, 1, false),
-        ];
-        let skinned_pipelines = [
-            pipeline(&frame_layout, "vs_skinned", "fs_skinned", &pulled, colour, true, less, flat, samples, true),
-            pipeline(&shadow_layout, "vs_shadow_skinned", "fs_shadow", &pulled, &[], true, less, slope, 1, false),
-        ];
+            forge.pipeline(&shadow_layout, "vs_shadow", "fs_shadow", &buffers, &[], true, less, slope, 1, false);
+        let shadow_solid = forge.pipeline(&shadow_layout, "vs_shadow", "", &buffers, &[], true, less, slope, 1, false);
+        let shadow_skinned = forge.pipeline(&shadow_layout, "vs_shadow_skinned", "fs_shadow", &pulled, &[], true, less, slope, 1, false);
+        let Sampled {
+            shader,
+            ground: ground_pipeline,
+            mesh: mesh_pipeline,
+            sky: sky_pipeline,
+            solid,
+            skinned,
+            glass: glass_pipeline,
+            water: water_pipeline,
+            spray: spray_pipeline,
+            smoke: smoke_pipeline,
+            clear: clear_pipelines,
+            unlit: unlit_pipelines,
+            afloat,
+            rain: rain_pipelines,
+            ao: ao_pipelines,
+            own: own_pipelines,
+        } = forge.sampled(&queue, &frame_layout, format, ids, samples, false);
+        let (solid_pipelines, skinned_pipelines) = ([solid, shadow_solid], [skinned, shadow_skinned]);
         let bones = buffer(&device, (BONES * size_of::<Mat4>()) as u64, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST);
         let unmoved = [Mat4::IDENTITY.to_cols_array_2d(); UNMOVED];
         queue.write_buffer(&bones, 0, bytemuck::cast_slice(&unmoved));
-        // panes are mixed over what is behind them, and leave its depth and its id alone
-        let see_through = [
-            Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                write_mask: wgpu::ColorWrites::ALL,
-            }),
-            Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: wgpu::ColorWrites::empty() }),
-        ];
-        let see_through = &see_through[..colour.len()];
-        let glass_pipeline =
-            pipeline(&frame_layout, "vs", "fs_glass", &buffers, see_through, false, less, flat, samples, false);
-        // water and its spray give their colour already weighted by how much they cover, so that a
-        // glint can add light and hide nothing
-        let over = |ids: wgpu::ColorWrites| {
-            [
-                Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                }),
-                Some(wgpu::ColorTargetState { format: IDS, blend: None, write_mask: ids }),
-            ]
-        };
-        let (wet, spray) = (over(wgpu::ColorWrites::ALL), over(wgpu::ColorWrites::empty()));
-        let (wet, spray) = (&wet[..colour.len()], &spray[..colour.len()]);
-        let water_pipeline =
-            pipeline(&frame_layout, "vs_water", "fs_water", &buffers, wet, true, less, flat, samples, false);
-        let spray_pipeline =
-            pipeline(&frame_layout, "vs_spray", "fs_spray", &[], spray, false, less, flat, samples, false);
-        let smoke_pipeline =
-            pipeline(&frame_layout, "vs_smoke", "fs_smoke", &buffers, spray, false, less, flat, samples, false);
-        let afloat = crate::under::Afloat::new(&device, &queue, |vs, fs, buffers| {
-            pipeline(&frame_layout, vs, fs, buffers, spray, false, less, flat, samples, false)
-        });
-        let rain_pipelines = ["vs_drop", "vs_strike", "vs_flake"]
-            .map(|vs| pipeline(&frame_layout, vs, "fs_drop", &[], spray, false, less, flat, samples, false));
 
         let uniform_buffer = || {
             buffer(&device, size_of::<Uniforms>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
@@ -1067,7 +1356,8 @@ impl Renderer {
             texture_binding_view_dimension: None,
         });
         let shadows = depths(shadow_side, 2);
-        let open_map = depths(OPEN_MAP, 1).create_view(&Default::default());
+        // one texel until the rain's view is first drawn, which with a light of the game's own is never
+        let open_map = depths(1, 1).create_view(&Default::default());
         let shadow_layers = [0, 1].map(|layer| {
             shadows.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D2),
@@ -1080,51 +1370,6 @@ impl Renderer {
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             ..Default::default()
         });
-        // corners are darkened afterwards, from the depth picture alone
-        let mut ao_code = include_str!("ao.wgsl").to_string();
-        if samples > 1 {
-            ao_code = ao_code.replace("texture_depth_2d", "texture_depth_multisampled_2d");
-        }
-        let ao_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: None,
-            source: wgpu::ShaderSource::Wgsl(ao_code.into()),
-        });
-        let darken = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::Src,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let ao_pipeline = |entry: &str, format, blend| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: None,
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &ao_shader,
-                    entry_point: Some("vs"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: None,
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &ao_shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::ALL })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let ao_pipelines = [ao_pipeline("fs", SHADE, None), ao_pipeline("fs_smooth", format, Some(darken))];
         let instances = buffer(&device, 64, wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST);
         let blocks = device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         Renderer {
@@ -1135,6 +1380,8 @@ impl Renderer {
             mesh_pipeline,
             glass_pipeline,
             smoke_pipeline,
+            clear_pipelines,
+            unlit_pipelines,
             sky_pipeline,
             water_pipeline,
             mirror_layout,
@@ -1179,8 +1426,14 @@ impl Renderer {
             shadow_side,
             views,
             scaled: None,
+            lone: false,
             bounce,
             world: 0,
+            shader,
+            own_pipelines,
+            soon: None,
+            unkept: kept.is_some(),
+            kept,
         }
     }
 
@@ -1207,7 +1460,7 @@ impl Renderer {
 
     /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
     /// none is plain white and matte.
-    fn picture(&self, material: Option<&Material>) -> (wgpu::BindGroup, bool) {
+    fn picture(&self, material: Option<&Material>) -> (wgpu::BindGroup, bool, bool) {
         let one = |picture: Option<&Picture>, plain: [u8; 4], kind, srgb| {
             let plain = || Picture::new(move || Some(RgbaImage::from_pixel(1, 1, image::Rgba(plain))));
             let made = picture.and_then(|p| self.on_card(p, kind, srgb));
@@ -1234,7 +1487,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 4, resource: told.as_entire_binding() },
             ],
         });
-        (bind, whole)
+        let one = material.is_none_or(|m| m.normal.is_none() && m.glow_map.is_none());
+        (bind, whole, one)
     }
 
     /// The ground pictures and the sky, loaded once.
@@ -1270,26 +1524,33 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
+        let views = [colours, normals, sky, map, fog_view];
+        let [frame, mirrored] = self.frames(&views, &compare);
+        Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog, views, compare }
+    }
+
+    /// What every draw of the scene reads, as the camera sees it and as the water mirrors it.
+    fn frames(&self, [colours, normals, sky, map, fog]: &[wgpu::TextureView; 5], compare: &wgpu::Sampler) -> [wgpu::BindGroup; 2] {
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
-        let group = |uniforms: &wgpu::Buffer| self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: None,
-            layout: &self.frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
-                view(2, &colours),
-                view(3, &normals),
-                view(4, &sky),
-                view(5, &self.shadow_map),
-                view(8, &self.open_map),
-                view(9, &map),
-                view(10, &fog_view),
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&compare) },
-                wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
-            ],
-        });
-        let [frame, mirrored] = [&self.uniforms, &self.mirror_uniforms].map(group);
-        Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog }
+        [&self.uniforms, &self.mirror_uniforms].map(|uniforms| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &self.frame_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    view(2, colours),
+                    view(3, normals),
+                    view(4, sky),
+                    view(5, &self.shadow_map),
+                    view(8, &self.open_map),
+                    view(9, map),
+                    view(10, fog),
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(compare) },
+                    wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
+                ],
+            })
+        })
     }
 
     /// Meshes and pictures go to the card when first seen; a mesh that changed goes again.
@@ -1404,6 +1665,8 @@ impl Renderer {
         mirror: Option<(f32, [Vec4; 6])>,
         // the picture's, in pixels
         height: u32,
+        // half the width of the sun's two squares
+        reach: [f32; 2],
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>, Vec<Run>) {
         let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
@@ -1411,18 +1674,20 @@ impl Renderer {
         let mut shown = Vec::new();
         // what is mirrored stands over the water, and is solid
         let in_water = |look: Look, center: Vec3, radius: f32| {
-            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke)
+            !look.clear() && !matches!(look, Look::Water | Look::Grass | Look::Fish | Look::Smoke | Look::Sheer | Look::Shine)
                 // small things and far ones are lost among the ripples
                 && center.distance(eye) - radius < MIRROR_REACH
                 && radius > MIRROR_LEAST
                 && mirror.is_some_and(|(level, sides)| center.y + radius > level && seen(&sides, center, radius))
         };
+        let lone = world.light.is_some();
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
+                let lean = lone && !bends && found.iter().all(|i| i.look & WORN == 0 && !matches!(i.look & 15, 3 | 7));
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends });
+                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean });
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1430,10 +1695,10 @@ impl Renderer {
             let lit = look == Look::Glass && dark > 0.0 && pane_lit(&world.lamps, at, eye);
             let look = if lit { LIT_PANE } else { look as u32 };
             let look = if bends { look | BENDS } else { look };
-            Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0 }
+            Instance { model: model.to_cols_array_2d(), id: id as u32, look, bones: 0, tint: [1.0; 4], wave: [0.0; 4] }
         };
         let keeps_off = |look: Look, place: Vec3, radius: f32| {
-            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke);
+            let solid = !look.clear() && !matches!(look, Look::Water | Look::Foliage | Look::Grass | Look::Weed | Look::Fish | Look::Smoke | Look::Sheer | Look::Shine);
             solid && open.is_some_and(|eye| place.distance(eye) < OPEN_REACH * 1.5 + radius)
         };
         let frustum = sides(view_proj);
@@ -1442,14 +1707,16 @@ impl Renderer {
         let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
         // what casts into square `k`; low, only what is also near what the square is round
         let casts = |side: &[Vec4; 6], center: Vec3, radius: f32, k: usize| {
-            shadows && seen(side, center, radius) && (!low || center.distance(at) < SHADOW_REACH[k] * 1.5 + radius)
+            shadows && seen(side, center, radius) && (!low || center.distance(at) < reach[k] * 1.5 + radius)
         };
         // under water nothing is seen from farther than this
         let sight = if world.eye_under() { crate::under::SIGHT } else { f32::MAX };
         let seen = |sides: &_, center: Vec3, radius: f32| center.distance(eye) - radius < sight && seen(sides, center, radius);
         // the pixels of a metre, a metre from the eye, and in each of the sun's squares
         let near_pixels = height as f32 * 0.5 / 30f32.to_radians().tan();
-        let shade_pixels = SHADOW_REACH.map(|reach| self.shadow_side as f32 / (2.0 * reach));
+        let shade_pixels = reach.map(|reach| self.shadow_side as f32 / (2.0 * reach));
+        // how deep in the view a place is, for what is mixed over what is behind it
+        let deep = |at: Vec3| view_proj.project_point3(at).z;
         // things of one mesh, whatever they are posed as, by the list they are for: what is seen, what
         // casts in each of the squares, and what is mirrored
         const SHOWN: usize = 4;
@@ -1464,6 +1731,14 @@ impl Renderer {
             let bends = world.gives_way(&thing.name, thing.look)
                 && (skinned || beside_people(bodies, model.w_axis.truncate(), radius));
             let mut one = instance(model, i + 1, thing.look, bends);
+            one.tint = thing.tint;
+            one.wave = thing.wave;
+            if let Some(wave) = world.meshes[thing.mesh].wave {
+                // the card is told how far in the mesh's units, of a share of its length
+                one.wave[1] *= wave.long;
+                one.look |= WAVES;
+            }
+            let sheer = thing.look.sheer() || thing.tint[3] < 1.0;
             if world.highlit.contains(&thing.name) {
                 one.look |= PICKED;
             }
@@ -1498,17 +1773,20 @@ impl Renderer {
                     radius = (big * 1.5).max(2.5);
                 }
                 let center = model.w_axis.truncate();
-                let pixels = big * near_pixels / center.distance(eye).max(0.01);
+                let pixels = match world.camera.ortho {
+                    Some(tall) => big * height as f32 / tall.max(1e-3),
+                    None => big * near_pixels / center.distance(eye).max(0.01),
+                };
                 // panes and water are drawn in their turn, and the ground as ground
-                let apart = (thing.look.clear() || matches!(thing.look, Look::Water | Look::Ground)).then_some(i);
+                let apart = (thing.look.clear() || sheer || matches!(thing.look, Look::Water | Look::Ground | Look::Unlit)).then_some(i);
                 let mut keep = |list: usize, pixels: f32| {
                     sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
                 };
-                if thing.look != Look::Water && !thing.look.clear() {
+                if thing.look != Look::Water && !thing.look.clear() && !sheer && thing.look != Look::Unlit {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, side) in lit.iter().enumerate() {
-                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun) } else { far && stays };
+                        let falls = if k == 0 { shades_seen(&frustum, center, radius, sun, reach[0]) } else { far && stays };
                         if falls && casts(side, center, radius, k) {
                             keep(1 + k, pixels.min(big * shade_pixels[k]));
                         }
@@ -1517,7 +1795,7 @@ impl Renderer {
                         keep(3, pixels);
                     }
                 }
-                if in_water(thing.look, center, radius) {
+                if !sheer && in_water(thing.look, center, radius) {
                     keep(SHOWN, pixels / MIRROR_SHRINK as f32);
                 }
                 if seen(&frustum, center, radius) {
@@ -1526,10 +1804,10 @@ impl Renderer {
                 continue;
             }
             // steep ground is broken only where it is near enough for that to be seen
-            let reach = CRAG_REACH[usize::from(low)];
+            let near = CRAG_REACH[usize::from(low)];
             for (tile, chunk) in chunks.iter().enumerate() {
                 let center = model.transform_point3(chunk.center);
-                let crag = (chunk.broken && center.distance(eye) - chunk.radius < reach).then_some(tile);
+                let crag = (chunk.broken && center.distance(eye) - chunk.radius < near).then_some(tile);
                 let mut push = |list: &mut Vec<Run>, ground: bool, crag: Option<usize>| {
                     // tiles that follow one another are one draw
                     if let Some(Run { mesh, part: Some(part), crag: None, .. }) = list.last_mut()
@@ -1544,7 +1822,7 @@ impl Renderer {
                     (run.part, run.crag, run.water) = (Some(chunk.indices.clone()), crag, thing.look == Look::Water);
                 };
                 for (k, (square, side)) in casters.iter_mut().zip(&lit).enumerate() {
-                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun) } else { far };
+                    let falls = if k == 0 { shades_seen(&frustum, center, chunk.radius, sun, reach[0]) } else { far };
                     if falls && thing.look != Look::Water && casts(side, center, chunk.radius, k) {
                         // the far square is too wide to show what the pieces would add
                         push(square, false, crag.filter(|_| k == 0));
@@ -1572,6 +1850,9 @@ impl Renderer {
             let run = runs.last_mut().expect("just pushed");
             run.skinned = !world.meshes[mesh].pulled.is_empty();
             (run.glass, run.water) = (look.clear(), look == Look::Water);
+            let sheer = apart.filter(|&i| list == 0 && (world.things[i].look.sheer() || world.things[i].tint[3] < 1.0));
+            run.sheer = sheer.map(|i| deep(model_of(world, i).w_axis.truncate()));
+            run.unlit = look == Look::Unlit;
         }
         for (b, batch) in world.batches.iter().enumerate() {
             let id = world.things.len() + 1 + b;
@@ -1579,38 +1860,56 @@ impl Renderer {
             let mut near: Vec<Vec<Instance>> = batch.levels.iter().map(|_| Vec::new()).collect();
             let mut shade = [Vec::new(), Vec::new(), Vec::new()];
             let mut reflected = Vec::new();
+            let tints = world.batch_tints.get(&batch.name);
+            let waves = world.batch_waves.get(&batch.name);
+            let long = world.meshes[batch.levels[0].0].wave.map(|wave| wave.long);
+            let instance = |j: usize, model: Mat4, bends: bool| {
+                let mut one = instance(model, id, batch.look, bends);
+                one.tint = tints.and_then(|t| t.get(j)).copied().unwrap_or([1.0; 4]);
+                one.wave = waves.and_then(|w| w.get(j)).copied().unwrap_or([0.0; 4]);
+                if let Some(long) = long {
+                    one.wave[1] *= long;
+                    one.look |= WAVES;
+                }
+                one
+            };
+            let flat = batch.look.sheer() || batch.look == Look::Unlit;
             // one that has been taken out is all zeros
-            for model in batch.instances.iter().filter(|m| **m != Mat4::ZERO) {
+            for (j, model) in batch.instances.iter().enumerate().filter(|(_, m)| **m != Mat4::ZERO) {
                 let place = model.w_axis.truncate();
                 let distance = place.distance(eye);
                 let Some(level) = batch.levels.iter().position(|&(_, reach)| distance <= reach) else { continue };
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
                 let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
-                    near[level].push(instance(*model, id, batch.look, bends));
+                    near[level].push(instance(j, *model, bends));
                 }
                 if in_water(batch.look, place, radius) {
-                    reflected.push(instance(*model, id, batch.look, false));
+                    reflected.push(instance(j, *model, false));
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
                         && !batch.look.clear()
+                        && !flat
                         && batch.look != Look::Smoke
                         && casts(side, place, radius, k)
-                        && if k == 0 { shades_seen(&frustum, place, radius, sun) } else { far }
+                        && if k == 0 { shades_seen(&frustum, place, radius, sun, reach[0]) } else { far }
                     {
-                        square.push(instance(*model, id, batch.look, bends));
+                        square.push(instance(j, *model, bends));
                     }
                 }
                 if keeps_off(batch.look, place, radius) {
-                    shade[2].push(instance(*model, id, batch.look, bends));
+                    shade[2].push(instance(j, *model, bends));
                 }
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
                 if found.is_empty() {
                     continue;
                 }
+                let far_off = deep(Mat4::from_cols_array_2d(&found[0].model).w_axis.truncate());
                 push(&mut visible, mesh, false, found);
+                visible.last_mut().expect("just pushed").sheer = batch.look.sheer().then_some(far_off);
+                visible.last_mut().expect("just pushed").unlit = batch.look == Look::Unlit;
                 visible.last_mut().expect("just pushed").glass = batch.look.clear();
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
                 visible.last_mut().expect("just pushed").smoke = batch.look == Look::Smoke;
@@ -1666,9 +1965,10 @@ impl Renderer {
     ) {
         self.upload(world);
         let (eye, target) = world.camera();
-        let view_proj = zoomed(eye, target, width as f32 / height as f32, world.camera.zoom);
+        let view_proj = view_of(world, width as f32 / height as f32);
+        let reach = shadow_reach(world, width as f32 / height as f32);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
-        let at = if eye.distance(target) > SHADOW_REACH[0] { eye + (target - eye).normalize() * 20.0 } else { target };
+        let at = if eye.distance(target) > reach[0] { eye + (target - eye).normalize() * 20.0 } else { target };
         let weather = &world.weather;
         // an eye under the water sees none of it fall
         let drops = if world.eye_under() { [0; 3] } else { weather.drops() };
@@ -1682,9 +1982,22 @@ impl Renderer {
             .filter(|&(from, _, then, way)| then == held && way == falling && from.distance(eye) < OPEN_STEP);
         // what is roofed is wanted in any weather: it is what keeps the sky's light out of rooms
         // low, rooms take the open sky's light, and the map is wanted for rain and snow alone
-        let open_again = open_kept.is_none() && (world.graphics == Graphics::High || weather.reaches());
+        let own = world.light;
+        // (a game with a light of its own has no weather in it)
+        let open_again = open_kept.is_none() && own.is_none() && (world.graphics == Graphics::High || weather.reaches());
+        if open_again && self.open_drawn.is_none() {
+            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            self.open_map = self::target(&self.device, (OPEN_MAP, OPEN_MAP), DEPTH, usage).create_view(&Default::default());
+            if let Some(bound) = self.bound.take() {
+                let [frame, mirrored] = self.frames(&bound.views, &bound.compare);
+                self.bound = Some(Bound { frame, mirrored, ..bound });
+            }
+        }
         let Some(photo_sun) = self.bound.as_ref().map(|b| b.daylight.sun) else { return };
-        let sun = day.as_ref().map_or(photo_sun, |d| d.to_light);
+        let sun = match &own {
+            Some(light) => light.sun.normalize_or(Vec3::Y),
+            None => day.as_ref().map_or(photo_sun, |d| d.to_light),
+        };
         // (low, only what is there now pushes: wakes would be more to go through for every vertex)
         let mut pushers = world.pushers();
         if world.graphics == Graphics::Low {
@@ -1694,27 +2007,32 @@ impl Renderer {
         }
         let bodies = people_near(pushers, eye);
         let kept = self.far_drawn.filter(|&(from, _, then, lit)| then == held && lit.distance(sun) < SUN_STEP && from.distance(at) < FAR_STEP);
-        let far_view = kept.map_or_else(|| sun_view(sun, at, SHADOW_REACH[1], self.shadow_side), |(_, view, ..)| view);
+        let far_view = kept.map_or_else(|| sun_view(sun, at, reach[1], self.shadow_side), |(_, view, ..)| view);
         if kept.is_none() {
             self.far_drawn = Some((at, far_view, held, sun));
         }
-        let near_view = sun_view(sun, at, SHADOW_REACH[0], self.shadow_side);
+        let near_view = sun_view(sun, at, reach[0], self.shadow_side);
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         // still water mirrors the scene, but not on low graphics nor to an eye under it
         let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
         let reflection = level.map(|y| mirrored(view_proj, y));
         let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
         let (instances, visible, casters, bones, shown) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height);
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height, reach);
         let mirroring = level.is_some() && water_shows(world, &sides(view_proj), eye, &visible);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
         let small = (width.div_ceil(MIRROR_SHRINK), height.div_ceil(MIRROR_SHRINK));
+        // made when water first comes into view, and kept
         if self.mirror.as_ref().is_none_or(|m| m.size != small) {
-            self.mirror = Some(self.make_mirror(small));
+            self.mirror = visible.iter().any(|r| r.water).then(|| self.make_mirror(small));
         }
         for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
             self.put_on_card(world, run.mesh);
+        }
+        if own.is_some() && self.own_pipelines.is_none() {
+            self.own_pipelines = Some(self.forge().own(&self.frame_layout, self.format, self.ids, self.samples));
+            self.unkept = self.kept.is_some();
         }
         self.make_crags(world, visible.iter().chain(casters.iter().flatten()).filter_map(|r| r.crag));
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
@@ -1724,13 +2042,14 @@ impl Renderer {
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
         let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
+        let sky_light = own.map_or(sky_light, |light| Vec3::from_array(light.ambient));
         of_kind(PROBE, || self.plan_bounce(world, eye, target - eye, sky_light));
 
         let Some(bound) = &self.bound else { return };
         let photo = &bound.daylight;
         // lamps are faint by day and come into their own after dark
         let strength = day.as_ref().map_or(1.0, |_| 0.3 + 1.05 * dark);
-        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength);
+        let (mut lamps, mut lamp_count) = lamps_near(&world.lit(), eye, strength, world.camera.ortho.is_some());
         // headlights after the lamps, or in place of the farthest: their low and high say which way
         for (j, (at, way)) in world.car_beams().take(2).enumerate() {
             let k = if (lamp_count as usize) < LAMPS { lamp_count += 1; lamp_count as usize - 1 } else { LAMPS - 1 - j };
@@ -1744,6 +2063,8 @@ impl Renderer {
             self.open_drawn = Some((eye, open_view, held, falling));
         }
         let ground_light = day.as_ref().map_or(photo.ground, |d| d.sky_light * Vec3::new(0.5, 0.45, 0.34));
+        let ground_light = own.map_or(ground_light, |_| sky_light);
+        let lights = |of: fn(&crate::Light) -> [f32; 3]| own.as_ref().map_or([0.0; 4], |l| Vec3::from_array(of(l)).extend(0.0).to_array());
         let (people, balls, spans, limbs) = bodies;
         let (water, rings, contacts) = world.water_told(eye);
         let mut fog = [0.0; 4];
@@ -1768,7 +2089,12 @@ impl Renderer {
             ground_light: ground_light.extend(1.0).to_array(),
             lamps,
             lamp_count: [lamp_count, u32::from(world.graphics == Graphics::Low), u32::from(mirroring), lamps_seen],
-            sun_color: day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light).extend(1.0).to_array(),
+            sun_color: match &own {
+                Some(light) => Vec3::from_array(light.sun_color),
+                None => day.as_ref().map_or(Vec3::new(2.5, 2.25, 1.9) * weather.sun_left(), |d| d.light),
+            }
+            .extend(1.0)
+            .to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
             glow: hourly(|d| d.glow, 0.0),
@@ -1787,6 +2113,18 @@ impl Renderer {
             haze: [weather.haze.max(0.0), world.fallen(), weather.snow.clamp(0.0, 1.0), weather.snowed.clamp(0.0, 1.0)],
             fog,
             shore: world.shore_told(),
+            own: own.map_or([0.0; 4], |l| {
+                let shadows = crate::quality::of(world).shadows != crate::Shadows::Off;
+                [1.0, l.fog_density.max(0.0), l.white.max(0.0), f32::from(u8::from(shadows))]
+            }),
+            fill: own.map_or([0.0; 4], |l| l.fill.normalize_or(Vec3::Y).extend(l.soft.clamp(0.0, 1.0)).to_array()),
+            fill_color: own.map_or([0.0; 4], |l| Vec3::from_array(l.fill_color).extend(l.fog_start.max(0.0)).to_array()),
+            ambient: lights(|l| l.ambient),
+            mist: lights(|l| l.fog),
+            background: lights(|l| l.background),
+            rim: lights(|l| l.rim),
+            caustic: own.map_or([0.0; 4], |l| [l.caustics.max(0.0), 1.0 / l.caustics_size.max(1e-6), l.caustics_speed, l.caustics_below]),
+            gaze: (target - eye).normalize_or(Vec3::Z).extend(f32::from(u8::from(world.camera.ortho.is_some()))).to_array(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
@@ -1835,13 +2173,29 @@ impl Renderer {
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clock = self.clock.as_ref();
-        let clear_depth = |view| {
+        // whether corners are shaded after the scene, from its depth: not when that was made to be let go
+        let cornered = own.is_none() && !self.lone;
+        let depth_for = |view, store| {
             Some(wgpu::RenderPassDepthStencilAttachment {
                 view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store }),
                 stencil_ops: None,
             })
         };
+        let clear_depth = |view| depth_for(view, wgpu::StoreOp::Store);
+        // the many samples of a pixel are wanted no more once they are averaged: a phone's card then
+        // never writes them out of its tiles, and need not have room for them
+        fn attach<'a>(view: &'a wgpu::TextureView, resolve_target: Option<&'a wgpu::TextureView>) -> Option<wgpu::RenderPassColorAttachment<'a>> {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
+                },
+            })
+        }
         let again = [true, kept.is_none(), open_again];
         let layers = self.shadow_layers.iter().chain([&self.open_map]);
         for (i, (((layer, binding), casting), again)) in layers.zip(&self.shadow_binding).zip(&casters).zip(again).enumerate() {
@@ -1869,19 +2223,11 @@ impl Renderer {
             }
         }
         self.encode_bounce(&mut encoder, world, clock.map(|c| c.counts(5)));
-        let Some(glass) = &self.mirror else { return };
-        if mirroring {
+        let glass = self.mirror.as_ref();
+        if mirroring && let Some(glass) = glass {
             let (onto, resolve) = match &glass.many {
                 Some(many) => (many, Some(&glass.picture)),
                 None => (&glass.picture, None),
-            };
-            let attach = |view, resolve_target| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })
             };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
@@ -1889,7 +2235,8 @@ impl Renderer {
                     Some(ids) => vec![attach(onto, resolve), attach(ids, None)],
                     None => vec![attach(onto, resolve)],
                 },
-                depth_stencil_attachment: clear_depth(&glass.depth),
+                // nothing reads the mirror's depth
+                depth_stencil_attachment: depth_for(&glass.depth, wgpu::StoreOp::Discard),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1912,24 +2259,15 @@ impl Renderer {
             }
         }
         {
-            let attach = |view, resolve_target| {
-                Some(wgpu::RenderPassColorAttachment {
-                    view,
-                    depth_slice: None,
-                    resolve_target,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })
-            };
+            // the depth is wanted only by the corners that follow
+            let depth_kept = depth_for(depth, if cornered { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &match ids {
                     Some(ids) => vec![attach(color, resolve), attach(ids, None)],
                     None => vec![attach(color, resolve)],
                 },
-                depth_stencil_attachment: clear_depth(depth),
+                depth_stencil_attachment: depth_kept,
                 timestamp_writes: clock.map(|c| c.times(2)),
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1941,19 +2279,28 @@ impl Renderer {
             pass.draw(0..3, 0..1);
             pass.set_vertex_buffer(1, self.instances.slice(..));
             // the ground last: it costs the most to colour, and most of it is behind something
-            let solid = |ground: bool| visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.ground == ground);
+            let solid = |ground: bool| {
+                visible.iter().filter(move |r| !r.glass && !r.water && !r.smoke && r.sheer.is_none() && r.ground == ground)
+            };
+            // by a game's own light, what has no relief and nothing odd about it is drawn the short way
+            let lean = |run: &Run| {
+                let (whole, one) = world.meshes[run.mesh].material.map_or((true, true), |m| (self.pictures[m].1, self.pictures[m].2));
+                self.own_pipelines.as_ref().filter(|_| run.lean && one && !run.unlit).map(|own| &own[2 * usize::from(run.skinned) + usize::from(whole)])
+            };
             for run in solid(false).chain(solid(true)) {
-                pass.set_pipeline(match (run.ground, run.skinned) {
-                    (true, _) => &self.ground_pipeline,
-                    (false, true) => &self.skinned_pipelines[0],
-                    (false, false) if solid_run(run) => &self.solid_pipelines[0],
-                    (false, false) => &self.mesh_pipeline,
+                pass.set_pipeline(match (lean(run), run.ground, run.skinned) {
+                    (_, true, _) => &self.ground_pipeline,
+                    (Some(own), ..) => own,
+                    (_, false, true) => &self.skinned_pipelines[0],
+                    (_, false, false) if run.unlit => &self.unlit_pipelines[usize::from(solid_run(run))],
+                    (_, false, false) if solid_run(run) => &self.solid_pipelines[0],
+                    (_, false, false) => &self.mesh_pipeline,
                 });
                 draw(&mut pass, run);
             }
             pass.set_pipeline(&self.water_pipeline);
             for run in visible.iter().filter(|r| r.water) {
-                let Some((vertices, indices, _)) = &self.meshes[run.mesh].buffers else { continue };
+                let (Some((vertices, indices, _)), Some(glass)) = (&self.meshes[run.mesh].buffers, glass) else { continue };
                 pass.set_bind_group(1, &glass.read, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
                 pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
@@ -1971,55 +2318,68 @@ impl Renderer {
                 pass.draw(0..count, 0..1);
             }
             pass.set_pipeline(&self.glass_pipeline);
-            for run in visible.iter().filter(|r| r.glass) {
+            for run in visible.iter().filter(|r| r.glass && r.sheer.is_none()) {
                 draw(&mut pass, run);
             }
             pass.set_pipeline(&self.smoke_pipeline);
             for run in visible.iter().filter(|r| r.smoke) {
                 draw(&mut pass, run);
             }
+            // the farthest first, so that each is mixed over all that is behind it
+            let mut sheer: Vec<&Run> = visible.iter().filter(|r| r.sheer.is_some()).collect();
+            sheer.sort_by(|a, b| b.sheer.partial_cmp(&a.sheer).unwrap_or(std::cmp::Ordering::Equal));
+            for run in sheer {
+                pass.set_pipeline(&self.clear_pipelines[usize::from(run.skinned)]);
+                draw(&mut pass, run);
+            }
         }
-        // (asked about at half the size each way: what comes of it is soft, and looks the same)
-        let shaded = (width.div_ceil(2), height.div_ceil(2));
-        if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
-            let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-            let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
-            self.shade = Some((shaded, view));
-        }
-        let Some((_, shade)) = &self.shade else { return };
-        let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
-        let inputs = [
-            vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
-            vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }, seen],
-        ];
-        let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
-        for (i, ((pipeline, entries), onto)) in shading.enumerate() {
-            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &pipeline.get_bind_group_layout(0),
-                entries,
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: None,
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: onto,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: clock.map(|c| c.times(3 + i)),
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, 0..1);
+        // a game with a light of its own has its corners as bright as the rest, and no picture of them
+        if cornered {
+            // (asked about at half the size each way: what comes of it is soft, and looks the same)
+            let shaded = (width.div_ceil(2), height.div_ceil(2));
+            if self.shade.as_ref().is_none_or(|(size, _)| *size != shaded) {
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+                let view = self::target(&self.device, shaded, SHADE, usage).create_view(&Default::default());
+                self.shade = Some((shaded, view));
+            }
+            let Some((_, shade)) = &self.shade else { return };
+            let seen = wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) };
+            let inputs = [
+                vec![wgpu::BindGroupEntry { binding: 0, resource: self.uniforms.as_entire_binding() }, seen.clone()],
+                vec![wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shade) }, seen],
+            ];
+            let shading = self.ao_pipelines.iter().zip(&inputs).zip([shade, resolve.unwrap_or(color)]);
+            for (i, ((pipeline, entries), onto)) in shading.enumerate() {
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries,
+                });
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: None,
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: onto,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: clock.map(|c| c.times(3 + i)),
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        } else {
+            self.shade = None;
         }
         if let Some(clock) = clock {
             encoder.resolve_query_set(&clock.marks, 0..2 * PASSES as u32, &clock.told, 0);
         }
         self.queue.submit([encoder.finish()]);
+        self.keep_pipelines();
 
         let count = |runs: &[Run]| {
             let triangles = |r: &Run| {
@@ -2035,6 +2395,71 @@ impl Renderer {
             triangles: count(&visible) + drops.map(|n| n as u64 / 3).iter().sum::<u64>(),
             shadow_triangles: casters.iter().zip(again).filter(|(_, again)| *again).map(|(c, _)| count(c)).sum(),
         };
+    }
+
+    fn forge(&self) -> Forge<'_> {
+        Forge {
+            device: &self.device,
+            shader: &self.shader,
+            layouts: [&self.picture_layout, &self.mirror_layout, &self.bounce.layout],
+            cache: self.kept.as_ref().map(|(cache, _)| cache),
+        }
+    }
+
+    /// Begin to build, on a thread of its own, what is built for a number of samples to a pixel.
+    pub(crate) fn sample_soon(&self, samples: u32) -> std::thread::JoinHandle<Sampled> {
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        let layouts = [&self.picture_layout, &self.mirror_layout, &self.bounce.layout, &self.frame_layout].map(Clone::clone);
+        let cache = self.kept.as_ref().map(|(cache, _)| cache.clone());
+        let (format, ids, own) = (self.format, self.ids, self.own_pipelines.is_some());
+        std::thread::spawn(move || {
+            let [picture, mirror, bounce, frame] = &layouts;
+            let shader = scene_shader(&device, samples);
+            let forge = Forge { device: &device, shader: &shader, layouts: [picture, mirror, bounce], cache: cache.as_ref() };
+            forge.sampled(&queue, frame, format, ids, samples, own)
+        })
+    }
+
+    /// Take what `sample_soon` built. All else stays as it is: what of the world is on the card, the
+    /// game's text and pictures, the shadows. So nothing is read and sent to the card again.
+    pub(crate) fn resample(&mut self, made: Sampled, samples: u32) {
+        self.ground_pipeline = made.ground;
+        self.mesh_pipeline = made.mesh;
+        self.sky_pipeline = made.sky;
+        self.solid_pipelines[0] = made.solid;
+        self.skinned_pipelines[0] = made.skinned;
+        self.glass_pipeline = made.glass;
+        self.water_pipeline = made.water;
+        self.spray_pipeline = made.spray;
+        self.smoke_pipeline = made.smoke;
+        self.clear_pipelines = made.clear;
+        self.unlit_pipelines = made.unlit;
+        self.afloat = made.afloat;
+        self.rain_pipelines = made.rain;
+        self.ao_pipelines = made.ao;
+        self.shader = made.shader;
+        self.own_pipelines = made.own;
+        // and what was made for the other number goes
+        (self.mirror, self.scaled) = (None, None);
+        self.samples = samples;
+        self.unkept = self.kept.is_some();
+    }
+
+    /// Write what the card has compiled since the last time to its file, for the next start.
+    // ponytail: written at once, in the frame that had to wait for the compiling anyway; on a thread
+    // of its own if a phone is seen to wait for the file
+    fn keep_pipelines(&mut self) {
+        if !std::mem::take(&mut self.unkept) {
+            return;
+        }
+        let Some((cache, file)) = &self.kept else { return };
+        let Some(data) = cache.get_data() else { return };
+        // whole or not at all: a file half written is one the card may be given
+        let new = file.with_extension("new");
+        let written = file.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&new, data)).and_then(|()| std::fs::rename(&new, file));
+        if let Err(e) = written {
+            eprintln!("cannot keep the card's pipelines in {}: {e}", file.display());
+        }
     }
 
     fn make_mirror(&self, size: (u32, u32)) -> Mirror {
@@ -2059,11 +2484,12 @@ impl Renderer {
             layout: &self.mirror_layout,
             entries: &[wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&picture) }],
         });
+        let let_go = drawn | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
         Mirror {
             size,
-            many: (self.samples > 1).then(|| view(self.format, self.samples, drawn)),
+            many: (self.samples > 1).then(|| view(self.format, self.samples, let_go)),
             ids: self.ids.then(|| view(IDS, 1, drawn)),
-            depth: view(DEPTH, self.samples, drawn),
+            depth: view(DEPTH, self.samples, let_go),
             picture,
             read,
         }
@@ -2087,12 +2513,17 @@ impl Renderer {
         picture.copy_from_slice(&self.read(&on, width, height));
     }
 
+    /// The depth of a scene. With a light of the game's own (`fit`) it is let go as soon as the scene
+    /// is drawn, and on a card that can (a phone's) takes no memory.
     pub(crate) fn depth_view(&self, w: u32, h: u32) -> wgpu::TextureView {
         self.attachment(w, h, DEPTH)
     }
 
-    /// The many-sampled picture the window draws into before averaging.
+    /// The many-sampled picture the window draws into before averaging: let go once averaged, so it
+    /// too takes no memory where a card can do without. With one sample nothing is drawn into it, and
+    /// it is one pixel.
     pub(crate) fn color_view(&self, w: u32, h: u32) -> wgpu::TextureView {
+        let (w, h) = if self.samples > 1 { (w, h) } else { (1, 1) };
         self.attachment(w, h, self.format)
     }
 
@@ -2106,8 +2537,8 @@ impl Renderer {
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: match format {
-                    DEPTH => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    _ => wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    DEPTH if !self.lone => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    _ => wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 },
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -2340,7 +2771,7 @@ mod tests {
         let room = |z: f32| [Vec3::new(-2.0, -1.0, z - 2.0), Vec3::new(2.0, 1.0, z + 2.0)];
         // behind, ahead, about the eye, and behind
         let many = [5.0, -6.0, 1.0, 8.0].map(|z| Lamp { at: Vec3::new(0.0, 0.0, z), color: [1.0; 3], reach: 8.0, room: room(z), sky: 1.0 });
-        let (mut lamps, count) = lamps_near(&many, Vec3::ZERO, 1.0);
+        let (mut lamps, count) = lamps_near(&many, Vec3::ZERO, 1.0, false);
         assert_eq!(count, 4);
         assert_eq!(lamps_in_view(&sides(view), &mut lamps, count), 2);
         assert_eq!([0, 1, 2, 3].map(|i| lamps[i][0][2]), [1.0, -6.0, 5.0, 8.0]);
@@ -2350,10 +2781,10 @@ mod tests {
     fn the_nearest_lamps_are_lit_and_fade_with_distance() {
         let lamp = |x| Lamp { at: Vec3::X * x, color: [2.0; 3], reach: 5.0, room: [Vec3::ZERO; 2], sky: 0.5 };
         let many: Vec<Lamp> = (0..12).rev().map(|i| lamp(i as f32)).chain([lamp(32.0), lamp(100.0)]).collect();
-        let (out, count) = lamps_near(&many, Vec3::ZERO, 1.0);
+        let (out, count) = lamps_near(&many, Vec3::ZERO, 1.0, false);
         assert_eq!(count, LAMPS as u32);
         assert_eq!(out.map(|l| l[0][0]), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
-        let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0);
+        let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0, false);
         // half way through the fade: half the light, and half way back to the whole sky
         assert_eq!((count, out[0][1]), (1, [1.0, 1.0, 1.0, 0.75]));
     }
@@ -2700,6 +3131,34 @@ mod tests {
         let around = [light(150, 90), light(170, 90), light(160, 80), light(160, 100)].iter().sum::<i32>() / 4;
         let middle = light(160, 90);
         assert!((middle - around).abs() < 15, "a disc: {middle} in {around}");
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn what_a_card_compiles_is_kept_for_the_next_start_where_it_gives_that_out() {
+        let mut world = World::new();
+        world.add_box("box", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
+        world.add_player(Vec3::new(0.0, 0.0, -6.0), 0.0);
+        world.light = Some(crate::Light::default());
+        let folder = std::env::temp_dir().join(format!("wayfire-pipelines-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let mut sizes = Vec::new();
+        for _ in 0..2 {
+            let card = Card::open_keeping(&instance, None, Some(folder.clone())).expect("a graphics card");
+            let file = card.kept.as_ref().map(|(_, file)| file.clone());
+            let mut renderer = Renderer::made(card, 1, true, 1);
+            assert!(renderer.capture(&world, 64, 64).ids.contains(&1));
+            // only Vulkan gives it out: elsewhere nothing is asked for and nothing written
+            match file {
+                Some(file) => sizes.push(std::fs::metadata(&file).expect("written after the first picture").len()),
+                None => assert!(!folder.exists(), "a folder for nothing"),
+            }
+            assert!(!renderer.unkept);
+        }
+        println!("kept: {sizes:?} bytes");
+        assert!(sizes.iter().all(|&size| size > 100), "{sizes:?}");
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     /// The graphics card's own checks refuse a wrong pipeline, so drawing once is the test.

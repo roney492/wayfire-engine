@@ -2005,24 +2005,30 @@ impl Renderer {
             }
         }
         {
-            let attach = |view, resolve_target| {
+            // the many samples of a pixel are wanted no more once they are averaged, and the depth only
+            // by the corners that follow: a phone's card then never writes them out of its tiles
+            fn attach<'a>(view: &'a wgpu::TextureView, resolve_target: Option<&'a wgpu::TextureView>) -> Option<wgpu::RenderPassColorAttachment<'a>> {
                 Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
                     resolve_target,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+                        store: if resolve_target.is_some() { wgpu::StoreOp::Discard } else { wgpu::StoreOp::Store },
                     },
                 })
-            };
+            }
+            let mut depth_kept = clear_depth(depth);
+            if let (Some(kept), Some(_)) = (&mut depth_kept, &own) {
+                kept.depth_ops = Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard });
+            }
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: None,
                 color_attachments: &match ids {
                     Some(ids) => vec![attach(color, resolve), attach(ids, None)],
                     None => vec![attach(color, resolve)],
                 },
-                depth_stencil_attachment: clear_depth(depth),
+                depth_stencil_attachment: depth_kept,
                 timestamp_writes: clock.map(|c| c.times(2)),
                 occlusion_query_set: None,
                 multiview_mask: None,

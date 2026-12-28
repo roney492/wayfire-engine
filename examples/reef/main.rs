@@ -3,8 +3,9 @@
 //! wave the card bends it with, a jellyfish that pulses and glows, rays of light, and a tap that is
 //! answered. `reef.txt` checks it and says what each of these costs to draw.
 //!
-//! After a `--`: `--fish N` (40), `--detail N` (vertices along and round a fish, 24), and
-//! `--font FILE...` to write a line in fonts of your own.
+//! After a `--`: `--fish N` (40), `--detail N` (vertices along and round a fish, 24), `--thin` to
+//! draw the larger fish with fewer triangles the smaller they are, and `--font FILE...` to write a line in
+//! fonts of your own. `cost.txt` times it with one thing less each time.
 
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
 
@@ -105,8 +106,10 @@ fn build() -> World {
 
     // half the fish are things of one mesh, half a shoal that is one batch: all are drawn at once
     let mesh = world.add_mesh(fish(detail, linear([1.0, 0.45, 0.1])));
-    // each is drawn with as few triangles as its size on the screen wants
-    world.thin_far_off(mesh);
+    // each drawn with as few triangles as its size on the screen wants: look at what that leaves of a mesh
+    if args.iter().any(|a| a == "--thin") {
+        world.thin_far_off(mesh);
+    }
     for i in 0..count / 2 {
         world.add_static(&format!("fish{i}"), mesh, Mat4::IDENTITY, None);
     }

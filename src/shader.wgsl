@@ -1623,14 +1623,20 @@ struct SmokeOut {
     @location(2) color: vec3f,
     @location(3) grain: vec2f,  // where in the noise this is
     @location(4) @interpolate(flat) thick: f32,
+    // of a flame, half its width in metres and a number of its own; 0 for a puff
+    @location(5) @interpolate(flat) flame: vec2f,
 }
 
-// One puff: a sheet turned to the eye, as `Batch::puff` tells it.
+// One puff: a sheet turned to the eye, as `Batch::puff` tells it. Or one flame (fire.rs), told the same way
+// with its foot as the place and its heat as the thickness.
 @vertex
 fn vs_smoke(in: In) -> SmokeOut {
     let at = in.m3.xyz;
     let size = length(in.m0.xyz);
     let own = length(in.m2.xyz) / size - 1.0;
+    if in.uv.x > 0.5 {
+        return flame_sheet(in, at, size, own);
+    }
     let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)) + vec3f(1e-6, 0.0, 0.0));
     let up = normalize(cross(right, at - frame.eye.xyz));
     var out: SmokeOut;
@@ -1646,8 +1652,66 @@ fn vs_smoke(in: In) -> SmokeOut {
     return out;
 }
 
+fn flame_sheet(in: In, at: vec3f, size: f32, own: f32) -> SmokeOut {
+    let heat = length(in.m1.xyz) / size;
+    let to = at - frame.eye.xyz;
+    let far = max(length(to), 1e-3);
+    let right = normalize(cross(to, vec3f(0.0, 1.0, 0.0)) + vec3f(1e-6, 0.0, 0.0));
+    // it stands, and from above leans back enough to be seen
+    let up = normalize(vec3f(0.0, 1.4, 0.0) + normalize(cross(right, to)));
+    var out: SmokeOut;
+    out.pos = at + right * in.pos.x * size + up * (in.pos.y * 0.5 + 0.5) * size * (1.7 + 1.4 * heat);
+    // a little nearer than it is, so that what burns does not cut it in two
+    let near = out.pos + (frame.eye.xyz - out.pos) * min(0.35 * size / far, 0.3);
+    out.clip = frame.view_proj * vec4f(near, 1.0);
+    out.across = in.pos.xy;
+    out.color = in.color;
+    out.flame = vec2f(size, own);
+    out.thick = heat * smoothstep(0.2, 1.2, far / (size * 2.0 + 0.15));
+    return out;
+}
+
+// A flame as it is at `x` across it, -1 to 1, and `y` up it, 0 to 1: noise that rises through a standing tongue
+// tears it, the more the larger it is, and that of a candle only leans.
+fn fs_flame(in: SmokeOut) -> Targets {
+    let x = in.across.x;
+    let y = in.across.y * 0.5 + 0.5;
+    let heat = in.thick;
+    let own = in.flame.y;
+    let wild = smoothstep(0.025, 0.12, in.flame.x);
+    // (large ones flicker slower)
+    let rise = frame.sun.w * 1.5 / sqrt(max(in.flame.x, 0.12)) + own * 31.0;
+    let q = vec2f(x * 1.7 + own * 97.0, y * 2.6 - rise);
+    let big = noise(q);
+    let small = noise(vec2f(q.x * 2.3 + 7.0, q.y * 2.2 - rise * 0.7));
+    let torn = big * 0.45 + small * 0.35 + noise(vec2f(q.x * 5.1 + 3.0, q.y * 3.6 - rise * 1.4)) * 0.2 - 0.5;
+    let lean = (big - 0.5) * 1.3 * wild * y + 0.12 * (1.0 - wild) * sin(frame.sun.w * 5.3 + own * 9.0) * y * y;
+    let half = 0.78 * sqrt(smoothstep(-0.1, 0.25, y)) * pow(1.0 - y, 0.7);
+    let edge = 1.0 - smoothstep(0.85, 1.0, abs(x));
+    var f = (1.0 - abs(x + lean) / max(half, 0.02)) * 1.15 + torn * (1.3 + 2.2 * y) * wild - 0.3 * y * wild;
+    f = clamp(f, 0.0, 1.2) * smoothstep(0.0, 0.05 + 0.13 * wild, y + 0.08 * wild * (small - 0.3)) * edge * (1.0 - smoothstep(0.8, 1.0, y));
+    let body = smoothstep(0.0, 0.62, f) * min(heat * 1.7, 1.0);
+    let hot = clamp(f * 0.95 - y * 0.5 + torn * 1.1 * wild - (1.0 - heat) * 0.45, 0.0, 1.0);
+    let color = mix(mix(vec3f(0.55, 0.05, 0.004), vec3f(1.5, 0.3, 0.02), smoothstep(0.0, 0.4, hot)), vec3f(2.3, 0.85, 0.11), smoothstep(0.35, 1.05, hot));
+    // the air about it glows
+    let rim = max(abs(x), abs(in.across.y));
+    let halo = exp(-(x * x * 4.0 + (y - 0.35) * (y - 0.35) * 9.0)) * (1.0 - rim * rim * rim * rim) * 0.1 * heat;
+    if body + halo <= 0.004 {
+        discard;
+    }
+    var out: Targets;
+    // it hides the less of what is behind it the thinner it is, and adds its own light to that
+    let light = hazed(drowned(toned(color), in.pos), in.pos) * body + toned(vec3f(1.2, 0.4, 0.06)) * halo;
+    out.color = vec4f(light, body * (0.35 + 0.45 * smoothstep(0.1, 0.7, hot)));
+    out.id = 0u;
+    return out;
+}
+
 @fragment
 fn fs_smoke(in: SmokeOut) -> Targets {
+    if in.flame.x > 0.0 {
+        return fs_flame(in);
+    }
     let wisps = noise(in.grain) * 0.65 + noise(in.grain * 2.7) * 0.35;
     // ragged and uneven, thickest in the middle, and gone before the sheet's edge
     let middle = length(in.across);

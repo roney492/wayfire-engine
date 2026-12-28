@@ -3137,7 +3137,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs) ...
+    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3187,6 +3187,7 @@ impl World {
         }
         match axis {
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
+            "trunk_in" => return self.trunk_in_walls(thing),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
             "open" => return self.opened(thing),
             "drops" => return self.sprays.iter().find(|s| s.name == thing).map(|s| s.live as f32),

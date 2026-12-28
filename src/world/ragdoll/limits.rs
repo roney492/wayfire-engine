@@ -63,6 +63,8 @@ pub(in crate::world) struct Limits {
     swung: HashMap<String, (u64, [f32; 2], Option<[f32; 2]>)>,
     /// And how each of their arms gave way to the rest of them, the same.
     off: HashMap<String, (u64, [Given; 2], Option<[Given; 2]>)>,
+    /// And how each leans back from a wall, and how far off it they are drawn, the same.
+    pub(in crate::world) leant: HashMap<String, (u64, (Quat, Vec3), Option<(Quat, Vec3)>)>,
     /// Whether a pose may ask for anything: `World::limit_poses`.
     free: bool,
 }

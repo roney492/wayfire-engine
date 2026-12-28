@@ -276,7 +276,7 @@ impl World {
     /// How near the skin of any part of `one` whose name has `part` in it comes to the skin of `other`,
     /// as they are drawn now. None if that is 30 cm or more.
     pub fn skins_off(&self, one: &str, part: &str, other: &str) -> Option<f32> {
-        let (one, other) = (Drawn::of(self, one, false)?, Drawn::of(self, other, false)?);
+        let (one, other) = (Drawn::of(self, one, "")?, Drawn::of(self, other, "")?);
         let mine = one.at.iter().zip(&one.parts).filter(|&(_, &k)| one.names[k].contains(part));
         let near = mine.fold(FAR, |near, (&p, _)| other.nearest(p, near).map_or(near, |n| n.1));
         (near < FAR).then_some(near)
@@ -298,11 +298,11 @@ impl World {
         };
         match how {
             "in" => {
-                Drawn::of(self, one, false).and(Drawn::of(self, other, false))?;
+                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
                 Some(self.skins_in(one, other).iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))
             }
             "off" => {
-                Drawn::of(self, one, false).and(Drawn::of(self, other, false))?;
+                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
                 Some(self.skins_off(one, part, other).unwrap_or(FAR))
             }
             _ => None,
@@ -375,7 +375,7 @@ mod tests {
             world.add_static(name, skin.mesh, Mat4::IDENTITY, None);
             skin.bend(&mut world, name, &vec![Mat4::IDENTITY; count]);
         }
-        let drawn = |world: &World| Drawn::of(world, "anna", false).expect("she is there");
+        let drawn = |world: &World| Drawn::of(world, "anna", "").expect("she is there");
         let first = drawn(&world);
         assert!(Rc::ptr_eq(&first, &drawn(&world)), "she has not moved");
         world.place_thing("ben", Mat4::from_translation(Vec3::X * 1.02));

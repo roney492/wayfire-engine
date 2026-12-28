@@ -97,7 +97,7 @@ impl Mesh {
     /// as the mesh was made and the bone that pulls it most.
     pub fn part(&self, keep: impl Fn(&Vertex, usize) -> bool) -> Mesh {
         let mut made = Mesh::new(Vec::new(), Vec::new(), self.material);
-        (made.hair, made.cloth) = (self.hair, self.cloth);
+        (made.hair, made.tail, made.cloth) = (self.hair, self.tail.clone(), self.cloth);
         let at: Vec<Option<u32>> = (self.vertices.iter().zip(&self.pulled))
             .map(|(v, pulled)| {
                 let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);
@@ -113,6 +113,7 @@ impl Mesh {
                 made.indices.extend([a, b, c]);
             }
         }
+        made.strands = self.strands.as_ref().map(|s| s.of(|i| at.get(i).copied().flatten().map(|_| [1.0; 3])).into());
         made
     }
 }

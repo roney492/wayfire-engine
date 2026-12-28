@@ -26,7 +26,7 @@ text script with no window and answers in text.
 - `src/relief.rs` relief worked out from a picture's colours, made steeper, or laid on a mesh that has only colours
 - `src/hud.rs`, `src/hud.wgsl` the game's text, rectangles and pictures; `src/font/` the font and its licence
 - `src/garment.rs` clothes over a character, cut from its own mesh
-- `src/hair.rs` a character's hair, found by its colour and swung by one spring to a head
+- `src/hair.rs` a character's hair, found by its colour, and the eyes in a face; `src/tail.rs` a tail of it that swings; `src/strands.rs`, `src/strands.wgsl` the hairs drawn over it
 - `src/weather.rs` rain, snow, cloud, wet ground and wet clothes; `src/water.rs` water, its rings and spray
 - `src/day.rs` sun, moon and sky by the hour; `src/ways.rs` path finding
 - `src/sound.rs` sounds by name: written down for scripts, played by the window

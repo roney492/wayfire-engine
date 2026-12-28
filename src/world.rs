@@ -144,6 +144,9 @@ pub struct Mesh {
     pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
     /// How its hair swings, and its hem and sleeves, as `loose` found them.
     pub(crate) hair: Option<crate::loose::Swing>,
+    /// And the tail it is tied in, and the hairs over all of it, that `tail` and `strands` made.
+    pub(crate) tail: Option<Rc<crate::tail::Tail>>,
+    pub(crate) strands: Option<Rc<crate::strands::Strands>>,
     pub(crate) cloth: [Option<crate::loose::Swing>; crate::loose::CLOTHS],
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.
@@ -170,7 +173,8 @@ pub(crate) struct Wave {
 pub(crate) struct Pulled {
     pub(crate) bones: [u16; 4],
     pub(crate) weights: [f32; 4],
-    /// How much of the swing of its thing's hair it takes: 0 for what is not hair. Below nothing it is of
+    /// How much of the swing of its thing's hair it takes: 0 for what is not hair, and for a tail
+    /// 2 and how many links down it is. Below nothing it is of
     /// a piece of clothing that swings: its number, and past the point how much it does.
     pub(crate) hair: f32,
 }
@@ -186,7 +190,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -958,6 +962,10 @@ pub(crate) struct Material {
     pub(crate) shine_map: Option<Picture>,
     /// Colours that scale `surface.glow`.
     pub(crate) glow_map: Option<Picture>,
+    /// The colours of a face and its hair that are painted on it, as they are seen.
+    pub(crate) tints: Option<[Vec3; 2]>,
+    /// The eyes of that face, as `Skin::set_eyes` found them on the picture and the shader takes them.
+    pub(crate) eyes: Option<[[f32; 4]; 3]>,
 }
 
 /// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
@@ -1306,6 +1314,9 @@ impl World {
             surface: of.surface,
             shine_map: of.shine_map.as_ref().map(|s| painted(s, MOST, shine)),
             glow_map: of.glow_map.clone(),
+            tints: of.tints,
+            // (they may be shut on it)
+            eyes: None,
         };
         self.materials.push(copy);
         count
@@ -1318,7 +1329,7 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
-        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None, tints: None, eyes: None });
         self.materials.len() - 1
     }
 
@@ -3562,6 +3573,7 @@ impl World {
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
             "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.hair().length()),
+            "tail" => return found.filter(|&i| self.meshes[self.things[i].mesh].tail.is_some()).map(|i| self.things[i].sway.tail()),
             "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
             "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),

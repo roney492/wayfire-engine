@@ -75,6 +75,8 @@ struct Shape {
     flesh: Vec<Vec3>,
     /// Points of each finger's skin, thumb first.
     dots: [Vec<Dot>; 5],
+    /// The same, one to every few millimetres.
+    few: [Vec<Dot>; 5],
 }
 
 /// A vertex of a finger's skin.
@@ -377,7 +379,12 @@ impl Skin {
             facing.extend(found.into_values().map(|(_, dot)| dot));
             facing
         });
-        Some(Shape { along, across, palm, joints, thick, hinge, bent, fan, turns, flesh, dots })
+        let few = std::array::from_fn(|f| {
+            let mut seen = std::collections::HashSet::new();
+            let all: &[Vec<Dot>; 5] = &dots;
+            all[f].iter().filter(|d| seen.insert((d.at / 0.009).to_array().map(|x| x.floor() as i32))).copied().collect()
+        });
+        Some(Shape { along, across, palm, joints, thick, hinge, bent, fan, turns, flesh, dots, few })
     }
 
     /// Where the middle of a thing `radius` thick lies when this hand holds it across its palm,
@@ -585,6 +592,28 @@ impl Skin {
             }
             _ => shape.thumb_turn(i - 12, pose.thumb.map(f32::to_radians), pose.roll.to_radians()),
         })
+    }
+
+    /// Points of the skin of a palm, from the wrist as the model stands.
+    pub(crate) fn palm_flesh(&self, side: usize) -> Option<&[Vec3]> {
+        Some(&self.shape(side)?.flesh)
+    }
+
+    /// Where points of the skin of a finger are, the thumb first, with the hand in a pose and its bone
+    /// moved so.
+    pub(crate) fn finger_skin(&self, side: usize, f: usize, pose: &HandPose, hand: Mat4) -> Vec<Vec3> {
+        let (Some(shape), Some(bones)) = (self.shape(side), self.hand_bones(side)) else { return Vec::new() };
+        let turns = self.hand_turns(side, pose);
+        let first = if f == 0 { 12 } else { (f - 1) * 3 };
+        let mut above = Mat4::IDENTITY;
+        let by: [Mat4; 3] = std::array::from_fn(|k| {
+            let joint = shape.joints[f][k];
+            above = above * Mat4::from_translation(joint) * Mat4::from_quat(turns[first + k]) * Mat4::from_translation(-joint);
+            above
+        });
+        let onto = hand * Mat4::from_translation(self.bones[bones.hand].rest);
+        let place = |dot: &Dot| onto.transform_point3((0..3).fold(dot.at * dot.weights[0], |p, k| p + by[k].transform_point3(dot.at) * dot.weights[k + 1]));
+        shape.few[f].iter().map(place).collect()
     }
 
     /// Set the moves of a hand's finger bones for a pose, from the move of the hand bone.

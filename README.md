@@ -364,6 +364,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `set_open(name, true)`, `opened(name)`, `container_ahead("player")`, `put_in("player", name)`, `take_out("player", name)`, `stow(name, "hammer")`, `contents(name)` | open and shut it, put what is held inside and take it out again; what is inside rides with the drawer |
 | `containers_state()`, `set_containers_state(&state)` | how far each stands open and what is in it, as one string for a save |
 | `one_handed("hammer", hold, head, face)`, `strike("player")`, `hand_grip("player")` | a tool held in one hand and swung: it knocks walkers, sends loose things and dents the rest |
+| `carry_at("torch", hand, up)` | how a one-handed thing is carried otherwise than a hammer: a torch held up, a can hung from its handle; said again each step, it moves in the hand |
 | `add_ladder("ladder", at, long)`, `on_ladder("player")`, `rungs("player")` | a ladder: carried on edge, put down leaning on a wall or lying, climbed up and down and stepped off onto a roof |
 | `put_down("player")`, `throw_held("player")`, `let_go("player")` | set it down upright where there is room (on the table or shelf the player looks down at), throw it (the heavier the less far: `throw_energy`), or drop it |
 | `holding("player")`, `grips("player")`, `put_place("player")` | what is held, where the two hands go on it, and where it would be set down: save it as being there |
@@ -384,6 +385,9 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `camera.yaw`, `.pitch`, `.distance`, `.height` | turn the camera behind the player, and set how far back and high it is |
 | `camera.fixed = Some((eye, target))` | take the camera over; `None` follows the player again |
 | `hour = Some(9.0)`, `day_seconds = 600.0` | the sun, moon, sky and lamps follow the hour; a day passes in that many seconds |
+| `darkness = 0.8` | nights darker than one can well see in, but for the moon: 0, as at the start, to 1 |
+| `set_fire("camp", Fire::at(at, size, heat))`, `set_firelight("camp", Some(lamp))` | flames, smoke and a light that wavers, from a candle to a burning shed; the light may be your own `Lamp`, which goes out with the fire |
+| `set_thing_mesh("crate", mesh)`, `thing_mesh("crate")` | draw a thing as another mesh of its size, such as a `Mesh::dyed` of it, scorched |
 | `skip_to(7.0)`, `skipping()` | sleep or wait: the screen goes dark, the clock is turned while it is, and it lifts |
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 16128 bones in all |

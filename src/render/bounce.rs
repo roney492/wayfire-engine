@@ -35,6 +35,8 @@ const TURN: [usize; 2] = [192, 48];
 const STRIDE: usize = 2657;
 /// As many probes as are worked out at a time.
 const CHUNK: usize = 1024;
+/// As many new probes as a frame works out as the camera goes; past that it is somewhere else.
+const MOST_NEW: usize = 3 * CHUNK;
 /// Times round all of the probes for a still picture, and for a camera that is suddenly elsewhere:
 /// each carries light one wall on.
 const ROUNDS: [usize; 2] = [8, 3];
@@ -302,15 +304,15 @@ fn turn(was: [IVec3; 2], now: [IVec3; 2], frame: u64) -> Option<Vec<u32>> {
             }
         }
     }
-    // more than one go is too much for a frame to do unseen
-    if asked.len() > CHUNK {
+    // a step of both grids at once, up a hill, is two goes and is no reason to work out all there is
+    if asked.len() > MOST_NEW {
         return None;
     }
     for (k, count) in TURN.into_iter().enumerate() {
         let from = frame as usize * count;
         asked.extend((from..from + count).map(|i| ((i * STRIDE) % PROBE_COUNT + k * PROBE_COUNT) as u32));
     }
-    asked.truncate(CHUNK);
+    asked.truncate(MOST_NEW);
     Some(asked)
 }
 
@@ -396,7 +398,7 @@ impl Renderer {
                 self.queue.write_buffer(&store.asked, 0, bytemuck::cast_slice(&asked));
                 // a flash of lightning is not taken in: `bounced` adds it
                 if world.weather.flash <= 0.0 || self.bounce.first != Some(first) {
-                    self.bounce.goes.push((0, asked.len() as u32));
+                    self.bounce.goes.extend((0..asked.len()).step_by(CHUNK).map(|at| (at as u32, CHUNK.min(asked.len() - at) as u32)));
                 }
             }
             None => {
@@ -659,6 +661,9 @@ mod tests {
         let left: std::collections::BTreeSet<u32> =
             (0..PROBES.y * PROBES.z).map(|i| number(0, at[0] + IVec3::new(0, i % PROBES.y, i / PROBES.y))).collect();
         assert_eq!(left, anew.into_iter().collect());
+        // up a hill both grids go a step at once, and the frame does those and no more
+        let up = turn(at, at.map(|a| a + IVec3::Y), 5).expect("near");
+        assert_eq!((up.iter().filter(|&&n| n & ANEW != 0).count(), up.len()), (2 * 24 * 24, 2 * 24 * 24 + TURN[0] + TURN[1]));
         assert!(turn(at, [at[0] + IVec3::X * 40, at[1]], 5).is_none(), "somewhere else altogether");
         // everyone has a turn
         let rounds = PROBE_COUNT.div_ceil(TURN[1]) as u64;

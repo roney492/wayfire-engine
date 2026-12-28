@@ -1605,7 +1605,7 @@ impl Renderer {
         let weather = &world.weather;
         // an eye under the water sees none of it fall
         let drops = if world.eye_under() { [0; 3] } else { weather.drops() };
-        let day = world.hour.map(|hour| crate::day::at_hour(hour).under(weather));
+        let day = world.hour.map(|hour| crate::day::at_hour(hour).darker(world.darkness).under(weather));
         let night = day.as_ref().map_or(0.0, |d| d.night);
         // under heavy cloud lamps are lit before the night
         let dark = night.max(weather.gloom.clamp(0.0, 1.0) * 0.7);

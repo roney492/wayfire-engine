@@ -376,6 +376,43 @@ impl World {
         None
     }
 
+    /// How a part of one drawn body lies against another's, by every vertex of both as they are posed
+    /// now: how deep the deepest of it is inside the other's skin, and how far off the nearest of it
+    /// is, 0 once it touches. `parts` and `of` say which parts, by any of the words in their names.
+    /// None when either is not there. It is many times the work of `keep_clear`: for checks.
+    pub fn skin_against(&self, who: &str, parts: &[&str], other: &str, of: &[&str]) -> Option<(f32, f32)> {
+        let drawn = |name: &str, words: &[&str]| {
+            let thing = self.things.iter().position(|t| t.name == name && !t.bones.is_empty())?;
+            let mesh = &self.meshes[self.things[thing].mesh];
+            let of = mesh.parts.iter().filter(|p| words.iter().any(|w| p.name.contains(w)));
+            let vertices: std::collections::BTreeSet<u32> = of.flat_map(|p| p.vertices.iter().copied()).collect();
+            let skin = skinned(self, thing, vertices.into_iter());
+            (!skin.is_empty()).then_some(skin)
+        };
+        let (mine, theirs) = (drawn(who, parts)?, drawn(other, of)?);
+        // by cells, so that each looks only at what is by it
+        const CELL: f32 = 0.06;
+        let cell = |p: Vec3| (p / CELL).to_array().map(|x| x.floor() as i32);
+        let mut cells: HashMap<[i32; 3], Vec<(Vec3, Vec3)>> = HashMap::new();
+        for &v in &theirs {
+            cells.entry(cell(v.0)).or_default().push(v);
+        }
+        let (mut deep, mut off) = (0.0f32, f32::MAX);
+        for (p, _) in mine {
+            let [x, y, z] = cell(p);
+            let near = (0..27).filter_map(|i| cells.get(&[x + i % 3 - 1, y + i / 3 % 3 - 1, z + i / 9 - 1])).flatten();
+            let Some(&(on, out)) = near.min_by(|a, b| a.0.distance_squared(p).total_cmp(&b.0.distance_squared(p))) else { continue };
+            // behind the skin there, and more behind it than beside it
+            let (far, under) = (on.distance(p), (on - p).dot(out));
+            if under > 0.5 * far {
+                (deep, off) = (deep.max(under), 0.0);
+            } else {
+                off = off.min(far);
+            }
+        }
+        Some((deep, off))
+    }
+
     /// Where `things`, drawn together at `at` and had by `holder`, can be without being in anything:
     /// the move in the world to give them, and whatever goes with them, the one that changes least.
     /// What is in the hands is drawn back, its far end (from `pivot`, where it is gripped) raised,

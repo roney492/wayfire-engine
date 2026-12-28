@@ -29,11 +29,13 @@ pub(super) struct Grip {
     head: Vec3,
     /// The way the striking side of the head faces.
     face: Vec3,
+    /// How it is carried when nothing is done with it.
+    rest: Key,
 }
 
 /// Where the hand is for one standing at the origin facing +Z (+X to their left), and how far the
 /// haft is turned up from pointing ahead.
-type Key = (Vec3, f32);
+pub(super) type Key = (Vec3, f32);
 const REST: Key = (Vec3::new(-0.27, 0.95, 0.2), 1.2);
 const DRAWN: Key = (Vec3::new(-0.3, 1.5, -0.02), 2.3);
 const STRUCK: Key = (Vec3::new(-0.18, 1.15, 0.5), -0.15);
@@ -43,22 +45,26 @@ fn blend(a: Key, b: Key, s: f32) -> Key {
     (a.0.lerp(b.0, s), a.1 + (b.1 - a.1) * s)
 }
 
-/// The hand and haft `t` seconds into a swing aimed `aim` up or down.
-fn swung_to(t: f32, aim: f32) -> Key {
+/// The hand and haft `t` seconds into a swing aimed `aim` up or down, of a thing carried at `rest`.
+fn swung_to(t: f32, aim: f32, rest: Key) -> Key {
     let s = t / SWING_TIME;
     let struck = (STRUCK.0 + Vec3::Y * aim * 0.6, STRUCK.1 + aim);
     let ease = |x: f32| x * x * (3.0 - 2.0 * x);
     if s < BACK {
-        blend(REST, DRAWN, ease(s / BACK))
+        blend(rest, DRAWN, ease(s / BACK))
     } else if s < THROUGH {
         // faster as it goes
         blend(DRAWN, struck, ((s - BACK) / (THROUGH - BACK)).powi(2))
     } else {
-        blend(struck, REST, ease(((s - THROUGH) / (1.0 - THROUGH)).clamp(0.0, 1.0)))
+        blend(struck, rest, ease(((s - THROUGH) / (1.0 - THROUGH)).clamp(0.0, 1.0)))
     }
 }
 
 impl Grip {
+    pub(super) fn carry_at(&mut self, rest: Key) {
+        self.rest = rest;
+    }
+
     /// Where the thing is in the hand of one at `feet` facing `face`, the hand and haft at `key`.
     fn pose(&self, feet: Vec3, face: f32, key: Key) -> Pose {
         let turn = Quat::from_rotation_y(face);
@@ -74,7 +80,7 @@ impl Grip {
     }
 
     pub(super) fn at_rest(&self, feet: Vec3, face: f32) -> Pose {
-        self.pose(feet, face, REST)
+        self.pose(feet, face, self.rest)
     }
 
     /// `k` of the way through letting fly: drawn back and brought forward, as a swing is.
@@ -88,12 +94,12 @@ impl Grip {
     }
 
     pub(super) fn swinging(&self, feet: Vec3, face: f32, t: f32, aim: f32) -> Pose {
-        self.pose(feet, face, swung_to(t, aim))
+        self.pose(feet, face, swung_to(t, aim, self.rest))
     }
 
     /// From where a blow landed, `hit` seconds into the swing, back to rest.
     pub(super) fn recoil(&self, feet: Vec3, face: f32, hit: f32, aim: f32, s: f32) -> Pose {
-        self.pose(feet, face, blend(swung_to(hit, aim), REST, s))
+        self.pose(feet, face, blend(swung_to(hit, aim, self.rest), self.rest, s))
     }
 
     pub(super) fn ends(&self, at: Pose) -> (Vec3, Vec3) {
@@ -112,8 +118,20 @@ impl World {
     /// Make a loose thing a tool for one hand: in its own frame the hand closes at `hold`, it strikes
     /// with `head`, and the striking side of the head faces `face`.
     pub fn one_handed(&mut self, name: &str, hold: Vec3, head: Vec3, face: Vec3) {
-        self.hands.tools.insert(name.into(), Grip { hold, head, face });
+        self.hands.tools.insert(name.into(), Grip { hold, head, face, rest: REST });
         self.can_pick_up(name);
+    }
+
+    /// Carry a one-handed thing otherwise than a hammer: the hand at `hand`, told from the feet of one facing
+    /// +Z (+X to their left), and the head `up` radians over straight ahead of it. A torch is held up and out, a
+    /// can hangs from its handle and is tipped to pour. Said again each step, it moves in the hand.
+    pub fn carry_at(&mut self, name: &str, hand: Vec3, up: f32) {
+        let rest = (hand, up);
+        match self.hands.tools.get_mut(name) {
+            Some(grip) => grip.carry_at(rest),
+            None => return self.unknown("carry_at", name),
+        }
+        self.hands.held.iter_mut().for_each(|h| h.carry_at(name, rest));
     }
 
     /// The first thing met going from `from` to `to`, not counting `who` and what they hold.
@@ -268,6 +286,20 @@ mod tests {
                       expect dents 0\nMouseLeft 1\nwait 60\nexpect post.struck 1\nexpect blows 1\nexpect dents 1\n\
                       expect holding 1\nexpect clips 0";
         assert_eq!(run_script(yard(), script), 0);
+    }
+
+    #[test]
+    fn a_thing_is_carried_as_it_is_told_to_be() {
+        let mut world = yard();
+        world.on_step(|w| match w.frame {
+            2 => w.carry_at("hammer", Vec3::new(-0.3, 1.2, 0.4), 1.5),
+            120 => w.carry_at("hammer", Vec3::new(-0.3, 0.8, 0.1), 0.0),
+            _ => {}
+        });
+        // held up high, then level at the side: its middle is 12 cm on from the hand
+        let script = "wait 30\nKeyF 1\nwait 60\nexpect holding 1\nexpect hammer.y > 1.3\nwait 60\n\
+                      expect hammer.y < 0.85\nexpect hammer.y > 0.75\nexpect clips 0";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

@@ -496,6 +496,8 @@ struct Walker {
     climb: Option<Climb>,
     /// Seconds before one who has let go can take hold again, and the way they pushed off.
     loose: (f32, Vec3),
+    /// For this step, how fast they come down at the most and what they are carried along by, off the ground.
+    borne: Option<(f32, Vec3)>,
     /// A stagger under way: seconds into it, how many it takes, and the metres it carries them.
     stagger: (f32, f32, Vec3),
     /// Struck or shoved, and not gone anywhere of their own accord since: src/world/walls.rs.
@@ -897,6 +899,9 @@ pub struct World {
     pub hour: Option<f32>,
     /// Seconds a whole day takes to pass; 0, as at the start, holds the hour still.
     pub day_seconds: f32,
+    /// How dark nights are: 0, as at the start, is a night one can see one's way in, and at 1 one wants a
+    /// lamp wherever the moon does not reach.
+    pub darkness: f32,
     /// The frames gone of a skip to another hour, and the hour.
     skip: Option<(u32, f32)>,
     /// Rain, cloud and what they leave behind; none, as at the start. The game sets it, each step if
@@ -1680,7 +1685,7 @@ impl World {
             swung: Vec::new(),
             climbing: None,
             climb: None,
-            loose: (0.0, Vec3::ZERO),
+            loose: (0.0, Vec3::ZERO), borne: None,
             stagger: (0.0, 0.0, Vec3::ZERO),
             reels: false,
             tumble: None,
@@ -1736,6 +1741,26 @@ impl World {
         if let Some(thing) = self.walker_thing(name) {
             thing.mesh = mesh;
         }
+    }
+
+    /// Draw a thing as another mesh of about the size of its own, as one scorched or painted: a `Mesh::dyed` of
+    /// it. What is solid of it stays as it was. Gives the mesh it had.
+    pub fn set_thing_mesh(&mut self, name: &str, mesh: usize) -> Option<usize> {
+        let count = self.meshes.len();
+        if mesh >= count {
+            self.mistake(format!("set_thing_mesh: there is no mesh {mesh}, of {count}"));
+            return None;
+        }
+        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else {
+            self.unknown("set_thing_mesh", name);
+            return None;
+        };
+        Some(std::mem::replace(&mut thing.mesh, mesh))
+    }
+
+    /// The mesh the thing of this name is drawn as.
+    pub fn thing_mesh(&self, name: &str) -> Option<usize> {
+        self.things.iter().find(|t| t.name == name).map(|t| t.mesh)
     }
 
     /// `at` is where the model is drawn in the world.
@@ -1968,6 +1993,35 @@ impl World {
         }
         let (_, turned, at) = thing.local.to_scale_rotation_translation();
         Some(*body.position() * Pose::from_parts(at, turned))
+    }
+
+    /// How a loose thing is moving: metres a second, and radians a second about each axis of the world.
+    pub fn thing_motion(&self, name: &str) -> Option<(Vec3, Vec3)> {
+        let body = &self.physics.bodies[self.things.iter().find(|t| t.name == name)?.body];
+        body.is_dynamic().then(|| (body.linvel(), body.angvel()))
+    }
+
+    /// Set a loose thing moving so, whatever it weighs. Said each step it is flown or driven: what it meets
+    /// still stops it, and `thing_motion` a step later tells by how much. (What it is told is before gravity.)
+    pub fn set_thing_motion(&mut self, name: &str, going: Vec3, turning: Vec3) -> bool {
+        let Some(body) = self.things.iter().find(|t| t.name == name).map(|t| t.body) else { return false };
+        let body = &mut self.physics.bodies[body];
+        if !body.is_dynamic() || !going.is_finite() || !turning.is_finite() {
+            return false;
+        }
+        body.set_linvel(going, true);
+        body.set_angvel(turning, true);
+        true
+    }
+
+    /// A walker in the air is borne up this step: they come down at `sinks` metres a second at the most, and
+    /// are carried `along` at so many, as by a parachute or the way they were going when they jumped. Say it
+    /// each step it lasts; on the ground it does nothing, and all else about how they move is as ever.
+    pub fn bear_up(&mut self, name: &str, sinks: f32, along: Vec3) {
+        let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else { return self.unknown("bear_up", name) };
+        if sinks.is_finite() && along.is_finite() {
+            w.borne = Some((sinks.max(0.0), along));
+        }
     }
 
     /// Put the thing of this name somewhere else: the origin of its mesh goes to `to`, turned as
@@ -2652,9 +2706,10 @@ impl World {
         let load = self.load(&self.walkers[i].name);
         let [walk, run, leap] = Self::laden(self.walkers[i].speeds, load.map(|l| l.1));
         // knocked, or pushed off a face: carried that way for a moment
+        let borne = self.walkers[i].borne.take().filter(|_| !self.walkers[i].grounded);
         let push = match stopped {
             true => Vec3::ZERO,
-            false => (if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO }) + self.staggers(i),
+            false => (if self.walkers[i].loose.0 > 0.0 { self.walkers[i].loose.1 } else { Vec3::ZERO }) + self.staggers(i) + borne.map_or(Vec3::ZERO, |b| b.1.with_y(0.0)),
         };
         let (beside, step) = self.beside(i, (wish * if order.run { run } else { walk } * drag + push) * DT);
         let (inside, ease) = self.inside(i);
@@ -2670,6 +2725,10 @@ impl World {
             w.fall = leap;
         }
         w.fall = if climbed.is_some() { 0.0 } else { w.fall - 9.81 * DT };
+        if let Some((sinks, _)) = borne {
+            // (slowed as cloth that fills slows them, not stopped dead)
+            w.fall = w.fall.max((-sinks).min(w.fall + 45.0 * DT));
+        }
         let mut controller = w.controller;
         if hanging {
             (controller.max_slope_climb_angle, controller.min_slope_slide_angle) = (0.0, 0.0);
@@ -3140,6 +3199,9 @@ impl World {
         print.floats(&target.to_array());
         print.floats(&[self.camera.yaw, self.camera.pitch]);
         print.add(self.hour.map_or(u64::MAX, |hour| hour.to_bits() as u64));
+        if self.darkness != 0.0 {
+            print.floats(&[self.darkness]);
+        }
         // only what there is of it, so that dry weather leaves the fingerprint as it was
         let wind = if self.weather.rain + self.weather.snow > 0.0 { self.weather.wind } else { Vec2::ZERO };
         let weather = crate::Weather { wind, ..self.weather };
@@ -4030,6 +4092,7 @@ mod tests {
             ("a taken camera", |w| w.camera.fixed = Some((Vec3::ONE, Vec3::ZERO))),
             ("hour", |w| w.hour = Some(2.0)),
             ("the weather", |w| w.weather.rain = 0.5),
+            ("a darker night", |w| w.darkness = 0.5),
             ("wet clothes", |w| w.set_worn("post", crate::Worn { soak: 0.5, ..Default::default() })),
             ("facing", |w| w.walkers[0].facing = 1.0),
             ("a model placed", |w| w.place_thing("post", Mat4::from_translation(Vec3::ONE))),
@@ -4056,6 +4119,63 @@ mod tests {
             assert!(!seen.contains(&now), "{what} is not told apart");
             seen.push(now);
         }
+    }
+
+    #[test]
+    fn a_thing_flies_as_it_is_told_until_something_stops_it() {
+        let mut world = flat();
+        world.add_box("kite", Vec3::Y * 5.0, Vec3::splat(0.5), [1.0; 3], true);
+        world.add_box("wall", Vec3::new(0.0, 5.0, 6.0), Vec3::new(3.0, 5.0, 0.5), [1.0; 3], false);
+        let up = Vec3::Y * 9.81 * DT;
+        let fly = |world: &mut World, steps: usize| {
+            for _ in 0..steps {
+                assert!(world.set_thing_motion("kite", Vec3::Z * 3.0 + up, Vec3::ZERO));
+                world.step(&Default::default());
+            }
+            (world.thing_pose("kite").unwrap().translation, world.thing_motion("kite").unwrap().0)
+        };
+        let (at, going) = fly(&mut world, 60);
+        assert!((at - Vec3::new(0.0, 5.0, 3.0)).length() < 0.1 && (going.z - 3.0).abs() < 0.01, "{at} {going}");
+        let (at, going) = fly(&mut world, 120);
+        assert!(at.z < 5.1 && going.z < 0.5, "stopped by the wall: {at} {going}");
+        assert!(!world.set_thing_motion("wall", Vec3::X, Vec3::ZERO) && world.thing_motion("wall").is_none());
+    }
+
+    #[test]
+    fn one_who_is_borne_up_comes_down_slowly_and_along() {
+        let down = |borne: bool| {
+            let mut world = flat();
+            world.add_player(Vec3::Y * 30.0, 0.0);
+            for step in 1.. {
+                if borne && step > 60 {
+                    world.bear_up("player", 4.0, Vec3::X * 2.0);
+                }
+                world.step(&Default::default());
+                let m = world.player_motion().unwrap();
+                if m.grounded || step > 2000 {
+                    return (step, m.feet);
+                }
+            }
+            unreachable!()
+        };
+        let (fell, _) = down(false);
+        let (steps, at) = down(true);
+        assert!(fell < 160, "a fall of thirty metres takes {fell} steps");
+        // five metres of it before, then four a second
+        assert!((350..450).contains(&steps) && (at.x - (steps - 60) as f32 * DT * 2.0).abs() < 0.3, "{steps} steps, to {at}");
+    }
+
+    #[test]
+    fn a_thing_is_drawn_as_another_mesh_and_stays_where_it_is() {
+        let mut world = flat();
+        world.add_box("crate", Vec3::Y * 0.5, Vec3::splat(0.5), [1.0; 3], true);
+        let had = world.thing_mesh("crate").unwrap();
+        let black = world.mesh(had).dyed(|_, _| [0.0; 3]);
+        let black = world.add_mesh(black);
+        assert_eq!(world.set_thing_mesh("crate", black), Some(had));
+        assert_eq!((world.thing_mesh("crate"), world.set_thing_mesh("crate", 999)), (Some(black), None));
+        assert_eq!(world.thing_pose("crate").unwrap().translation, Vec3::Y * 0.5);
+        assert_eq!(world.thing_mesh("nobody"), None);
     }
 
     #[test]

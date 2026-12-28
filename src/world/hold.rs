@@ -37,7 +37,7 @@ const STRIKES: f32 = 1.5;
 pub(crate) struct Hands {
     /// The names of what may be picked up.
     takes: BTreeSet<String>,
-    held: Vec<Held>,
+    pub(super) held: Vec<Held>,
     flying: Vec<Flying>,
     /// How many times each has been struck by something thrown.
     pub(super) struck: BTreeMap<String, u32>,
@@ -88,7 +88,7 @@ enum Doing {
     Swing(f32, f32, Option<Vec3>, Option<f32>),
 }
 
-struct Held {
+pub(super) struct Held {
     who: String,
     name: String,
     body: RigidBodyHandle,
@@ -133,6 +133,15 @@ fn ahead(face: f32) -> Vec3 {
 }
 
 impl Held {
+    /// If it is the tool of this name, it is carried so from now on.
+    pub(super) fn carry_at(&mut self, name: &str, rest: wield::Key) {
+        if let Kind::Hand(grip) = &mut self.kind
+            && self.name == name
+        {
+            grip.carry_at(rest);
+        }
+    }
+
     /// Half its depth and half its width as it is held.
     fn deep(&self) -> f32 {
         let (s, c) = self.turn.sin_cos();

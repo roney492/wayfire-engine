@@ -966,7 +966,7 @@ impl Default for Surface {
     }
 }
 
-fn from_file(file: PathBuf) -> Picture {
+pub(crate) fn from_file(file: PathBuf) -> Picture {
     let bytes = file.clone();
     Picture::keyed(move || Some(Key::of(&std::fs::read(&bytes).ok()?)), move || match image::open(&file) {
         Ok(picture) => Some(picture.to_rgba8()),
@@ -1075,6 +1075,9 @@ pub struct World {
     /// Moss, rock, sand and snow colour pictures for the ground, and their normal maps.
     pub textures: Option<[PathBuf; 4]>,
     pub normals: Option<[PathBuf; 4]>,
+    /// What bridges are drawn with, laid along their boards, for relief on them (`add_relief_file`). Say it
+    /// before `set_terrain`, which builds them.
+    pub bridge_material: Option<usize>,
     /// An equirectangular .hdr photograph. The sun in it lights the world.
     pub sky: Option<PathBuf>,
     pub(crate) frame: u64,
@@ -3412,7 +3415,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs) ...
+    /// `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3462,6 +3465,7 @@ impl World {
             return Some(value);
         }
         match axis {
+            "relief" => return self.relief_value(thing),
             "holding" => return self.walker(thing).map(|w| self.holding(&w.name).is_some() as u8 as f32),
             "held" => return found.map(|i| self.hands.holds_body(self.things[i].body) as u8 as f32),
             "open" => return self.opened(thing),

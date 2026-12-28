@@ -724,7 +724,11 @@ fn bumped(normal: vec3f, tilt: vec3f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2:
     let across = (p2 * duv1.x + p1 * duv2.x) * side;
     let down = (p2 * duv1.y + p1 * duv2.y) * side;
     let scale = inverseSqrt(max(max(dot(across, across), dot(down, down)), 1e-20));
-    return normalize(across * scale * tilt.x - down * scale * tilt.y + normal * tilt.z);
+    let bent = normalize(across * scale * tilt.x - down * scale * tilt.y + normal * tilt.z);
+    // the side of a groove that leans to the sun is not lit where the face itself is turned from it
+    let facing = dot(normal, frame.sun.xyz);
+    let more = max(dot(bent, frame.sun.xyz) - max(facing, 0.0), 0.0);
+    return normalize(bent - frame.sun.xyz * more * (1.0 - smoothstep(0.0, 0.2, facing)));
 }
 
 // ---- the ground ----
@@ -989,10 +993,14 @@ fn fs_ground(in: Out) -> Targets {
     }
     // earth worn into two ruts with grass left between them, or gravel
     var middle = 0.0;
+    var dug = 0.0;  // how steeply a rut's side goes down, going out from the middle
     if road > 0.0 {
         let out = map.g * 8.0;
         let gravel = step(0.5, map.b);
-        let rut = 1.0 - smoothstep(0.12, 0.42, abs(out - 0.8 + (noise(p * 0.8) - 0.5) * 0.25));
+        let off = out - 0.8 + (noise(p * 0.8) - 0.5) * 0.25;
+        let rut = 1.0 - smoothstep(0.12, 0.42, abs(off));
+        let side = saturate((abs(off) - 0.12) / 0.3);
+        dug = -sign(off) * side * (1.0 - side) * 1.2 * road;
         var bed = layer(top, 3.0, 2) * vec3f(0.56, 0.47, 0.37) * mix(vec3f(1.0), frame.rock_tint.rgb, 0.7) * (0.8 + noise(p * 0.6) * 0.35) * (1.0 - 0.28 * rut);
         if own {
             bed = layer(top, frame.across.x, 0) * frame.moss_tint.rgb * (0.95 + noise(p * 0.6) * 0.3) * (1.0 - 0.2 * rut);
@@ -1035,6 +1043,14 @@ fn fs_ground(in: Out) -> Targets {
         tilt = mix(tilt, bump(top, 8.0, 3), snowy);
     }
     tilt = tilt * 2.0 - 1.0;
+    if dug != 0.0 {
+        // which way out is, from how far off the middle it is half a metre to each side
+        let metre = 0.5 / vec2f(textureDimensions(ground_map));
+        let spot = pos.xz * 2.0 * metre + 0.5;
+        let east = textureSampleLevel(ground_map, smp, spot + vec2f(metre.x, 0.0), 0.0).g - textureSampleLevel(ground_map, smp, spot - vec2f(metre.x, 0.0), 0.0).g;
+        let south = textureSampleLevel(ground_map, smp, spot + vec2f(0.0, metre.y), 0.0).g - textureSampleLevel(ground_map, smp, spot - vec2f(0.0, metre.y), 0.0).g;
+        tilt += vec3f(vec2f(east, -south) * 8.0 * dug, 0.0);
+    }
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - base * base.x);
     let bitangent = normalize(vec3f(0.0, 0.0, -1.0) + base * base.z);
     let flat_way = tangent * tilt.x + bitangent * tilt.y;

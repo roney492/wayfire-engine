@@ -22,6 +22,7 @@ text script with no window and answers in text.
 - `src/render/bounce.rs`, `src/render/bounce.wgsl` light that comes off what it falls on: scenery as blocks, and probes that send rays through them
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/pack.rs`, `src/pack/blocks.rs` pictures in blocks for the card (BC7, BC5), and the folder they are kept in; `src/cost.rs` memory by kind and time of the program's own
+- `src/relief.rs` relief worked out from a picture's colours, made steeper, or laid on a mesh that has only colours
 - `src/hud.rs`, `src/hud.wgsl` the game's text, rectangles and pictures; `src/font/` the font and its licence
 - `src/garment.rs` clothes over a character, cut from its own mesh
 - `src/hair.rs` a character's hair, found by its colour and swung by one spring to a head

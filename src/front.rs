@@ -24,6 +24,28 @@ pub struct Front {
     pub wordmark: Option<&'static [u8]>,
     /// The small words at its foot, beside the engine's mark; empty for neither.
     pub note: String,
+    /// A loading screen of the game's own, in place of all of the engine's splash: called for each
+    /// picture of it, many a second and on a thread of its own while the world is made, to draw the
+    /// whole screen on `page` with the words a game draws its text and pictures with (`draw_rect`,
+    /// `draw_image`, `draw_text`, `screen`: 720 units high). The page is not the game's world: give it
+    /// its pictures and fonts (`add_image`, `add_image_pixels`, `add_font`) when [`Loading::first`]
+    /// says so, and it keeps them. As the game's first pictures come it fades over them, as the
+    /// engine's does.
+    pub loading: Option<fn(page: &mut World, at: Loading)>,
+}
+
+/// A moment of loading, as a game's own loading screen ([`Front::loading`]) is drawn for.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Loading {
+    /// Seconds since the screen went up.
+    pub seconds: f32,
+    /// How far loading has got, 0 to 1: it creeps on while the world is made and is 1 only as the
+    /// game takes over.
+    pub done: f32,
+    /// Nothing has been drawn on this page yet: the time to give it its pictures and fonts. There
+    /// are up to three pages in a start (the first picture, the thread that keeps it moving, the
+    /// fade into the game), so keep what is slow to make, as a decoded picture, in a `static`.
+    pub first: bool,
 }
 
 impl Default for Front {
@@ -34,6 +56,7 @@ impl Default for Front {
             name: "Wayfire Engine".into(),
             wordmark: None,
             note: "made with Wayfire Engine".into(),
+            loading: None,
         }
     }
 }
@@ -282,7 +305,12 @@ fn star(world: &mut World, at: Vec2, arm: f32, [r, g, b]: [f32; 3], shine: f32) 
 
 /// Write a moment of the splash on the screen of an empty world, in place of what was there.
 pub(crate) fn splash(world: &mut World, front: &Front, art: &Art, at: Moment) {
+    let first = world.hud.draws.is_empty();
     world.hud.draws.clear();
+    if let Some(paint) = front.loading {
+        paint(world, Loading { seconds: at.t, done: at.done, first });
+        return world.hud.fade(at.solid);
+    }
     let screen = world.screen();
     let middle = screen.x * 0.5;
     let [r, g, b] = art.accent;
@@ -546,6 +574,42 @@ mod tests {
         let orange = accent(&Art::new(&Front::default(), 720).icon);
         assert!(orange[0] > 0.8 && orange[1] > 0.35 && orange[2] < 0.35, "{orange:?}");
         assert_eq!(accent(&RgbaImage::from_pixel(4, 4, image::Rgba([90, 90, 90, 255]))), [0.66, 0.71, 0.8]);
+    }
+
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_game_draws_a_loading_screen_of_its_own_in_place_of_the_splash() {
+        // green all over, a white bar as wide as loading has got, and a picture given to the page once
+        fn paint(page: &mut World, at: Loading) {
+            if at.first {
+                page.add_image_pixels("dot", 1, 1, vec![255, 0, 0, 255]);
+            }
+            let screen = page.screen();
+            page.draw_rect(Vec2::ZERO, screen, [0.0, 1.0, 0.0, 1.0]);
+            page.draw_rect(Vec2::new(0.0, 700.0), Vec2::new(screen.x * at.done, 20.0), [1.0; 4]);
+            page.draw_image("dot", Vec2::new(100.0 * at.seconds, 0.0), Vec2::splat(100.0), [1.0; 4]);
+        }
+        let front = Front { loading: Some(paint), ..Front::default() };
+        let mut renderer = Renderer::offscreen();
+        let mut page = World::new();
+        page.hud.screen = screen_of(640, 360);
+        let art = Art::new(&front, 360);
+        let mut drawn = |page: &mut World, t: f32, done: f32, solid: f32| {
+            splash(page, &front, &art, Moment { t, done, doing: "", solid });
+            let mut picture = RgbaImage::from_pixel(640, 360, image::Rgba([0, 0, 255, 255]));
+            renderer.overlay_picture(page, &mut picture);
+            picture
+        };
+        // two units to a pixel: the bar is in the last ten rows, the picture moves a second on
+        let half = drawn(&mut page, 1.0, 0.5, 1.0);
+        let pixels = |x: u32, y: u32| half.get_pixel(x, y).0;
+        assert_eq!([pixels(10, 10), pixels(75, 25), pixels(300, 355), pixels(340, 355)], [[0, 255, 0, 255], [255, 0, 0, 255], [255; 4], [0, 255, 0, 255]]);
+        assert_eq!(page.image_size("dot"), Some(Vec2::ONE), "kept on the page, and not asked for again");
+        // nothing of the engine's is on it, and it fades into the game as the engine's does
+        assert_eq!(pixels(320, 125), [0, 255, 0, 255], "where the engine's mark is");
+        let fading = drawn(&mut page, 2.0, 1.0, 0.5).get_pixel(10, 100).0;
+        assert!(fading[0] == 0 && fading[1] > 100 && fading[2] > 100 && fading[1] < 255, "{fading:?}");
+        assert!(Front::default().loading.is_none());
     }
 
     /// `LOGO=file` saves it at 512 pixels, as the README shows it.

@@ -58,7 +58,7 @@ mod wrists;
 pub use android::{AndroidApp, run_android, run_android_with};
 pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
 pub use footing::Footing;
-pub use front::{Front, icon_from, logo, use_terminal};
+pub use front::{Front, Loading, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;
 pub use on_skin::Flank;
 /// A picture, as `World::add_material` takes it and `World::repainted` paints it.

@@ -1034,6 +1034,9 @@ pub struct World {
     pub frame_seconds: f32,
     /// True fills the screen with the window.
     pub fullscreen: bool,
+    /// The resolution asked for, width and height in pixels: a window is made that size, and on a
+    /// full screen the scene is drawn that many pixels high and stretched. None leaves both alone.
+    pub resolution: Option<[u32; 2]>,
     pub(crate) closing: bool,
     pub(crate) quitting: bool,
     /// The left and right stick, past their dead zone.

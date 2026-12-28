@@ -97,7 +97,16 @@ pub(crate) fn of(world: &World) -> Quality {
         // a row of `--bench` has the last word
         run + " " + &std::env::var(crate::bench::ROW).unwrap_or_default()
     });
-    world.quality.over(said)
+    drawn_at(world.quality.over(said), world.fullscreen, world.resolution, world.window.1)
+}
+
+/// A full screen keeps the screen's own size, so there a lower resolution is fewer lines drawn and
+/// stretched to it. In a window it is the window that is made smaller.
+fn drawn_at(mut quality: Quality, fullscreen: bool, resolution: Option<[u32; 2]>, screen_lines: u32) -> Quality {
+    if let (true, Some([_, lines])) = (fullscreen, resolution) {
+        quality.scale = (quality.scale * (lines as f32 / screen_lines as f32).min(1.0)).max(0.25);
+    }
+    quality
 }
 
 /// The pictures a scaled scene is drawn into before it is stretched over the whole one.
@@ -287,5 +296,14 @@ mod tests {
         let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off edges=off");
         assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
+    }
+
+    #[test]
+    fn a_lower_resolution_draws_fewer_lines_only_on_a_full_screen() {
+        let drawn = |full, lines| drawn_at(Quality::default(), full, Some([0, lines]), 1080).scale;
+        assert_eq!(drawn(true, 540), 0.5);
+        assert_eq!(drawn(false, 540), 1.0);
+        // more than the screen has is what the screen has, and very few are no fewer than a quarter
+        assert_eq!((drawn(true, 2160), drawn(true, 90)), (1.0, 0.25));
     }
 }

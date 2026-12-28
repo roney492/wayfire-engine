@@ -1281,7 +1281,7 @@ impl World {
     /// A copy of `material` that takes light as it does, its pictures painted over when they are
     /// read: `colour` is given its colours, `relief` its normal map and `shine` its roughness and
     /// metalness, where it has them. For the same mesh in another state, as a face with its
-    /// eyes shut or a wall that has been scorched.
+    /// eyes shut or a wall that has been scorched. For a patch cut from one, `repaint` costs far less.
     pub fn repainted(
         &mut self,
         material: usize,
@@ -1289,31 +1289,58 @@ impl World {
         relief: impl Fn(&mut RgbaImage) + 'static,
         shine: impl Fn(&mut RgbaImage) + 'static,
     ) -> usize {
-        // both materials read the one picture the first had. (Of a character's, which are large, it is a small
-        // part that is painted anew, and it may be coarser than what is round it.)
-        const MOST: u32 = crate::assets::BODY_LIMIT / 2;
-        fn painted(picture: &Picture, most: u32, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
-            let (picture, most) = (picture.clone(), picture.most.min(most));
+        self.painted_anew(material, None, colour, relief, shine)
+    }
+
+    /// Paint a mesh that was cut from another (`Mesh::garment`) anew: its material becomes a copy, as from
+    /// `repainted`, with only the pieces of the pictures that the mesh shows, so its places on them move. They are
+    /// painted before they are cut out, by where things are on the whole picture.
+    pub fn repaint(
+        &mut self,
+        mesh: &mut Mesh,
+        colour: impl Fn(&mut RgbaImage) + 'static,
+        relief: impl Fn(&mut RgbaImage) + 'static,
+        shine: impl Fn(&mut RgbaImage) + 'static,
+    ) {
+        let Some(material) = mesh.material else { return self.mistake("repaint: the mesh has no material".into()) };
+        let pieces = crate::pieces::Pieces::of(mesh);
+        mesh.material = Some(self.painted_anew(material, pieces, colour, relief, shine));
+    }
+
+    fn painted_anew(
+        &mut self,
+        material: usize,
+        pieces: Option<crate::pieces::Pieces>,
+        colour: impl Fn(&mut RgbaImage) + 'static,
+        relief: impl Fn(&mut RgbaImage) + 'static,
+        shine: impl Fn(&mut RgbaImage) + 'static,
+    ) -> usize {
+        // both materials read the one picture the first had. (All of a character's, which are large, need not be
+        // there twice as fine as that: only pieces are.)
+        let most = if pieces.is_some() { u32::MAX } else { crate::assets::TEXTURE_LIMIT };
+        let painted = |picture: &Picture, paint: Rc<dyn Fn(&mut RgbaImage)>| {
+            let (picture, most, pieces) = (picture.clone(), picture.most.min(most), pieces.clone());
             Picture::new(move || {
-                picture().map(|p| {
-                    let mut p = crate::assets::within(p, crate::assets::side(most));
-                    paint(&mut p);
-                    p
+                let mut p = crate::assets::within(picture()?, crate::assets::side(most));
+                paint(&mut p);
+                Some(match &pieces {
+                    Some(pieces) => pieces.cut(&p),
+                    None => p,
                 })
             })
             .up_to(most)
-        }
+        };
         let count = self.materials.len();
         let Some(of) = self.materials.get(material) else {
             self.mistake(format!("repainted: there is no material {material}, of {count}"));
             return self.add_material_later(Picture::new(|| None));
         };
         let copy = Material {
-            color: painted(&of.color, MOST, colour),
-            normal: of.normal.as_ref().map(|n| painted(n, MOST / 2, relief)),
+            color: painted(&of.color, Rc::new(colour)),
+            normal: of.normal.as_ref().map(|n| painted(n, Rc::new(relief))),
             surface: of.surface,
-            shine_map: of.shine_map.as_ref().map(|s| painted(s, MOST, shine)),
-            glow_map: of.glow_map.clone(),
+            shine_map: of.shine_map.as_ref().map(|s| painted(s, Rc::new(shine))),
+            glow_map: of.glow_map.as_ref().map(|g| if pieces.is_some() { painted(g, Rc::new(|_| ())) } else { g.clone() }),
             tints: of.tints,
             // (they may be shut on it)
             eyes: None,
@@ -4124,6 +4151,13 @@ mod tests {
         assert!(world.mistakes.is_empty());
         world.repainted(99, |_| (), |_| (), |_| ());
         assert_eq!(world.mistakes.len(), 1);
+        // a patch of it has the same painted on, of its piece alone
+        let wide = world.add_material(RgbaImage::from_pixel(1024, 1024, image::Rgba([10, 20, 30, 255])));
+        let mut patch = Mesh::new(Mesh::cuboid(Vec3::ONE, [1.0; 3]).vertices[..4].to_vec(), vec![0, 1, 2, 0, 2, 3], Some(wide));
+        patch.vertices.iter_mut().for_each(|v| v.uv = v.uv.map(|x| 0.5 + x * 0.05));
+        world.repaint(&mut patch, |p| p.get_pixel_mut(520, 520).0[0] = 200, |_| (), |_| ());
+        let made = (world.materials[patch.material.unwrap()].color)().unwrap();
+        assert!(made.width() <= 256 && made.pixels().filter(|p| p.0 == [200, 20, 30, 255]).count() == 1, "{:?}", made.dimensions());
     }
 
     #[test]

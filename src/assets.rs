@@ -14,8 +14,9 @@ use crate::world::Picture;
 use crate::{Mesh, Surface, Vertex, World};
 
 pub(crate) const TEXTURE_LIMIT: u32 = 1024;
-/// And of the colours and the relief of a character, who is one picture from head to foot and is looked in the
-/// face: at the other limit a face is no more pixels across than a thumbnail.
+/// And of the colours of a character, who is one picture from head to foot and is looked in the face: at the
+/// other limit a face is no more pixels across than a thumbnail. Its relief is kept to half of that, a quarter of
+/// the memory, which does not show.
 pub(crate) const BODY_LIMIT: u32 = 4096;
 
 /// The side models' pictures are kept to, `limit_textures`.
@@ -239,7 +240,7 @@ pub(crate) fn material_of(
     // with no picture it is white, and the colour is all in the vertices
     let id = world.add_material_later(color.unwrap_or_else(|| Picture::new(|| None)));
     let found = &mut world.materials[id];
-    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false, most));
+    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false, if body { BODY_LIMIT / 2 } else { TEXTURE_LIMIT }));
     found.surface = surface;
     found.shine_map = shine_map;
     found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false, TEXTURE_LIMIT));

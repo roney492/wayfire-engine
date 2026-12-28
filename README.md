@@ -467,6 +467,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
+| `repaint(&mut patch, colour, relief, shine)` | the same for a patch cut from a mesh (`garment`), with only the pieces of the pictures that it shows, so it takes little memory: a face with its eyes shut |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |

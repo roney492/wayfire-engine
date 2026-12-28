@@ -27,6 +27,7 @@ mod lay;
 mod on_skin;
 mod own;
 mod pack;
+mod pieces;
 mod live;
 mod loose;
 mod quality;

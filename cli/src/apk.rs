@@ -259,6 +259,19 @@ fn aligned(library: &[u8]) -> bool {
     library.starts_with(b"\x7fELF") && headers.all(|at| number(at, 4) != Some(1) || number(at + 48, 8).is_some_and(|to| to >= 0x4000))
 }
 
+/// Have cargo give these flags to rustc, after those that are set. With some in the environment, one to
+/// a \x1f or one to a space, cargo looks at none in its settings, and so they are put there with them.
+fn with_flags<'a>(cargo: &'a mut Command, triple: &str, flags: &[String], encoded: Option<String>, spaced: Option<String>) -> &'a mut Command {
+    match encoded.or(spaced.map(|s| s.split_whitespace().collect::<Vec<_>>().join("\x1f"))) {
+        Some(set) => {
+            let all: Vec<&str> = set.split('\x1f').filter(|f| !f.is_empty()).chain(flags.iter().map(String::as_str)).collect();
+            cargo.env("CARGO_ENCODED_RUSTFLAGS", all.join("\x1f"))
+        }
+        // (a list in TOML, as a folder's name may have a space in it)
+        None => cargo.arg("--config").arg(format!("target.{triple}.rustflags={flags:?}")),
+    }
+}
+
 fn pack(asked: Asked) -> Result<(), String> {
     let game = game()?;
     let (triple, abi) = match asked.emulator {
@@ -279,15 +292,18 @@ fn pack(asked: Asked) -> Result<(), String> {
 
     // the game, as a library the activity loads
     let (upper, under) = (triple.to_uppercase().replace('-', "_"), triple.replace('-', "_"));
-    tool(Command::new("cargo")
+    // pages of 16 KB, which Android 15 may have; and `~` for the folder of whoever builds it, whose
+    // name would else be in the library, in the path of each source file that can panic
+    let mut flags = vec!["-Clink-arg=-Wl,-z,max-page-size=16384".to_string()];
+    flags.extend(var("USERPROFILE").or_else(|| var("HOME")).map(|home| format!("--remap-path-prefix={}=~", home.display())));
+    let set = |name: &str| std::env::var(name).ok();
+    tool(with_flags(&mut Command::new("cargo"), triple, &flags, set("CARGO_ENCODED_RUSTFLAGS"), set("RUSTFLAGS"))
         .args(["rustc", "--lib", "--release", "--target", triple, "--crate-type", "cdylib"])
         .args(&asked.cargo)
         // meshopt asks for Linux's C++ library, of which Android has only a stub; and a symbol
         // nothing has is to fail the build here, not the game's start on the phone
         .args(["--", "-Clink-arg=-lc++_shared", "-Clink-arg=-Wl,--no-undefined"])
         .env(format!("CARGO_TARGET_{upper}_LINKER"), &clang)
-        // pages of 16 KB, which Android 15 may have
-        .env(format!("CARGO_TARGET_{upper}_RUSTFLAGS"), "-Clink-arg=-Wl,-z,max-page-size=16384")
         .env(format!("CC_{under}"), &clang)
         .env(format!("CXX_{under}"), &clangpp)
         .env(format!("AR_{under}"), program(&llvm.join("bin"), "llvm-ar")))?;
@@ -429,6 +445,23 @@ mod tests {
     fn everything_is_named_in_the_apk_with_forward_slashes() {
         let added = added("arm64-v8a", "libgame.so", &["models/a.glb".into()]);
         assert_eq!(added, ["lib/arm64-v8a/libgame.so", "lib/arm64-v8a/libc++_shared.so", "assets/models/a.glb", "assets/wayfire.files"]);
+    }
+
+    #[test]
+    fn flags_for_rustc_go_with_those_that_are_set() {
+        let flags = ["-Ca=b".to_string(), "--remap-path-prefix=C:\\Users\\Some One=~".to_string()];
+        let given = |encoded: Option<&str>, spaced: Option<&str>| {
+            let mut cargo = Command::new("cargo");
+            with_flags(&mut cargo, "a-b", &flags, encoded.map(String::from), spaced.map(String::from));
+            let said = cargo.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join(" ");
+            let env = cargo.get_envs().map(|(_, v)| v.expect("set").to_string_lossy().into_owned()).collect::<String>();
+            (said, env)
+        };
+        let ours = "-Ca=b\x1f--remap-path-prefix=C:\\Users\\Some One=~";
+        assert_eq!(given(None, None).0, r#"--config target.a-b.rustflags=["-Ca=b", "--remap-path-prefix=C:\\Users\\Some One=~"]"#);
+        assert_eq!(given(None, Some("-Cx  -Cy")).1, format!("-Cx\x1f-Cy\x1f{ours}"));
+        assert_eq!(given(Some("-Cx y"), Some("-Cz")).1, format!("-Cx y\x1f{ours}"));
+        assert_eq!(given(None, Some("")).1, ours);
     }
 
     #[test]

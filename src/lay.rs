@@ -12,6 +12,7 @@ use rapier3d::glamx::{Mat4, Quat, Vec3};
 use crate::hand_pose::{Field, HandPose};
 use crate::hands::HandBones;
 use crate::skin::Pull;
+use crate::touch::{BEARING, Limb, out_of};
 use crate::{Skin, Wrist};
 
 /// How far apart the points of a skin are that are felt for, and the side of the cubes they are filed by.
@@ -40,13 +41,20 @@ const TILT: f32 = 0.8;
 #[derive(Clone, Default)]
 pub struct Given(Vec<Quat>);
 
+impl Given {
+    /// Whether it is where its pose has it.
+    pub(crate) fn is_none(&self) -> bool {
+        self.0.iter().all(|turn| turn.w.abs() > 0.99999)
+    }
+}
+
 /// A vertex of a skin that is looked at.
 pub(crate) struct Dot {
     at: Vec3,
     way: Vec3,
     pull: Pull,
     /// The bone that pulls it most.
-    bone: usize,
+    pub(crate) bone: usize,
 }
 
 /// Those that are, chosen once: one to a cube for each way the skin faces there.
@@ -203,8 +211,14 @@ impl Shoulder {
 }
 
 impl Dot {
+    /// Whether it is on this upper arm, from its joint to the elbow at rest, and so near to the shoulder that it
+    /// only goes where that does.
+    pub(crate) fn on_shoulder(&self, &(upper, from, to): &(usize, Vec3, Vec3)) -> bool {
+        self.bone == upper && (self.at - from).dot(to - from) < JOINT * from.distance_squared(to)
+    }
+
     /// Where it is as `moves` have it, in the model.
-    fn shown(&self, moves: &[Mat4]) -> Vec3 {
+    pub(crate) fn shown(&self, moves: &[Mat4]) -> Vec3 {
         let (by, w) = &self.pull;
         (0..4).filter(|&k| w[k] > 0.0).map(|k| moves[by[k]].transform_point3(self.at) * w[k]).sum()
     }
@@ -224,7 +238,7 @@ impl Skin {
     }
 
     /// Those that hang on a bone `of` picks.
-    fn dots_of(&self, of: impl Fn(usize) -> bool) -> impl Iterator<Item = &Dot> {
+    pub(crate) fn dots_of(&self, of: impl Fn(usize) -> bool) -> impl Iterator<Item = &Dot> {
         let own: Vec<bool> = (0..self.bones.len()).map(of).collect();
         self.dots().iter().filter(move |d| own[d.bone])
     }
@@ -237,9 +251,15 @@ impl Skin {
     /// This skin as `moves` have it, stood `at` a place, to lay something on: what of it hangs on a bone
     /// that `but` is true for is left out, as an arm that is to give way itself.
     pub fn felt(&self, moves: &[Mat4], at: Mat4, but: impl Fn(usize) -> bool) -> Felt {
-        let points = self.dots_of(|bone| !but(bone)).map(|d| {
+        self.felt_less(moves, at, |d| if but(d.bone) { f32::INFINITY } else { 0.0 })
+    }
+
+    /// The same with each point of it so much further in than it is drawn, in metres, or left out.
+    pub(crate) fn felt_less(&self, moves: &[Mat4], at: Mat4, less: impl Fn(&Dot) -> f32) -> Felt {
+        let points = self.dots().iter().filter(|d| less(d).is_finite()).map(|d| {
             let turned = moves[d.bone].transform_vector3(d.way);
-            (at.transform_point3(d.shown(moves)), at.transform_vector3(turned).normalize_or(Vec3::Y))
+            let way = at.transform_vector3(turned).normalize_or(Vec3::Y);
+            (at.transform_point3(d.shown(moves)) - way * less(d), way)
         });
         Felt::of(points.collect())
     }
@@ -327,7 +347,15 @@ impl Skin {
     /// and fingers, `lies` of the way. It goes on from how the arm was `given` way at the last step, and
     /// no faster than an arm moves: of two ways round it takes the one it is on, and does not jump.
     pub fn lay_arm(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, lies: f32, given: &mut Given) {
-        let Some(HandBones { upper, hand, .. }) = self.hand_bones(side) else { return };
+        self.lay_arm_round(side, at, moves, other, None, give, lies, given);
+    }
+
+    /// The same for an arm that may be right through another, `round` the limbs and how thick its own two
+    /// halves are: from the skin alone there is no telling which way is out of that, so it is swung clear of
+    /// them first. And one that hangs straight, which has no elbow to give with, is swung from the shoulder.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn lay_arm_round(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, round: Option<(&[Limb], [f32; 2])>, give: f32, lies: f32, given: &mut Given) {
+        let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { return };
         let arm: Vec<usize> = (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)).collect();
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
@@ -335,9 +363,12 @@ impl Skin {
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
             self.turn_near(hand, moves, meant);
-            let deep = self.keep_arm_off(side, at, moves, other, give, false);
+            if let Some((limbs, thick)) = round {
+                self.swing_clear([upper, fore, hand], side, at, moves, limbs, thick);
+            }
+            let deep = self.keep_arm_off(side, at, moves, other, give, false, round.is_some());
             self.rest_hand(side, at, moves, other, lies, meant);
-            self.keep_arm_off(side, at, moves, other, give, lies > 0.99).max(deep)
+            self.keep_arm_off(side, at, moves, other, give, lies > 0.99, round.is_some()).max(deep)
         };
         let mut anew = moves.to_vec();
         let deep = lay(moves, KEPT);
@@ -354,14 +385,28 @@ impl Skin {
         self.settle_wrists(moves, true);
     }
 
+    /// Swing an arm from its shoulder until neither half of it, so `thick`, is in any of those limbs.
+    fn swing_clear(&self, bones: [usize; 3], side: usize, at: Mat4, moves: &mut [Mat4], limbs: &[Limb], thick: [f32; 2]) {
+        let back = at.inverse();
+        for _ in 0..6 {
+            let [s, e, w] = bones.map(|i| at.transform_point3(self.joint(moves, i)));
+            let halves = [(s.lerp(e, JOINT), e, thick[0]), (e, w, thick[1])];
+            let deep = halves.iter().flat_map(|&half| limbs.iter().filter_map(move |&l| out_of(half, l).map(|(push, share)| (push, half.0.lerp(half.1, share)))));
+            let Some((push, place)) = deep.max_by(|a, b| a.0.length_squared().total_cmp(&b.0.length_squared())).filter(|d| d.0.length() > 0.001) else { break };
+            let by = arc(place - s, place - s + push);
+            self.bend_arm(side, moves, back.transform_point3(s + by * (w - s)), back.transform_vector3(by * (e - s)));
+        }
+    }
+
     /// Bend an arm, 0 the left and 1 the right, out of `other` wherever its sleeve or its hand is further
     /// in than `give`, in metres: the elbow goes the way that is out, and the wrist no further than it has to.
     /// The hand keeps the way it is turned, as far as a wrist goes, and with
     /// `laid` it stays where it is too, as one that has been laid on something: the elbow alone gives way.
-    /// Gives how deep the arm is still.
+    /// Gives how deep the arm is still. One that is nearly straight `swings` from the shoulder, its elbow going
+    /// nowhere by itself.
     // ponytail: out by the nearest side a few times over, from where the pose has the arm: a pose that
     // has it through the middle of a body comes out on either side of it
-    fn keep_arm_off(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, laid: bool) -> f32 {
+    fn keep_arm_off(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, laid: bool, swings: bool) -> f32 {
         let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { return 0.0 };
         let lower: Vec<bool> = (0..self.bones.len()).map(|b| self.hangs(b, fore)).collect();
         let dots: Vec<(&Dot, bool)> = self.dots_of(|b| self.hangs(b, upper) && !(laid && self.hangs(b, hand))).map(|d| (d, lower[d.bone])).collect();
@@ -406,7 +451,12 @@ impl Skin {
             before = worst;
             if weights[0] > 0.0 {
                 let t = places[0] / weights[0];
-                elbow += ways[0].normalize_or_zero() * most[0] / t.max(0.5);
+                let push = ways[0].normalize_or_zero() * most[0] / t.max(0.5);
+                elbow += push;
+                let straight = s.distance(w) / (s.distance(e) + e.distance(w)).max(1e-6);
+                if swings && !laid {
+                    wrist += push * ((straight - 0.92) / 0.06).clamp(0.0, 1.0);
+                }
             }
             if weights[1] > 0.0 {
                 let t = places[1] / weights[1];
@@ -510,15 +560,31 @@ impl Skin {
     pub fn turn_off(&self, bones: &[usize], at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, most: f32, from: Quat) -> Quat {
         let Some(&top) = bones.first() else { return from };
         let dots: Vec<&Dot> = self.dots_of(|b| self.hangs(b, top)).collect();
+        self.turn_out(bones, &dots, at, moves, &|_, p| other.deep(p), give, most, from)
+    }
+
+    /// How deep the deepest of `dots` are in what `deep` tells of, a bone and a place, and the way out of it: as
+    /// deep as a few of them are, for one stray point moves nobody.
+    pub(crate) fn deepest(&self, dots: &[&Dot], at: Mat4, moves: &[Mat4], deep: &impl Fn(usize, Vec3) -> Option<(f32, Vec3)>) -> (f32, Vec3) {
+        let mut found: Vec<(f32, Vec3)> = dots.iter().filter_map(|dot| deep(dot.bone, at.transform_point3(dot.shown(moves)))).collect();
+        found.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        let way: Vec3 = found.iter().map(|&(deep, out)| out * deep * deep).sum();
+        (found.get(BEARING - 1).map_or(0.0, |f| f.0), way.normalize_or_zero())
+    }
+
+    /// `turn_off` for only so much of what hangs there, out of what `deep` tells of.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn turn_out(&self, bones: &[usize], dots: &[&Dot], at: Mat4, moves: &mut [Mat4], other: &impl Fn(usize, Vec3) -> Option<(f32, Vec3)>, give: f32, most: f32, from: Quat) -> Quat {
+        let Some(&top) = bones.first() else { return from };
         let back = Quat::from_mat4(&at).inverse();
         let mut whole = from;
         self.turn_by(bones, moves, from);
         for _ in 0..8 {
             let about = self.joint(moves, top);
             let (mut deepest, mut round, mut weights, mut lever) = (0.0f32, Vec3::ZERO, 0.0f32, 0.0f32);
-            for dot in &dots {
+            for dot in dots {
                 let p = dot.shown(moves);
-                let Some((deep, way)) = other.deep(at.transform_point3(p)) else { continue };
+                let Some((deep, way)) = other(dot.bone, at.transform_point3(p)) else { continue };
                 let deep = deep - give;
                 if deep > 0.0 {
                     let (arm, weight) = (p - about, deep * deep);

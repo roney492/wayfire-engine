@@ -17,7 +17,7 @@ pub type Limb = (Vec3, Vec3, f32);
 /// The side of the squares two skins are compared by, in metres: wider than their vertices are apart.
 const CELL: f32 = 0.03;
 /// So many points of a skin have to touch before it rests on them: one stray vertex holds nobody up.
-const BEARING: usize = 4;
+pub(crate) const BEARING: usize = 4;
 
 /// How far the points of one body have to go along the unit `down` to lie on those of another; less
 /// than nothing where they are already in them. None if they would pass each other by.
@@ -64,7 +64,7 @@ impl Tops {
 
 /// How far `one` has to be moved to be out of `other`, and how far along itself they are nearest
 /// (0 at its first end, 1 at its second); nothing when they are apart.
-fn out_of(one: Limb, other: Limb) -> Option<(Vec3, f32)> {
+pub(crate) fn out_of(one: Limb, other: Limb) -> Option<(Vec3, f32)> {
     let (axis, along) = (Segment::new(one.0, one.1), Segment::new(other.0, other.1));
     let ClosestPoints::WithinMargin(p, q) = closest_points_segment_segment(&Pose::IDENTITY, &axis, &along, f32::MAX) else {
         return None;

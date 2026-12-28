@@ -85,6 +85,7 @@ pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
+    Meant, Posed,
     Batch, Bird, Birds, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Look, MapView, Mesh, Motion, Mover, Over, Place, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vault, Vertex, World,
 };

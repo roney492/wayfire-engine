@@ -78,7 +78,8 @@ Open the repo in [Claude Code](https://claude.com/claude-code) and it picks up `
 
 No clone needed. The `wayfire` program comes ready-built, for Windows and Linux, in the
 [latest release](https://github.com/roney492/wayfire-engine/releases/latest): put the unzipped folder on your PATH.
-A game is Rust code, so building one still needs [Rust](https://rustup.rs) 1.96 or newer. To build the program
+A game is Rust code, so building one still needs [Rust](https://rustup.rs) 1.96 or newer, and on Linux the
+packages named under [Try it](#try-it). To build the program
 yourself instead, or on another system:
 
 ```sh
@@ -267,7 +268,9 @@ KayKit's hooded rogue ([CC0](examples/valley/assets/rogue/CC0.txt)), and everyth
 
 You need [Rust](https://rustup.rs) 1.96 or newer and a graphics card with Vulkan or DirectX 12. It is played and tested on
 Windows. On Linux it builds, passes its tests and opens a window on a machine with no card, and nobody
-has played it there; on Android it has been tried on one phone. Scripts also run with no card: pictures are then drawn in software, far more slowly.
+has played it there. A build on Linux also needs the ALSA and udev headers, on Debian and Ubuntu
+`sudo apt install libasound2-dev libudev-dev`, and that goes for a game of your own too, scripted runs with no
+window included; on Android it has been tried on one phone. Scripts also run with no card: pictures are then drawn in software, far more slowly.
 
 ```sh
 git clone https://github.com/roney492/wayfire-engine

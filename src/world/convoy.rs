@@ -82,7 +82,7 @@ struct One {
 
 /// One of them as it is now, for its sounds and for whoever is to mind it.
 #[derive(Clone, Copy, Debug)]
-pub struct Passing {
+pub struct Underway {
     pub kind: usize,
     pub at: Vec3,
     pub yaw: f32,
@@ -153,8 +153,8 @@ impl Convoy {
     }
 
     /// Those who are there.
-    pub fn passing(&self) -> impl Iterator<Item = Passing> + '_ {
-        self.ones[..self.shown].iter().map(|o| Passing { kind: o.kind, at: o.at, yaw: o.yaw, speed: o.speed, pull: o.pull, waited: o.waited })
+    pub fn passing(&self) -> impl Iterator<Item = Underway> + '_ {
+        self.ones[..self.shown].iter().map(|o| Underway { kind: o.kind, at: o.at, yaw: o.yaw, speed: o.speed, pull: o.pull, waited: o.waited })
     }
 
     /// Where they are, which way they face and how fast they go, as `Throng::step` takes them. One that has
@@ -272,6 +272,8 @@ impl One {
         let turned = if fresh { 0.0 } else { turn(self.yaw, yaw) / dt };
         self.yaw = yaw;
         self.at = (ends[0] + ends[1]) * 0.5;
+        // over a crest its springs lift it: the ground between the axles is no higher than its middle
+        self.at.y = self.at.y.max(world.height_at(self.at.x, self.at.z).unwrap_or(self.at.y) - 0.01);
         let lean = (-turned * kind.leans * self.speed / kind.speed.max(1.0)).clamp(-0.45, 0.45);
         self.lean += (lean - self.lean) * (5.0 * dt).min(1.0);
     }
@@ -279,7 +281,12 @@ impl One {
     fn stand(&mut self, world: &mut World, kind: &Vehicle, riders: &[Passer], far: f32) {
         let ends = [1.0, -1.0].map(|s| self.at + Quat::from_rotation_y(self.yaw) * Vec3::Z * kind.axles * 0.5 * s).map(|p| world.height_at(p.x, p.z).unwrap_or(p.y));
         let climb = ((ends[0] - ends[1]) / kind.axles.max(0.1)).atan();
-        let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-climb) * Quat::from_rotation_z(self.lean));
+        // one that does not lean has wheels on both sides, and goes with the slope across the road
+        let tilt = if kind.leans > 0.0 { self.lean } else {
+            let sides = [1.0, -1.0].map(|s| self.at + Quat::from_rotation_y(self.yaw) * Vec3::X * kind.half.x * 0.85 * s).map(|p| world.height_at(p.x, p.z).unwrap_or(p.y));
+            ((sides[0] - sides[1]) / (kind.half.x * 1.7).max(0.1)).atan()
+        };
+        let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * Quat::from_rotation_x(-climb) * Quat::from_rotation_z(tilt));
         for k in 0..self.names.len() {
             let Some(i) = self.find(world, k) else { continue };
             let thing = &mut world.things[i];
@@ -308,7 +315,7 @@ impl One {
         let (id, body) = (world.name_id(&self.names[0]), world.things[i].body);
         world.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, false);
         // clear of the ground, which it goes over with its wheels
-        let (low, half) = (0.25f32.min(kind.half.y * 0.3), kind.half);
+        let (low, half) = (0.36f32.min(kind.half.y * 0.45), kind.half);
         let shape = SharedShape::cuboid(half.x, half.y - low * 0.5, half.z);
         let collider = ColliderBuilder::new(shape).position(Pose::from_translation(Vec3::Y * (half.y + low * 0.5))).user_data(id as u128).collision_groups(keep::walking_groups()).solver_groups(keep::stepping_groups());
         self.body = Some(world.physics.insert_collider(collider, Some(body)));

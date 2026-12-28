@@ -11,12 +11,15 @@ use rapier3d::glamx::{Mat4, Quat, Vec2, Vec3};
 use rapier3d::prelude::*;
 
 use super::car::keep;
+use super::stand::Leg;
 use crate::{DT, Graphics, Skin, World};
 
 /// Metres from the player within which one of them is solid, and past which they no longer are.
 const SOLID: [f32; 2] = [9.0, 12.0];
 /// Out to so many metres from the camera, one is moved and posed every so many steps.
 const PACES: [(f32, u64); 4] = [(16.0, 1), (32.0, 2), (70.0, 4), (f32::MAX, 8)];
+/// Metres from the camera within which their soles are put on what is under them.
+const FEET: f32 = PACES[0].0;
 /// And out of the camera's sight, further than the first of those.
 const UNSEEN: u64 = 16;
 /// Metres they look ahead for somebody in their way, and keep to the side of the line they walk.
@@ -40,11 +43,15 @@ pub struct Passer {
     /// From the way the mesh faces to facing +Z.
     pub turn: Quat,
     pub rounds: Vec<Cycle>,
+    /// Its legs, for the soles of those near the camera to be put on what is under them.
+    pub legs: Vec<Leg>,
+    /// From the skin as its bones have it to the skin as it was loaded (`Skin::transform`).
+    off: Mat4,
 }
 
 impl Passer {
     pub fn new(mesh: usize, turn: Quat) -> Passer {
-        Passer { mesh, turn, rounds: Vec::new() }
+        Passer { mesh, turn, rounds: Vec::new(), legs: Vec::new(), off: Mat4::IDENTITY }
     }
 
     /// Work out a round of moves, as `Skin::bend` takes them, and give its number: it takes `seconds`, and
@@ -62,6 +69,7 @@ impl Passer {
             })
             .collect();
         world.remove_thing(MODEL);
+        self.off = skin.by.inverse();
         self.rounds.push(Cycle { frames, seconds: seconds.max(0.01), far });
         self.rounds.len() - 1
     }
@@ -236,7 +244,7 @@ impl Throng {
             }
             let fresh = i >= self.told.shown;
             if fresh || (frame + i as u64).is_multiple_of(every) {
-                one.go(world, DT * every as f32, &bars, others + i, &cars, fresh);
+                one.go(world, DT * every as f32, &bars, others + i, &cars, fresh, far);
                 one.pose(world, build, DT * every as f32, far);
                 self.told.posed += 1;
             }
@@ -264,7 +272,7 @@ impl One {
         Some(self.thing)
     }
 
-    fn go(&mut self, world: &World, dt: f32, bars: &[Bar], me: usize, cars: &[(Vec2, f32, f32)], fresh: bool) {
+    fn go(&mut self, world: &World, dt: f32, bars: &[Bar], me: usize, cars: &[(Vec2, f32, f32)], fresh: bool, far: f32) {
         let Errand::Go { way, ring, speed, walk, stand, .. } = &self.errand else { return };
         let long = *self.miles.last().expect("a way has points");
         // where the line is, and which way it goes
@@ -320,10 +328,13 @@ impl One {
         }
         let turn = (facing - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         self.yaw += turn * (6.0 * dt).min(1.0);
-        // up or down a slope, as high as the foot in front and the one behind sink the least
+        // where the feet are put down it is as high as the ground; further off, as no foot is in a slope
         let high = |p: Vec2| world.height_at(p.x, p.y).unwrap_or(self.at.y);
-        let rise = (high(now + on * 0.3) - high(now - on * 0.3)).abs();
-        self.at = Vec3::new(now.x, high(now) + rise * 0.25, now.y);
+        let middle = high(now);
+        let feet = [on * 0.4 + left * 0.1, on * 0.4 - left * 0.1, left * 0.1 - on * 0.4, on * -0.4 - left * 0.1];
+        let most = feet.iter().map(|&f| high(now + f)).fold(middle, f32::max);
+        let lifted = ((far - FEET * 0.6) / (FEET * 0.4)).clamp(0.0, 1.0);
+        self.at = Vec3::new(now.x, middle + (most - middle) * lifted, now.y);
         let doing = if self.speed > 0.25 { *walk } else { *stand };
         if doing != self.doing {
             self.doing = doing;
@@ -351,6 +362,13 @@ impl One {
         }
         let tip = if let Errand::Stay { tip, .. } = self.errand { tip } else { Quat::IDENTITY };
         let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * tip);
+        if far < FEET && !build.legs.is_empty() {
+            let drawn = stands.to_mat4() * Mat4::from_quat(build.turn);
+            let by = build.off.inverse();
+            bones.iter_mut().for_each(|m| *m *= build.off);
+            world.put_feet_down(&self.name, &build.legs, drawn, &mut bones);
+            bones.iter_mut().for_each(|m| *m *= by);
+        }
         let thing = &mut world.things[i];
         (thing.bones, thing.hidden, thing.moved) = (bones, false, true);
         let body = &mut world.physics.bodies[thing.body];

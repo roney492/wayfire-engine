@@ -97,7 +97,7 @@ pub use world::shot::{Matter, Struck};
 pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::convoy::{Convoy, Passing, Vehicle};
+pub use world::convoy::{Convoy, Underway, Vehicle};
 pub use world::throng::{Cycle, Errand, Passer, Throng, Told};
 pub use world::{
     Meant, Posed,

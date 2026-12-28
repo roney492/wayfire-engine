@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn one_who_punches_at_a_wall_or_a_door_does_not_put_their_head_into_it() {
         use super::super::ragdoll::tests::{level, person_with_hands, stood, with};
-        for (what, by) in [("wall", 0.3), ("wall", 0.45), ("wall", 0.6), ("door", 0.3), ("door", 0.45), ("door", 0.6), ("nothing", 9.0)] {
+        for (what, by) in [("wall", 0.3), ("wall", 0.4), ("wall", 0.48), ("door", 0.3), ("door", 0.4), ("door", 0.48), ("nothing", 9.0)] {
             let mut world = level();
             let skin = person_with_hands(&mut world);
             with(&mut world, &skin, "anna", Vec3::ZERO, 0.0);

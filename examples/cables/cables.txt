@@ -1,0 +1,92 @@
+# Cables and posts: a span sags, a car, a falling tree and fire each bring a post down, and the
+# cable that comes down lies on a parked car, on one who lies there and round one who stands, without going through them.
+# cargo run --release --example cables -- --run examples/cables/cables.txt
+wait 120
+print wire_car.sag
+print wire_tree.sag
+expect wire_car.sag > 1.2
+expect wire_car.sag < 2.2
+expect wire_car.low > 3.5
+expect wire_car.held 2
+expect wire_tree.held 2
+expect c0.down 0
+camera 6 3 10 6 4 24
+shot cables-sag.png 1280x720
+
+# a third span, stood and hung by the script over the parked wagon, and its first post set alight
+post f0 60 0
+post f1 72 0
+cable wire_fire f0 f1
+burn f0 1
+wait 60
+expect wire_fire.sag > 1.2
+expect f0.burnt > 0.05
+expect f0.down 0
+
+# the car at the first post of its span
+tell drive go
+wait until c0.down == 1 400
+print car.speed
+tell drive stop
+wait 240
+expect c0.tilt > 60
+expect c1.down 0
+print wire_car.held
+print wire_car.low
+expect wire_car.low < 0.3
+camera 6 5 8 6 1 24
+shot cables-car.png 1280x720
+
+# by now the fire has burnt its post through
+wait until f0.down == 1 300
+expect f0.burnt 1
+wait 300
+expect f0.tilt > 60
+expect f1.down 0
+expect wire_fire.low < 0.3
+# the cable has come down across the roof of the wagon parked under it, and is not in it
+print wire_fire.on.wagon
+expect wire_fire.on.wagon >= 2
+expect wire_fire.in < 0.03
+expect burning 1
+camera 66 5 -14 66 1 0
+shot cables-fire.png 1280x720
+
+# the tree, onto the first post of the span that anna stands under, ben lies under and the van is parked under
+expect t0.down 0
+tell fell tree
+wait until t0.down == 1 400
+# it comes down on anna's head first, and is never more than skin deep in her
+wait until wire_tree.on.anna > 0 200
+expect wire_tree.in < 0.03
+wait 60
+expect wire_tree.on.anna > 0
+expect wire_tree.in < 0.03
+# then slides off her, and lies over ben and against the van
+wait 360
+expect t0.tilt > 60
+expect t1.down 0
+expect wire_tree.held 2
+expect wire_tree.low < 0.3
+expect wire_tree.on.ben > 0
+expect wire_tree.on.van > 0
+expect wire_tree.in < 0.03
+print wire_tree.in
+camera 38 3 -8 38 1 0
+shot cables-tree.png 1280x720
+
+# the van drives off from under it: the cable slides from the roof and is not gone through
+tell van go
+wait 90
+print van.speed
+print wire_tree.on.van
+expect wire_tree.in < 0.03
+wait 150
+expect van.z > 10
+expect wire_tree.on.van 0
+expect wire_tree.in < 0.03
+expect wire_tree.low < 0.3
+camera 38 3 -8 38 1 0
+shot cables-after.png 1280x720
+print
+expect clips 0

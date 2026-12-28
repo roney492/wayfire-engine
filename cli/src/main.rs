@@ -499,7 +499,10 @@ fn takes_pictures(script: &str) -> bool {
 fn why(told: &str) -> Vec<&str> {
     let marks = ["fail ", "cannot ", "line ", "no value", "error:"];
     let says = |l: &&str| marks.iter().any(|mark| l.starts_with(mark)) || l.contains("panicked at");
-    let mut lines: Vec<&str> = told.lines().filter(says).take(8).collect();
+    let mut lines: Vec<&str> = told.lines().filter(says).collect();
+    // a mistake of the game's first: it comes last in what was said, and the expects may have failed by it
+    lines.sort_by_key(|l| !l.starts_with("error:"));
+    lines.truncate(8);
     if lines.is_empty() {
         lines = told.lines().collect();
         lines.drain(..lines.len().saturating_sub(8));
@@ -528,8 +531,9 @@ fn start(mut args: Vec<String>) -> i32 {
             let go = if std::env::current_dir().is_ok_and(|at| at == game) { String::new() } else { format!("  cd {folder}\n") };
             println!(
                 "made {}\n\n{go}  cargo run --release -- --run test.txt   # its test, with no window\n  \
-                 cargo run --release                     # play it\n  claude                                  \
-                 # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
+                 cargo run --release                     # play it\n  \
+                 wayfire test                            # that and every scripts/*.txt (cargo install wayfire)\n  \
+                 claude                                  # or ask a coding agent for your game\n\nThe first build compiles the engine and takes a few \
                  minutes, unless the engine is built already.",
                 game.display()
             );

@@ -15,6 +15,11 @@ Such paths are the engine's. From a game's folder with no clone of it, cargo has
 `manifest_path` that `cargo metadata --format-version 1` gives for the package `wayfire-engine`. Read signatures
 there, never guess them.
 
+What a game names is at the root of the crate: `use wayfire_engine::{World, Terrain, run, ColliderBuilder, Pose,
+SharedShape, Steer, Lamp, Mesh, load_model, load_parts};`, and vectors are `wayfire_engine::math::{Vec2, Vec3, Mat4,
+Quat}`. A `report` under a name the engine has a value of (`frame`, `clips`, `broken`, any name `print` already
+knows) is not read: scripts get the engine's value, so give the game's values names of their own.
+
 ```rust
 use wayfire_engine::math::Vec3;
 use wayfire_engine::{Terrain, World};
@@ -216,6 +221,36 @@ world.on_step(|world| {
   fixed things and other doors, so keep its swing clear. `swing(name, speed)` sets it going; it slows by
   itself and, arriving slowly at an end, stays. `swung(name)` is `(radians from shut, radians a second)`,
   `"name.swung"` in a script is degrees. `move_thing` puts it back where a save had it.
+- Which way: `range`, `speed` and `swung` are signed turns about +Y. With `hung` not turned, a leaf along +X from
+  the hinge goes toward +Z by a negative one and toward -Z by a positive one, so `[-1.75, 0.0]` opens to +Z and
+  reads from 0 down to -100 degrees.
+
+```rust
+use wayfire_engine::math::Vec3;
+use wayfire_engine::{ColliderBuilder, Mesh, Pose};
+
+// a leaf 1.2 m wide and 2.1 high, along +X from its hinge. A cuboid is made about its middle, so
+// the mesh and the solid are both moved out from the hinge
+let half = Vec3::new(0.6, 1.05, 0.035);
+let out = Vec3::new(0.6, 1.05, 0.0);
+let mut leaf = Mesh::cuboid(half, [0.3, 0.16, 0.06]);
+for v in &mut leaf.vertices {
+    v.pos = (Vec3::from(v.pos) + out).to_array();
+}
+let mesh = world.add_mesh(leaf);
+let shape = ColliderBuilder::cuboid(half.x, half.y, half.z).translation(out);
+let ground = world.height_at(-0.6, 4.0).unwrap_or(0.0);
+let hung = Pose::from_translation(Vec3::new(-0.6, ground + 0.02, 4.0));
+world.add_hinged("door", mesh, hung, shape, 18.0, [-1.75, 0.0]);
+world.on_step(|w| {
+    if w.pressed("KeyO") {
+        w.swing("door", -3.4); // open, toward +Z
+    }
+});
+```
+
+- A leaf written as a `.shape` is moved out in the file, `box 1.2 2.1 0.07 at 0.6 0 0` (a box already stands on
+  y = 0), and its mesh is `load_model(&mut world, path)?[0]`.
 - `lock(name, true)` on a shut door: it is neither pushed nor swung until `lock(name, false)`.
 - A shower, a tap or steam: `add_spray(name, mesh, look, Spray { .. })`, then `set_spray(name, on)`.
 - `first_hit(from, toward, reach)` says what is in front of someone, for an action list.
@@ -227,6 +262,21 @@ world.on_step(|world| {
   `move_batch` them each step.
 - The camera comes in front of walls and doors behind the player, and looks down from above when there is no
   room behind.
+
+## Things that break
+
+- Walking into a thing, or a blow or throw, does not break it. The game does: in `on_step`, on what it watches
+  (`hits()`, `car_hits()`), `remove_thing(name)` and add what is left of it (`add_static`, `add_box`, `add_prop`).
+  Both work while the game runs, and a script's `name.there` is then 0 unless the name is used again.
+- `breaks(solid, round, speed, kilos)` is for cars alone: one coming faster than `speed` goes through what
+  `add_solid` gave, which is switched off and told in `car_crashes()` (`broke`), for the game to show falling.
+  Posts come down by themselves (`add_post`).
+- Shots (`shot_lands`) leave damage that lasts: marks, holes in what is `set_tearable`, cracks and holes in glass,
+  and crockery taken out of the world (`set_matter` says what is what). `damage_near(at, within)` finds the nearest
+  mark, hole or crack, to go and patch it; `mend(at, within)` patches them (broken crockery stays broken until
+  `clear_damage`); `damage_text` and `restore_damage` save and load it all.
+- The dents that `strike` leaves are only drawn and counted (`expect dents 1`): `damage_near`, `mend` and
+  `damage_text` do not know them.
 
 ## Text, menus and controls
 

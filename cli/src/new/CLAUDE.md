@@ -7,12 +7,14 @@ A 3D game on Wayfire Engine (Rust). The engine's source is at `{engine}`: read i
 
 - `src/main.rs` the game: `build` makes the world, `on_step` is the game's logic
 - `test.txt` the game's test, a script of what a player does and what must then hold
+- `scripts/*.txt` more tests, one thing each, as the game grows
 
 ## Commands
 
 ```sh
 cargo run --release -- --run test.txt   # play the test with no window; exits 0 only if it holds
 cargo run --release                     # play (opens a window)
+wayfire test                            # test.txt and every scripts/*.txt at once (cargo install wayfire)
 ```
 
 ## Rules

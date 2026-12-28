@@ -2739,14 +2739,14 @@ dependencies = [
 
 [[package]]
 name = "wayfire"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "wayfire-engine"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",

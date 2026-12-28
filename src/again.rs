@@ -21,6 +21,8 @@ impl World {
         world.frame = self.frame;
         world.clock = self.clock;
         world.keys_down = self.keys_down.clone();
+        // what was only there is gone, for a script that asks
+        world.gone.extend(self.gone.iter().cloned().chain(self.things.iter().map(|t| t.name.clone())));
         world.resized(self.window.0, self.window.1);
         world
     }

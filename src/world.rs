@@ -909,7 +909,7 @@ pub struct World {
     pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
     /// Names of things that have been removed.
-    gone: BTreeSet<String>,
+    pub(crate) gone: BTreeSet<String>,
     /// Counts the changes to what casts the far shadow.
     pub(crate) still: u64,
     pub grass: Option<Grass>,

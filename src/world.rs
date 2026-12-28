@@ -3538,6 +3538,9 @@ impl World {
         if let Some(sound) = name.strip_prefix("pitch.") {
             return self.pitch(sound);
         }
+        if let Some(setting) = name.strip_prefix("quality.") {
+            return crate::quality::of(self).value(setting);
+        }
         match name {
             "frame" => return Some(self.frame as f32),
             "ragdolls" => return Some(self.limp_now() as f32),

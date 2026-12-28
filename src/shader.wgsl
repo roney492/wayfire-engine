@@ -19,7 +19,7 @@ struct Frame {
     sun_color: vec4f,     // the sun's light, or the moon's
     zenith: vec4f,        // w is 1 when the sky is worked out from the hour
     horizon: vec4f,       // w is how far into the night it is
-    glow: vec4f,          // toward a low sun
+    glow: vec4f,          // toward a low sun; w is how much of it leaves and blades let through
     real_sun: vec4f,
     people: vec4u,        // whom leaves give way to: x is how many
     balls: array<vec4f, 8>,  // round each of them
@@ -683,11 +683,22 @@ fn lit_plainly(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f
 // `f0` is how much the surface mirrors seen head on, and `rough` how blurred; a `rough` above 1
 // is matte, which gives back `albedo` alone.
 fn lit(albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
-    return lit_with(bounced(pos, normal, normalize(frame.eye.xyz - pos)), albedo, normal, pos, through, f0, rough);
+    return lit_with(bounced(pos, normal, normalize(frame.eye.xyz - pos)), albedo, normal, pos, through, 0.0, f0, rough);
 }
 
-// The same, with what comes off other things, or in at a door, known already (bounce.wgsl).
-fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, f0: vec3f, rough: f32) -> vec3f {
+// What a leaf or a blade between the eye and the sun lets through: the more, the straighter past it the
+// eye looks at the sun. It has been through the whole of the leaf, and so is deeper in colour than what
+// the leaf throws back, and warmer.
+fn let_through(albedo: vec3f, view: vec3f) -> vec3f {
+    let toward = max(-dot(view, frame.sun.xyz), 0.0);
+    let near = toward * toward;
+    // some of the green comes out as yellow and little of the blue comes out
+    return vec3f(0.8 * albedo.r + 0.5 * albedo.g, albedo.g, 0.25 * albedo.b) * (near * near);
+}
+
+// The same, with what comes off other things, or in at a door, known already (bounce.wgsl), and `thin`, how
+// much of a sun behind it comes through to the eye.
+fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f32, thin: f32, f0: vec3f, rough: f32) -> vec3f {
     let facing = dot(normal, frame.sun.xyz);
     // leaves let some light through from behind
     let direct = max(facing, 0.0) + through * max(-facing, 0.0);
@@ -708,6 +719,9 @@ fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f3
     var back = vec3f(0.0);  // glints and what is mirrored
     if shines {
         back = glint(normal, view, frame.sun.xyz, f0, rough) * in_sun * frame.sun_color.rgb;
+    }
+    if thin > 0.0 {
+        back += let_through(albedo, view) * (thin * in_sun) * frame.sun_color.rgb;
     }
     var around = mix(frame.ground_light.rgb, frame.sky_light.rgb, normal.y * 0.5 + 0.5);
     var lamps = vec3f(0.0);
@@ -1210,11 +1224,14 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
     } else if look == 3u || look == 7u {  // grass and weed: darker at the root, lit as the ground it stands on
         let rained = select(0.0, 0.3 * frame.weather.y, look == 3u);
         var albedo = in.color * mix(0.45, 1.35, in.uv.y) * (1.0 - rained);
+        var thin = select(0.0, frame.glow.w, look == 3u);
         if look == 3u && frame.haze.w > 0.0 {  // weed is under water, where none lies
             // the tips go first
-            albedo = mix(albedo, SNOW, laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0))));
+            let white = laden(frame.haze.w, in.uv.y, open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
+            albedo = mix(albedo, SNOW, white);
+            thin *= 1.0 - white;
         }
-        color = toned(lit_with(in.thrown, albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, vec3f(0.0), MATTE));
+        color = toned(lit_with(in.thrown, albedo, vec3f(0.0, 1.0, 0.0), in.pos, 0.0, thin, vec3f(0.0), MATTE));
     } else {
         var normal = normalize(in.normal);
         if !front && look != 4u {
@@ -1286,7 +1303,9 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         let f0 = mix(vec3f(0.04), own, metal);
         var light: vec3f;
         if look == 4u {
-            light = lit_with(in.thrown, own * (1.0 - metal), normal, in.pos, through, f0, rough);
+            // wood that is of a batch of leaves has no holes in its picture, and lets nothing through
+            let thin = select(0.0, frame.glow.w * (1.0 - white), through > 0.0);
+            light = lit_with(in.thrown, own * (1.0 - metal), normal, in.pos, through, thin, f0, rough);
         } else {
             light = lit(own * (1.0 - metal), normal, in.pos, through, f0, rough);
         }

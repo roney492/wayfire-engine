@@ -256,12 +256,15 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`; the default
-is 1, true, `Shadows::High`, 1.0, true, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow`; the default is
+1, true, `Shadows::High`, 1.0, true, true, 0.7), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
 another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
 so no picture waits. Other `shadows` build the renderer anew, which a player sees as a pause.
+`leaf_glow` is how much of a sun behind them `Look::Foliage` and `Look::Grass` let through to the eye, warmer and deeper
+in colour; in shade they let none through, and 0 is without it. In a script `quality leaf_glow=0 bounce=off` sets any of
+these, and `expect quality.leaf_glow > 0` reads them.
 
 ## The valley
 

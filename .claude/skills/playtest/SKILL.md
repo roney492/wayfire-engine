@@ -100,6 +100,7 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `listen` | a `hear` line for each sound played since the last `listen`, a `loop` line for each loop and bed audible now and a `music` line for a piece that is on |
 | `tell weather rain` | a name and a word for the game to read with `told` at its next step; takes no frame. What it takes is the game's own; a name it does not ask for is a mistake |
 | `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stands a post on the ground at x and z, hangs a cable between two posts (`cable wire p0 p1 0.1` with that much slack), sets a thing burning so hard; none takes a frame. Then `expect p0.down 1`, `p0.burnt` (0 to 1), `wire.sag` and `wire.low` in metres, `wire.held` (ends still on a post), `wire.in` (metres into anything that moves) and `wire.on.car` (links touching it) |
+| `quality bounce=off scale=0.5` | settings of `world.quality`, as `WAYFIRE_QUALITY` takes them; takes no frame. One the game sets at each step goes back. `expect quality.scale 0.5` reads one, on and off being 1 and 0 |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |
 | `shot a.png raw` | the picture as the window draws it, 4x smoothed, in place of the bigger one scaled down |

@@ -103,6 +103,7 @@ struct Uniforms {
     /// horizon (w is how far into the night it is), the glow toward a low sun and where that is.
     zenith: [f32; 4],
     horizon: [f32; 4],
+    /// The w of `glow` is how much of the sun leaves let through (`Quality::leaf_glow`).
     glow: [f32; 4],
     real_sun: [f32; 4],
     /// What leaves give way to: how many people, a ball round each, where each one's capsules are
@@ -2150,6 +2151,8 @@ impl Renderer {
             );
         }
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
+        let mut glow = hourly(|d| d.glow, 0.0);
+        glow[3] = crate::quality::of(world).leaf_glow;
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
@@ -2169,7 +2172,7 @@ impl Renderer {
             .to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
-            glow: hourly(|d| d.glow, 0.0),
+            glow,
             real_sun: hourly(|d| d.sun, 0.0),
             people,
             balls,

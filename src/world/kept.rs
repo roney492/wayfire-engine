@@ -84,9 +84,9 @@ impl Item {
     }
 }
 
-/// The vertices of a body's skin that are looked at, each with its part, and those of its hair.
+/// The vertices of a body's skin that are looked at, by its parts, and those of its hair.
 struct Sample {
-    skin: Vec<(u32, usize)>,
+    skin: Vec<Vec<u32>>,
     hair: Vec<u32>,
 }
 
@@ -99,8 +99,7 @@ fn sample(mesh: &Mesh, size: f32) -> Sample {
         let at = &mesh.vertices[v as usize];
         seen.insert((at.pos.map(|x| (x / cell).floor() as i32), at.normal.map(|n| n > 0.0), hair))
     };
-    let all = mesh.parts.iter().enumerate().flat_map(|(i, p)| p.vertices.iter().map(move |&v| (v, i)));
-    let skin = all.filter(|&(v, _)| first(v, false)).collect();
+    let skin = mesh.parts.iter().map(|p| p.vertices.iter().copied().filter(|&v| first(v, false)).collect()).collect();
     let loose = (0..mesh.pulled.len() as u32).filter(|&v| mesh.hair.is_some() && mesh.pulled[v as usize].hair > 0.2);
     let hair = loose.filter(|&v| first(v, true)).collect();
     Sample { skin, hair }
@@ -157,8 +156,8 @@ fn bits(points: &[Vec3]) -> Vec<(Vec3, Vec3, f32)> {
 struct Skins<'a> {
     bodies: Vec<Body<'a>>,
     samples: Vec<Arc<Sample>>,
-    /// Each vertex of a body's parts: where, which way it faces, and which part it is of.
-    skin: Vec<OnceCell<Vec<(Vec3, Vec3, usize)>>>,
+    /// Each vertex of each part of a body: where, and which way it faces.
+    skin: Vec<Vec<OnceCell<Vec<(Vec3, Vec3)>>>>,
     hair: Vec<OnceCell<Vec<Vec3>>>,
 }
 
@@ -227,7 +226,7 @@ impl World {
     }
 
     fn item(&self, kept: &mut Kept, name: &str) -> Option<(usize, Item)> {
-        let i = self.things.iter().position(|t| t.name == name)?;
+        let i = self.thing_at(name)?;
         let mesh = self.things[i].mesh;
         let item = kept.items.entry((mesh, self.meshes[mesh].revision)).or_insert_with(|| Item::of(&self.meshes[mesh]));
         Some((i, item.clone()))
@@ -253,7 +252,7 @@ impl World {
             self.kept.samples[&(mesh, self.meshes[mesh].revision)].clone()
         };
         let samples = bodies.iter().map(sample).collect();
-        let skin = bodies.iter().map(|_| OnceCell::new()).collect();
+        let skin = bodies.iter().map(|b| b.parts.iter().map(|_| OnceCell::new()).collect()).collect();
         let hair = bodies.iter().map(|_| OnceCell::new()).collect();
         Skins { bodies, samples, skin, hair }
     }
@@ -308,20 +307,21 @@ impl World {
                 // once each, deepest first
                 let mut seen = vec![false; placed.len()];
                 near.retain(|n| !std::mem::replace(&mut seen[n.2 / 64], true));
-                // the whole skin: of one part alone, the open ends give the wrong answer
-                let skin = skins.skin[who].get_or_init(|| {
-                    let (vertices, parts): (Vec<u32>, Vec<usize>) = skins.samples[who].skin.iter().copied().unzip();
-                    skinned(self, body.thing, vertices.into_iter()).into_iter().zip(parts).map(|((at, out), i)| (at, out, i)).collect()
-                });
+                // the skin of all the parts by it: of one part alone, the open ends give the wrong answer
                 let (from, to) = (low - 0.2, high + 0.2);
-                let close: Vec<&(Vec3, Vec3, usize)> =
-                    skin.iter().filter(|v| v.0.cmpge(from).all() && v.0.cmple(to).all() && asked(&body.parts[v.2])).collect();
+                let of = |i: usize| {
+                    let near = asked(&body.parts[i]) && body.at[i].as_ref().is_none_or(beside);
+                    let skin = || skinned(self, body.thing, skins.samples[who].skin[i].iter().copied());
+                    near.then(|| skins.skin[who][i].get_or_init(skin).iter().map(move |&(at, out)| (at, out, i)))
+                };
+                let close: Vec<(Vec3, Vec3, usize)> =
+                    (0..body.parts.len()).filter_map(of).flatten().filter(|v| v.0.cmpge(from).all() && v.0.cmple(to).all()).collect();
                 // inside: behind the face of the skin that is nearest, and not by a little
                 let mut deep: Vec<(f32, usize)> = near
                     .iter()
                     .take(ASKED)
                     .filter_map(|&(_, p, _)| {
-                        let &&(at, out, part) = close.iter().min_by(|x, y| x.0.distance_squared(p).total_cmp(&y.0.distance_squared(p)))?;
+                        let &(at, out, part) = close.iter().min_by(|x, y| x.0.distance_squared(p).total_cmp(&y.0.distance_squared(p)))?;
                         // how far behind the skin there: the way to the nearest vertex looked at is longer
                         let (far, under) = (at.distance(p), (at - p).dot(out));
                         let name = body.parts[part].name.to_lowercase();
@@ -343,7 +343,9 @@ impl World {
                 for (item, at) in ask.items {
                     for &(a, b, r) in &item.bits {
                         let (a, b, r) = (at.transform_point3(a), at.transform_point3(b), r - TOUCH * 0.5);
-                        if hair.iter().filter(|&&p| from_line(p, a, b) < r).count() >= 3 {
+                        let (from, to) = (a.min(b) - r, a.max(b) + r);
+                        let hair = hair.iter().filter(|p| p.cmpge(from).all() && p.cmple(to).all());
+                        if hair.filter(|&&p| from_line(p, a, b) < r).count() >= 3 {
                             return Some((format!("{}.hair", body.name), r));
                         }
                     }
@@ -466,6 +468,7 @@ impl World {
         let (to_world, from_world) = (Mat4::from_translation(pivot), Mat4::from_translation(-pivot));
         let was = kept.last.get(&key).filter(|l| self.frame <= l.0 + 3).map(|l| (l.1, to_world * l.2 * from_world));
         self.kept = kept;
+        // (the skins are the same whichever way is asked)
         let skins = self.skins();
         let mut found = if sleeves { self.clear_way(&mut solids, &skins, &items, at, holder, pivot, away, was, true) } else { None };
         if found.is_none() {

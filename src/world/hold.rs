@@ -266,7 +266,7 @@ impl World {
         if let Some(&long) = self.ladders.long.get(name) {
             return self.reach_ladder(feet, w.facing, name, long);
         }
-        let thing = self.things.iter().find(|t| t.name == name)?;
+        let thing = &self.things[self.thing_at(name)?];
         let body = &self.physics.bodies[thing.body];
         // what is pinned, or in other hands, is not loose; and what is well off is not looked at
         // closer, for its box takes every corner of its mesh

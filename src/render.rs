@@ -740,6 +740,8 @@ pub struct Renderer {
     /// Where the wide shadow picture was drawn from, the world's `still` count then and where the
     /// light came from.
     far_drawn: Option<(Vec3, Mat4, u64, Vec3)>,
+    /// The last frame's list of instances, kept for the room it takes.
+    gathered: Vec<Instance>,
     /// Tiles of broken rock on the card: when each was last drawn, its vertices, indices and how many.
     crags: std::collections::HashMap<usize, (u64, wgpu::Buffer, wgpu::Buffer, u32)>,
     /// Pictures drawn so far.
@@ -1414,6 +1416,7 @@ impl Renderer {
             shade: None,
             painter,
             far_drawn: None,
+            gathered: Vec::new(),
             crags: Default::default(),
             drawn: 0,
             open_drawn: None,
@@ -1678,8 +1681,9 @@ impl Renderer {
         height: u32,
         // half the width of the sun's two squares
         reach: [f32; 2],
+        // empty, with the room that the last frame's list took: asked for anew it is megabytes a frame
+        mut all: Vec<Instance>,
     ) -> (Vec<Instance>, Vec<Run>, [Vec<Run>; 3], Vec<[[f32; 4]; 4]>, Vec<Run>) {
-        let mut all = Vec::new();
         let mut bones: Vec<[[f32; 4]; 4]> = Vec::new();
         let (mut visible, mut casters) = (Vec::new(), [Vec::new(), Vec::new(), Vec::new()]);
         let mut shown = Vec::new();
@@ -1692,13 +1696,16 @@ impl Renderer {
                 && mirror.is_some_and(|(level, sides)| center.y + radius > level && seen(&sides, center, radius))
         };
         let lone = world.light.is_some();
+        let run = |mesh: usize, ground: bool, from: u32, to: usize, bends: bool, lean: bool| Run {
+            mesh, from, to: to as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean,
+        };
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
                 let from = all.len() as u32;
                 let bends = found.iter().any(|i| i.look & BENDS != 0);
                 let lean = lone && !bends && found.iter().all(|i| i.look & WORN == 0 && !matches!(i.look & 15, 3 | 7));
                 all.extend(found);
-                runs.push(Run { mesh, from, to: all.len() as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean });
+                runs.push(run(mesh, ground, from, all.len(), bends, lean));
             }
         };
         let instance = |model: Mat4, id: usize, look: Look, bends: bool| {
@@ -1939,13 +1946,18 @@ impl Renderer {
             let id = world.things.len() + 1 + world.batches.len();
             // (the few tufts by somebody are drawn apart: the rest keep the quick way of what bends
             // for nobody. Low, grass stands still.)
-            let (mut found, mut beside) = (Vec::new(), Vec::new());
+            let (mut found, mut beside, mut open) = (Vec::new(), Vec::new(), Vec::new());
             let bends = !low && world.gives_way("grass", Look::Grass);
             for (&(x, z), tufts) in &grass.patches {
                 let (x, z) = ((x as f32 + 0.5) * grass.cell, (z as f32 + 0.5) * grass.cell);
                 let middle = Vec3::new(x, world.height_at(x, z).unwrap_or(0.0), z);
                 if seen(&frustum, middle, grass.cell * 1.5) {
-                    let near = |m: Mat4| bends && beside_people(bodies, m.w_axis.truncate(), 0.6);
+                    // (most of it is by nobody, and is not asked about tuft by tuft)
+                    if !bends || !beside_people(bodies, middle, grass.cell * 1.5 + 0.6) {
+                        open.push(tufts);
+                        continue;
+                    }
+                    let near = |m: Mat4| beside_people(bodies, m.w_axis.truncate(), 0.6);
                     for &m in tufts {
                         let near = near(m);
                         if near { &mut beside } else { &mut found }.push(instance(m, id, Look::Grass, near));
@@ -1959,6 +1971,12 @@ impl Renderer {
             push(&mut visible, grass.mesh, false, beside);
             if let Some(run) = visible.last_mut().filter(|_| any) {
                 run.bends = false;
+            }
+            // (and straight into the list: it is most of what there is)
+            let from = all.len() as u32;
+            all.extend(open.into_iter().flatten().map(|&m| instance(m, id, Look::Grass, false)));
+            if all.len() as u32 > from {
+                visible.push(run(grass.mesh, false, from, all.len(), false, lone && !matches!(Look::Grass as u32, 3 | 7)));
             }
         }
         (all, visible, casters, bones, shown)
@@ -2029,8 +2047,10 @@ impl Renderer {
         let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
         let reflection = level.map(|y| mirrored(view_proj, y));
         let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
+        let mut room = std::mem::take(&mut self.gathered);
+        room.clear();
         let (instances, visible, casters, bones, shown) =
-            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height, reach);
+            self.gather(world, eye, at, [near_view, far_view], view_proj, dark, sun, kept.is_none(), &bodies, open_again.then_some(eye), mirror, height, reach, room);
         let mirroring = level.is_some() && water_shows(world, &sides(view_proj), eye, &visible);
         let past = (UNMOVED * size_of::<Mat4>()) as u64;
         self.queue.write_buffer(&self.bones, past, bytemuck::cast_slice(&bones));
@@ -2053,6 +2073,7 @@ impl Renderer {
             self.instances = buffer(&self.device, (bytes.len() as u64).next_power_of_two(), usage);
         }
         self.queue.write_buffer(&self.instances, 0, bytes);
+        self.gathered = instances;
         let sky_light = day.as_ref().map_or_else(|| self.bound.as_ref().map_or(Vec3::ONE, |b| b.daylight.sky), |d| d.sky_light);
         let sky_light = own.map_or(sky_light, |light| Vec3::from_array(light.ambient));
         of_kind(PROBE, || self.plan_bounce(world, eye, target - eye, sky_light));

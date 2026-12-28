@@ -991,6 +991,8 @@ pub struct World {
     pub(crate) meshes: Vec<Mesh>,
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
+    /// Where each was last found by its name (`thing_at`).
+    known: std::cell::RefCell<HashMap<String, usize>>,
     /// The world to be made in place of this one, and how many there were before it: again.rs.
     pub(crate) next: Option<crate::again::Make>,
     pub(crate) made: u64,
@@ -1108,6 +1110,8 @@ pub struct World {
     pub lamps: Vec<Lamp>,
     /// How far the camera has risen for want of room behind the player, 0 to 1.
     lift: f32,
+    /// Where the camera and the player were in this step, once there has been one (`how_far`).
+    about: Option<[Vec3; 2]>,
     pub(crate) sounds: Sounds,
     /// Steps, ambience and music, which the engine plays by itself, and the volumes.
     pub audio: Audio,
@@ -2019,10 +2023,23 @@ impl World {
         }
     }
 
+    /// Which thing has this name. Where it was last found is looked at first: a game asks after the same
+    /// ones hundreds of times a step, and there may be thousands to go through.
+    pub(crate) fn thing_at(&self, name: &str) -> Option<usize> {
+        let mut known = self.known.borrow_mut();
+        if let Some(&i) = known.get(name).filter(|&&i| self.things.get(i).is_some_and(|t| t.name == name)) {
+            return Some(i);
+        }
+        let i = self.things.iter().position(|t| t.name == name)?;
+        known.insert(name.into(), i);
+        Some(i)
+    }
+
     /// Draw a thing's mesh at `at` without moving what is solid: for what has no shape, as a tool in
     /// a hand. A scale of zero hides it.
     pub fn place_thing(&mut self, name: &str, at: Mat4) {
-        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else { return self.unknown("place_thing", name) };
+        let Some(i) = self.thing_at(name) else { return self.unknown("place_thing", name) };
+        let thing = &mut self.things[i];
         let body = &self.physics.bodies[thing.body];
         thing.local = Mat4::from_rotation_translation(*body.rotation(), body.translation()).inverse() * at;
         if body.is_fixed() && !thing.moved {
@@ -2102,10 +2119,10 @@ impl World {
     /// is in the mesh to where it is now. Things that share a mesh each have their own. `Skin::bend`
     /// does this from the moves `Skin::pose` takes.
     pub fn set_bones(&mut self, name: &str, bones: Vec<Mat4>) {
-        let Some(thing) = self.things.iter_mut().find(|t| t.name == name) else {
+        let Some(i) = self.thing_at(name) else {
             return self.unknown("set_bones", name);
         };
-        thing.bones = bones;
+        self.things[i].bones = bones;
         if !self.crowded {
             let posed: usize = self.things.iter().map(|t| t.bones.len()).sum();
             if posed > crate::render::POSABLE {
@@ -2283,7 +2300,7 @@ impl World {
     /// Where the thing of this name is, as `move_thing` would take it back: the origin of its mesh
     /// and how it is turned; for a walker its feet and the way it faces. None for the ground.
     pub fn thing_pose(&self, name: &str) -> Option<Pose> {
-        let thing = self.things.iter().find(|t| t.name == name && t.look != Look::Ground)?;
+        let thing = Some(&self.things[self.thing_at(name)?]).filter(|t| t.look != Look::Ground)?;
         let body = &self.physics.bodies[thing.body];
         if let Some(w) = self.walkers.iter().find(|w| w.body == thing.body) {
             return Some(Pose::from_parts(body.translation() - Vec3::Y * MIDDLE, Quat::from_rotation_y(w.facing)));
@@ -2679,6 +2696,8 @@ impl World {
             self.hang_cables();
             self.boats_after(&input);
             self.raise_camera();
+            let eye = self.camera().0;
+            self.about = Some([eye, self.walker("player").map_or(eye, |w| self.physics.bodies[w.body].translation())]);
             self.check_clips();
             self.find_hits();
             self.leave_wakes();
@@ -3294,6 +3313,20 @@ impl World {
                 *worst = worst.max(depth);
             }
         }
+    }
+
+    /// How far a place is from the camera, as near as a sight brings it, or from the player if that is less:
+    /// as they were in this step, for the camera's own place is not found for nothing. 0 before the first.
+    pub(crate) fn how_far(&self, at: Vec3) -> f32 {
+        self.about.map_or(0.0, |[eye, player]| (eye.distance(at) / self.camera.zoom.max(1.0)).min(player.distance(at)))
+    }
+
+    /// Whether one who stands there is too far from the camera and from the player for anybody to see an
+    /// arm that goes a little into its own side, or a boot a little into the ground. A pose is let be then:
+    /// putting that right is most of the work of posing somebody, and a world has far more people in it than
+    /// are ever near. They are put right again by the time they are come to.
+    pub(crate) fn far_off(&self, at: Vec3) -> bool {
+        self.how_far(at) > crate::loose::FAR
     }
 
     /// What the camera looks at, as it follows the player.

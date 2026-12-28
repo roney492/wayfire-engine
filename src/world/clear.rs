@@ -260,6 +260,9 @@ impl World {
     /// a pose after `put_feet_down`. `at` is what its model is drawn at. One who swims or rides is
     /// left as they are. Gives how far any of it is in the ground still, in metres.
     pub fn keep_out_of_ground(&mut self, name: &str, flesh: &Flesh, at: Mat4, moves: &mut [Mat4]) -> f32 {
+        if self.far_off(at.w_axis.truncate()) {
+            return 0.0;
+        }
         let nothing = Done { body: Vec3::ZERO, turns: [Quat::IDENTITY; 2], limbs: vec![Default::default(); flesh.limbs.len()] };
         let middle = (at * moves[0]).transform_point3(flesh.joints[0]);
         let free = self.swimming(name).is_some() || self.riding(name).is_some();

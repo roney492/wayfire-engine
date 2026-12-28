@@ -176,7 +176,7 @@ impl Watch {
     /// in which a blow throws a head back before they can give way.
     fn in_wall(&mut self, world: &World, out: &mut Vec<Warning>) {
         for person in world.people() {
-            if person.held || person.climbing || person.swimming || world.vault(person.name).is_some() {
+            if person.held || person.climbing || person.swimming || world.vault(person.name).is_some() || world.far_off(person.feet) {
                 continue;
             }
             let now = world.in_walls(person.name);
@@ -466,6 +466,10 @@ impl Watch {
             .collect();
         let clear = |(low, high): (Vec3, Vec3), (from, to): (Vec3, Vec3)| (low - to).max(from - high).max_element() > CLEAR;
         for (mine, me) in bodies.iter().enumerate() {
+            // (a pose far off is let be)
+            if world.far_off(model_of(world, me.thing).w_axis.truncate()) {
+                continue;
+            }
             // what is anywhere near this character, found once for all their parts
             let (low, high) = whole[mine];
             let nearby: Vec<&Drawn> =

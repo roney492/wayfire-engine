@@ -30,7 +30,8 @@ impl Watch {
         for body in posed(world) {
             let name = body.name;
             let off_them = world.climbing(name).is_some() || world.swimming(name).is_some() || world.vault(name).is_some();
-            if off_them || world.on_ladder(name).is_some() || world.riding(name).is_some() || world.allowed("sunk", name) {
+            let far = world.far_off(model_of(world, body.thing).w_axis.truncate());
+            if off_them || far || world.on_ladder(name).is_some() || world.riding(name).is_some() || world.allowed("sunk", name) {
                 continue;
             }
             let thing = &world.things[body.thing];

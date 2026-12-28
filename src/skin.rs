@@ -107,7 +107,9 @@ impl Skin {
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
-        Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() }
+        let skin = Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() };
+        skin.loosen(world);
+        skin
     }
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.

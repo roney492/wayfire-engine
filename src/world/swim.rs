@@ -215,6 +215,9 @@ impl World {
             let turn = (to - facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             turned += turn.clamp(-TURNS * DT, TURNS * DT);
         }
+        // the waves lift one
+        let still = level;
+        let level = self.water_at(from.x, from.z).unwrap_or(level);
         // down on the surface rather than up from the bed: `rest` is where one floats
         let bed = self.height_at(from.x, from.z).unwrap_or(f32::MIN);
         let rest = (level - FLOAT + (w.water.time * 2.1).sin() * 0.02).max(bed) + 0.9 + HOVER;
@@ -301,7 +304,7 @@ impl World {
 
         // the feet have found the bed
         let bed = self.height_at(next.x, next.z).unwrap_or(f32::MIN);
-        if level - bed < LEAVE && self.room_at(Vec3::new(next.x, bed, next.z), 0.25) {
+        if still - bed < LEAVE && self.room_at(Vec3::new(next.x, bed, next.z), 0.25) {
             next.y = self.resting(next.x, next.z, next.y);
             self.stand(i, None);
         } else if blocked && !diving && let Some(haul) = self.way_out(i, from, way, level) {

@@ -142,6 +142,21 @@ struct Splash {
 }
 
 impl Splash {
+    fn new(front: &Front, renderer: &Renderer, height: u32) -> Splash {
+        Splash {
+            front: front.clone(),
+            art: Art::new(front, height),
+            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
+            device: renderer.device.clone(),
+            queue: renderer.queue.clone(),
+            up: Instant::now(),
+            done: 0.04,
+            frames: 0,
+            last: Instant::now(),
+            longest: 0.0,
+        }
+    }
+
     /// Paint it as it is now over a picture, on `page`, a world of its own to write on.
     fn paint(&mut self, page: &mut World, doing: &'static str, solid: f32, on: &wgpu::Texture) {
         page.hud.screen = screen_of(on.width(), on.height());
@@ -469,18 +484,7 @@ impl App {
     ) {
         let depth = renderer.depth_view(config.width, config.height);
         let color = renderer.color_view(config.width, config.height);
-        let mut splash = Splash {
-            front: self.front.clone(),
-            art: Art::new(&self.front, config.height),
-            painter: Painter::new(&renderer.device, &renderer.queue, renderer.painter.format),
-            device: renderer.device.clone(),
-            queue: renderer.queue.clone(),
-            up: Instant::now(),
-            done: 0.04,
-            frames: 0,
-            last: Instant::now(),
-            longest: 0.0,
-        };
+        let mut splash = Splash::new(&self.front, &renderer, config.height);
         let target = Arc::new(target);
         splash.show(&mut World::new(), &target, 0);
         if let Some(window) = &window {
@@ -495,8 +499,24 @@ impl App {
         self.moving = Some(Moving::start(splash, target));
     }
 
+    /// Go on to the world that this one gives way to, behind the splash again.
+    fn again(&mut self, make: crate::again::Make) {
+        if let Some(screen) = &self.screen {
+            let splash = Splash::new(&self.front, &screen.renderer, screen.config.height);
+            self.moving = Some(Moving::start(splash, screen.target.clone()));
+        }
+        // the old one's sounds end with it
+        self.audio = None;
+        let old = std::mem::take(&mut self.world);
+        self.begin(Box::new(move || old.followed_by(make)));
+        self.owed = 0.0;
+    }
+
     /// One turn of the loop: the pads, the world's steps, the sound and a picture. False to leave.
     fn frame(&mut self) -> bool {
+        if let Some(make) = self.world.next.take() {
+            self.again(make);
+        }
         let Some(screen) = &mut self.screen else { return true };
         // the keys and the mouse reach the world as they happen; the step adds what they ask of the player
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
@@ -532,7 +552,7 @@ impl App {
         if screen.window.is_some() {
             self.world.frame_seconds = self.pace;
         }
-        while self.owed >= DT && !self.world.quitting {
+        while self.owed >= DT && !self.world.quitting && self.world.next.is_none() {
             self.world.step(&Input::default());
             self.owed -= DT;
         }

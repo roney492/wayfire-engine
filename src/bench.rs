@@ -17,7 +17,7 @@ pub(crate) const ROW: &str = "WAYFIRE_BENCH_ROW";
 const PLAIN: &str = "wait 60\nbench around 600";
 const SIZES: [&str; 3] = ["1920x1080", "1280x720", "2560x1440"];
 /// With no setting asked for, each of these is tried alone at the first size.
-const CHANGES: [&str; 6] = ["msaa=1", "shadows=low", "shadows=off", "scale=0.5", "bounce=off", "graphics=low"];
+const CHANGES: [&str; 6] = ["msaa=4", "shadows=low", "shadows=off", "scale=0.5", "bounce=off", "graphics=low"];
 const USAGE: &str = "--bench [SCRIPT.txt] [--sizes WxH,WxH] [--msaa 1,4] [--shadows off,low,high] [--scale 0.5,1] [--bounce off,on] [--graphics low,high]";
 
 fn size_of(text: &str) -> Option<(u32, u32)> {
@@ -209,7 +209,9 @@ pub(crate) fn word(
     let view = out.create_view(&Default::default());
     let (mut color, mut depth) = (r.color_view(width, height), r.depth_view(width, height));
     let mut picture = |r: &mut Renderer, world: &World| {
-        if r.fit(world) {
+        let anew = r.fit(world);
+        r.time_passes(true);
+        if anew {
             (color, depth) = (r.color_view(width, height), r.depth_view(width, height));
         }
         r.draw(world, (width, height), &color, Some(&view), None, &depth);
@@ -220,19 +222,23 @@ pub(crate) fn word(
     picture(r, world);
     picture(r, world);
     world.hold_only(keys);
-    let (mut steps, mut wholes) = (Vec::new(), Vec::new());
+    r.card_ms();
+    let (mut steps, mut wholes, mut owns) = (Vec::new(), Vec::new(), Vec::new());
     for _ in 0..frames {
         if world.quitting {
             break;
         }
-        let began = Instant::now();
+        let (began, own) = (Instant::now(), crate::cost::own_ms());
         world.step(&input);
         steps.push(began.elapsed().as_secs_f32() * 1000.0);
         // a game may set its own at every step
         world.graphics = graphics.unwrap_or(world.graphics);
         picture(r, world);
         wholes.push(began.elapsed().as_secs_f32() * 1000.0);
+        let own = (crate::cost::own_ms() - own) as f32;
+        owns.push(own + r.card_ms().unwrap_or(0.0));
     }
+    r.time_passes(false);
     world.resized(was.0, was.1);
     if wholes.is_empty() {
         return None;
@@ -240,6 +246,8 @@ pub(crate) fn word(
     let (step, frame) = (mean(&steps), mean(&wholes));
     steps.sort_by(f32::total_cmp);
     wholes.sort_by(f32::total_cmp);
+    let own = mean(&owns);
+    owns.sort_by(f32::total_cmp);
     let figures = [
         ("step_ms", step),
         ("step_p99_ms", percentile(&steps, 0.99)),
@@ -248,6 +256,10 @@ pub(crate) fn word(
         ("p99_ms", percentile(&wholes, 0.99)),
         ("worst_ms", percentile(&wholes, 1.0)),
         ("fps", 1000.0 / frame),
+        // the work alone, of the program and of the card, whatever else the PC is at
+        ("own_ms", own),
+        ("own_p99_ms", percentile(&owns, 0.99)),
+        ("own_worst_ms", percentile(&owns, 1.0)),
     ];
     let quality: Quality = of(world);
     let mut line = format!(
@@ -265,7 +277,7 @@ pub(crate) fn word(
         line += &format!(" {name}={value:.places$}");
     }
     line += &format!(" state={:016x}", world.fingerprint());
-    world.timed = figures.to_vec();
+    figures.into_iter().for_each(|(name, value)| world.time(name, value));
     let software = if r.software.is_some() { " (software, not a graphics card)" } else { "" };
     Some(line + &format!(" card={}{software}", r.card))
 }
@@ -283,7 +295,7 @@ mod tests {
         let plain = asked(&[]).unwrap();
         assert_eq!((plain.0, plain.1.len()), (None, SIZES.len() + CHANGES.len()));
         assert_eq!(plain.1[0], "size=1920x1080");
-        assert_eq!(plain.1[3], "size=1920x1080 msaa=1");
+        assert_eq!(plain.1[3], "size=1920x1080 msaa=4");
         let given = args("walk.txt --sizes 64x64,32x32 --msaa 1,4 --shadows off");
         let (script, rows) = asked(&given).unwrap();
         assert_eq!(script, Some("walk.txt"));
@@ -345,10 +357,10 @@ mod tests {
             world.quality = quality;
             world
         }
-        let small = Quality { msaa: 1, shadows: Shadows::Off, scale: 0.25, bounce: false };
+        let small = Quality { msaa: 1, edges: true, shadows: Shadows::Off, scale: 0.25, bounce: false };
         let folder = std::env::temp_dir().join(format!("wayfire-bench-{}", std::process::id()));
         let timed = format!(
-            "bench around 3\nexpect frame_ms > 0\nexpect step_ms >= 0\nexpect p99_ms > 0\nstats 64x64\n\
+            "bench around 3\nexpect frame_ms > 0\nexpect own_ms > 0\nexpect own_worst_ms > 0\nexpect step_ms >= 0\nexpect p99_ms > 0\nstats 64x64\n\
              shot \"{}\" 64x64 raw\nexpect fps > 0",
             folder.join("a.png").display()
         );

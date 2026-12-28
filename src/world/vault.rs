@@ -225,14 +225,26 @@ impl World {
             return None;
         }
         let edge = Vec3::new(met.x, middle, met.z);
-        let hand = |by: f32| {
-            let along = (last * 0.5).min(0.07);
-            let y = top_of(by, along);
-            let y = if (y - middle).abs() < 0.2 { y } else { middle };
-            let at = edge + right_of(way) * by + way * along;
-            Vec3::new(at.x, y, at.z)
+        // how far across the top is there, to its middle, and how high: a rail is thinner than the post it is nailed to,
+        // which may stand before it
+        let over = |by: f32| {
+            let tops = (-12..=(last.min(0.2) / 0.01) as i32).map(|k| 0.005 + k as f32 * 0.01).map(|along| (along, top_of(by, along)));
+            let on: Vec<(f32, f32)> = tops.filter(|t| (t.1 - middle).abs() < 0.2).collect();
+            let (first, end) = (on.first()?.0, on.last()?.0);
+            Some((((first + end) * 0.5).min(first + 0.07), on.iter().map(|t| t.1).fold(f32::MIN, f32::max)))
         };
-        Some(Lip { edge, way, top, thick: last, hands: [hand(-0.21), hand(0.21)] })
+        // a shoulder's width out, or as near to that as the top is level for the breadth of a hand: one laid on a
+        // rail close by a post would be in the post
+        let hand = |side: f32| {
+            let level = |by: f32| {
+                let ys = [-0.07, 0.0, 0.07].map(|more| over(by * side + more).map_or(f32::MIN, |o| o.1));
+                ys[1] > f32::MIN && ys.iter().all(|y| (y - ys[1]).abs() < 0.03)
+            };
+            let by = side * [0.21, 0.24, 0.18, 0.27, 0.15, 0.3, 0.12, 0.33, 0.09, 0.36].into_iter().find(|&by| level(by)).unwrap_or(0.21);
+            let (along, y) = over(by).unwrap_or(((last * 0.5).min(0.07), middle));
+            (edge + right_of(way) * by + way * along).with_y(y)
+        };
+        Some(Lip { edge, way, top, thick: last, hands: [hand(-1.0), hand(1.0)] })
     }
 
     /// What there is to stand on below a point. A ray down a seam of the ground can slip through it,
@@ -553,6 +565,24 @@ mod tests {
                     let (how, at) = jump(&mut world, lead, input);
                     assert!(how == Some(Over::Vault) && at.z > 1.3 && at.y < 0.05, "{how:?} from {x} at {degrees}, {lead} {}: {at}", input.run);
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_hand_is_laid_on_the_rail_and_not_by_a_post() {
+        for k in 0..16 {
+            let x = 1.5 + k as f32 * 0.05;
+            let mut world = field(|w| fence(w, 1.0));
+            world.move_thing("player", Pose::from_translation(Vec3::new(x, 0.0, 0.55)));
+            (0..3).for_each(|_| world.step(&NONE));
+            let hands = (0..40).find_map(|k| {
+                world.step(&Input { jump: k == 0, ..NONE });
+                world.vault("player").map(|v| v.hands)
+            });
+            for hand in hands.expect("over it") {
+                assert!((hand.x - 1.9).abs() > 0.055 + 0.06 && (hand.y - 1.175).abs() < 0.01, "from {x}: {hand}");
+                assert!((0.08..0.4).contains(&(hand.x - x).abs()), "from {x}: {hand}");
             }
         }
     }

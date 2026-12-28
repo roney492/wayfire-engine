@@ -144,13 +144,15 @@ is in the garment (moved out along its normal, coloured), or `None`. Add it with
 To draw somebody as something else for a while (out of their coat), `set_hidden` their own thing rather than
 scaling it to nothing: its pose is kept, so the checks on their hands and rays at them still find them.
 
-## Hair
+## Hair and clothes
 
-`skin.grow_hair(&mut world);` once, as the model is loaded (after `transform`, before any garment), finds the
-hair on a character by its colour and from then on swings it on everyone drawn with that mesh: it trails on a
-run, swings on a turn or a stop, and stirs in `world.weather.wind`. It returns how many vertices it took for
-hair; 0 (bald, or no bone named "head") changes nothing. Not for a model in a hat: what is on the crown is taken
-for hair. Scripts: `expect anna.hair < 0.01`, `expect anna.trail > 0.01`.
+Nothing to call. As a model that walks upright is loaded, the engine finds its hair, the hem of its jacket, jersey or skirt and
+the ends of its sleeves, by the colours of its picture and by its bones (`head`, `hips`, `upleg` or `thigh`, `forearm` or
+`lowerarm`, `hand`), and swings them on everyone drawn with that mesh, and on garments cut from it: they bob with each
+step, trail on a run, swing on a turn or a stop, blow in `world.weather.wind` out of doors, and hang when wet.
+`world.loose` says how much: 1 as it comes, 0 not at all. A model in a hat has the hat taken for hair; a top and trousers
+of one colour have no hem. Scripts: `expect anna.hair < 0.01`, `expect anna.trail > 0.01`, `expect anna.cloth > 0.01`, and
+`expect loose_ms < 0.5` for what all of it costs in a step.
 
 ## Weather
 

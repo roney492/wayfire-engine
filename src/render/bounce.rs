@@ -30,6 +30,14 @@ const AHEAD: f32 = 4.0;
 /// Probes of each grid that send out rays in a frame, besides those the camera has just come to: all
 /// of the fine grid in half a second, and of the wide one in two.
 const TURN: [usize; 2] = [192, 48];
+/// One of so many of the fine grid's while the light stays as it is.
+const CALM: usize = 2;
+/// Frames for which all of them do after it has changed: by the sky's light, a lamp, or something set
+/// down, taken away or shut. A turn brings a probe four tenths of the way, and each wall the light
+/// goes on to from the last takes turns of its own: a room by an open door is ten seconds growing light.
+const HURRY: u64 = 600;
+/// What moves after so many frames with nothing moving is something new; what goes on moving is not.
+const REST: u64 = 60;
 /// A number that shares no factor with `PROBE_COUNT`: probes that take turns lie far apart, so that a
 /// change does not sweep through a room.
 const STRIDE: usize = 2657;
@@ -105,6 +113,12 @@ pub(super) struct Bounce {
     /// The sky's light when probes were last lit.
     sky: Vec3,
     frame: u64,
+    /// The parts of a turn that probes have had, what the light was when it last changed (the sky's, and
+    /// a number for the rest), whether what moves has lately, and the frame up to which there is hurry.
+    turned: [usize; 2],
+    lit: (Vec3, u64),
+    lay: (u64, u64),
+    hurry: u64,
     /// For the frame at hand: what to draw into each grid of blocks, and how many probes to ask in
     /// each go, from which place in the list.
     runs: [Option<Vec<Run>>; 2],
@@ -201,6 +215,10 @@ impl Bounce {
             first: None,
             sky: Vec3::ONE,
             frame: 0,
+            turned: [0; 2],
+            lit: (Vec3::ZERO, 0),
+            lay: (0, 0),
+            hurry: 0,
             runs: [None, None],
             goes: Vec::new(),
         }
@@ -286,8 +304,9 @@ fn number(k: usize, cell: IVec3) -> u32 {
 }
 
 /// The probes to ask this frame: those that a grid now has and had not before, and those whose turn
-/// it is. None when the grids are somewhere else altogether.
-fn turn(was: [IVec3; 2], now: [IVec3; 2], frame: u64) -> Option<Vec<u32>> {
+/// it is after so many of each grid have `turned`, of the fine grid's one of so many `calm`. None when the
+/// grids are somewhere else altogether.
+fn turn(was: [IVec3; 2], now: [IVec3; 2], turned: &mut [usize; 2], calm: usize) -> Option<Vec<u32>> {
     let mut asked = Vec::new();
     for k in 0..2 {
         let by = (now[k] - was[k]).abs();
@@ -309,8 +328,9 @@ fn turn(was: [IVec3; 2], now: [IVec3; 2], frame: u64) -> Option<Vec<u32>> {
         return None;
     }
     for (k, count) in TURN.into_iter().enumerate() {
-        let from = frame as usize * count;
-        asked.extend((from..from + count).map(|i| ((i * STRIDE) % PROBE_COUNT + k * PROBE_COUNT) as u32));
+        let from = turned[k];
+        turned[k] += if k == 0 { count / calm } else { count };
+        asked.extend((from..turned[k]).map(|i| ((i * STRIDE) % PROBE_COUNT + k * PROBE_COUNT) as u32));
     }
     asked.truncate(MOST_NEW);
     Some(asked)
@@ -359,7 +379,9 @@ impl Renderer {
         let frame = self.bounce.frame;
         let middle = eye + Vec3::new(toward.x, 0.0, toward.z).normalize_or_zero() * AHEAD;
         let first = APART.map(|apart| (middle / apart).floor().as_ivec3() - PROBES / 2 + 1);
-        let goes = self.bounce.first.filter(|_| !settle).and_then(|was| turn(was, first, frame));
+        let calm = self.calm(world, middle, sky, frame);
+        let turned = &mut self.bounce.turned;
+        let goes = self.bounce.first.filter(|_| !settle).and_then(|was| turn(was, first, turned, calm));
         let anew = goes.is_none();
 
         let mut all: Vec<Instance> = Vec::new();
@@ -368,7 +390,7 @@ impl Renderer {
             let low = (middle / step).round().as_ivec3() - BLOCKS / STEP / 2;
             let corner = low.as_vec3() * step;
             // the wide grid has only what stays where it is
-            let lay = if k == 0 { self.lie_of_movers(world, corner) } else { 0 };
+            let lay = if k == 0 { self.bounce.lay.0 } else { 0 };
             let same = |was: &Drawn| (was.low, was.still, was.lay) == (low, world.still, lay);
             // what moves may wait a little, and so may the wide grid when the fine one is drawn
             let waits = |was: &Drawn| {
@@ -430,6 +452,36 @@ impl Renderer {
             sky: self.bounce.sky.extend(0.0).to_array(),
         };
         self.queue.write_buffer(&self.bounce.uniform, 0, bytemuck::bytes_of(&told));
+    }
+
+    /// The part of its probes that a frame needs ask, one of so many: all for a while after the light
+    /// has changed. What moves all the time counts for nothing new.
+    fn calm(&mut self, world: &World, middle: Vec3, sky: Vec3, frame: u64) -> usize {
+        let step = BLOCK[0] * STEP as f32;
+        let corner = ((middle / step).round().as_ivec3() - BLOCKS / STEP / 2).as_vec3() * step;
+        let lay = self.lie_of_movers(world, corner);
+        let mut lamps = Print::default();
+        lamps.add(world.still);
+        for lamp in world.lit().iter() {
+            // a flame that flickers is the same flame
+            lamps.floats(&(lamp.at * 2.0).round().to_array());
+            lamps.add(u64::from(lamp.color.iter().any(|&c| c > 0.02)));
+        }
+        let bounce = &mut self.bounce;
+        let (was, rest) = bounce.lit;
+        let darker = (sky - was).abs().max_element() > 0.03 * was.max_element().max(0.01);
+        if darker || rest != lamps.value() {
+            bounce.lit = (sky, lamps.value());
+            bounce.hurry = frame + HURRY;
+        }
+        let (lay_was, moved) = bounce.lay;
+        if lay != lay_was {
+            if frame > moved + REST {
+                bounce.hurry = frame + HURRY;
+            }
+            bounce.lay = (lay, frame);
+        }
+        if frame < bounce.hurry { 1 } else { CALM }
     }
 
     /// How far a thing reaches from its middle as it lies.
@@ -626,6 +678,35 @@ mod tests {
         assert_eq!(shut, back(&mut world), "the same again");
     }
 
+    /// Frame after frame, as in a window, a room grows light when its door opens as fast as if all the probes
+    /// had their turn in every frame, though fewer do when nothing has changed for a while.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_room_grows_light_as_fast_as_ever_when_its_door_opens() {
+        let grown = |always: bool| {
+            let mut world = room([0.8; 3]);
+            let mut renderer = Renderer::offscreen();
+            let mut back = |world: &mut World| {
+                if always {
+                    renderer.bounce.hurry = u64::MAX;
+                }
+                world.camera.fixed = Some((Vec3::new(0.0, 1.6, -1.0), Vec3::new(0.0, 1.4, 3.0)));
+                let frame = renderer.next_frame(world, 96, 54);
+                frame.rgba.chunks(4).map(|p| f32::from(p[1])).sum::<f32>() / (96.0 * 54.0)
+            };
+            (0..300).for_each(|_| _ = back(&mut world));
+            assert!(world.move_thing("door", Pose::from_translation(Vec3::new(9.0, 1.2, 0.0))));
+            (0..1200).map(|_| back(&mut world)).collect::<Vec<f32>>()
+        };
+        let (new, old) = (grown(false), grown(true));
+        for i in [0, 30, 60, 120, 240, 420, 599, 700, 800, 1000, 1199] {
+            println!("frame {i}: {:.2} and {:.2} with all of them always", new[i], old[i]);
+        }
+        let apart = new.iter().zip(&old).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(new[1199] > new[0] + 15.0, "{} to {}", new[0], new[1199]);
+        assert!(apart < 1.5, "{apart} of 255 apart");
+    }
+
     /// What a lamp shines on lights the rest, in its own colour: a white floor is red by a red wall,
     /// and so is the way out, where the lamp does not shine.
     #[test]
@@ -657,10 +738,10 @@ mod tests {
     #[test]
     fn a_grid_that_moves_asks_the_probes_it_has_come_to_and_no_others() {
         let at = [IVec3::new(-3, 2, 7), IVec3::new(0, 0, 0)];
-        let still = turn(at, at, 5).expect("near");
+        let still = turn(at, at, &mut [960, 240], 1).expect("near");
         assert_eq!(still.len(), TURN[0] + TURN[1]);
         assert!(still.iter().all(|n| n & ANEW == 0));
-        let on = turn(at, [at[0] + IVec3::X, at[1]], 5).expect("near");
+        let on = turn(at, [at[0] + IVec3::X, at[1]], &mut [960, 240], 1).expect("near");
         let anew: Vec<u32> = on.iter().filter(|&n| n & ANEW != 0).map(|n| n & !ANEW).collect();
         assert_eq!(anew.len() as i32, PROBES.y * PROBES.z);
         // they take the places in the store of those left behind
@@ -668,12 +749,15 @@ mod tests {
             (0..PROBES.y * PROBES.z).map(|i| number(0, at[0] + IVec3::new(0, i % PROBES.y, i / PROBES.y))).collect();
         assert_eq!(left, anew.into_iter().collect());
         // up a hill both grids go a step at once, and the frame does those and no more
-        let up = turn(at, at.map(|a| a + IVec3::Y), 5).expect("near");
+        let up = turn(at, at.map(|a| a + IVec3::Y), &mut [960, 240], 1).expect("near");
         assert_eq!((up.iter().filter(|&&n| n & ANEW != 0).count(), up.len()), (2 * 24 * 24, 2 * 24 * 24 + TURN[0] + TURN[1]));
-        assert!(turn(at, [at[0] + IVec3::X * 40, at[1]], 5).is_none(), "somewhere else altogether");
-        // everyone has a turn
-        let rounds = PROBE_COUNT.div_ceil(TURN[1]) as u64;
-        let all: std::collections::BTreeSet<u32> = (0..rounds).flat_map(|f| turn(at, at, f).expect("near")).collect();
-        assert_eq!(all.len(), 2 * PROBE_COUNT);
+        assert!(turn(at, [at[0] + IVec3::X * 40, at[1]], &mut [960, 240], 1).is_none(), "somewhere else altogether");
+        // everyone has a turn, in the calm too
+        let rounds = PROBE_COUNT.div_ceil(TURN[1]);
+        for calm in [1, CALM] {
+            let mut turned = [0; 2];
+            let all: std::collections::BTreeSet<u32> = (0..rounds).flat_map(|_| turn(at, at, &mut turned, calm).expect("near")).collect();
+            assert_eq!((all.len(), turned), (2 * PROBE_COUNT, [rounds * TURN[0] / calm, rounds * TURN[1]]));
+        }
     }
 }

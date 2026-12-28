@@ -25,6 +25,13 @@ macro_rules! complain {
     ($($line:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($line)*); }};
 }
 
+/// When the program began, if it was started to play a script.
+static BEGUN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+
+pub(crate) fn begun() {
+    BEGUN.get_or_init(Instant::now);
+}
+
 const WIDTH: u32 = 960;
 const HEIGHT: u32 = 540;
 
@@ -36,6 +43,8 @@ pub(crate) enum Step {
     Look,
     /// What a frame of this size costs, drawn as the window draws it.
     Stats((u32, u32)),
+    /// The memory held with a picture of this size drawn, by kind.
+    Memory((u32, u32)),
     /// So many live frames, each a step and a picture, timed; and whether the camera goes once round.
     Bench(Input, Vec<String>, u32, bool),
     Listen,
@@ -177,6 +186,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             ["look"] => Step::Look,
             ["stats"] => Step::Stats((1280, 720)),
             ["stats", size] => Step::Stats(picture_size(size).ok_or_else(bad)?),
+            ["memory"] => Step::Memory((1920, 1080)),
+            ["memory", size] => Step::Memory(picture_size(size).ok_or_else(bad)?),
             ["bench", keys, frames] => {
                 let around = *keys == "around";
                 let keys = if around { "wait" } else { keys };
@@ -414,7 +425,7 @@ mod tests {
         world.add_box("box", Vec3::ZERO, Vec3::ONE, [1.0; 3], false);
         let mut renderer = None;
         let (counts, line) = super::stats(&mut renderer, &world, (64, 64)).expect("a renderer");
-        assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=4"), "{line}");
+        assert!(counts.triangles >= 12 && line.contains("size=64x64 samples=1"), "{line}");
         // where a card can time its passes, those of a steady frame come to no more than the whole of it: far
         // shadows are drawn only when the view has moved on, and in software the times are too uneven to add up
         let ms = |name: &str| line.split(' ').find_map(|w| w.strip_prefix(name)?.strip_prefix('=')?.parse::<f32>().ok());
@@ -687,9 +698,15 @@ fn play_noting(
     let mut watch = Watch::default();
     let mut reported = std::collections::BTreeSet::new();
     let mut cost = None;
+    // the slowest step since that was last asked for, and its frame
+    let mut slowest = (0.0f32, 0);
     let mut steps = steps.into_iter();
     // the lines a soak has thought of come before those of the script that are left
     let (mut soak, mut thought): (Option<Soak>, VecDeque<Step>) = (None, VecDeque::new());
+    if let Some(began) = BEGUN.get() {
+        say!("start seconds={:.1} own={:.1}", began.elapsed().as_secs_f32(), crate::cost::own_ms() / 1000.0);
+    }
+    let mut made = world.made;
     loop {
         if thought.is_empty()
             && let Some(soaking) = &mut soak
@@ -704,6 +721,10 @@ fn play_noting(
         }
         let Some(step) = thought.pop_front().or_else(|| steps.next()) else { break };
         let step = &step;
+        // another world's meshes are on the card
+        if made != world.made {
+            (made, renderer, as_window) = (world.made, None, None);
+        }
         match step {
             Step::Soak { seconds, seed, keys, before } => soak = Some(Soak::new(*seconds, *seed, keys, before, &world)),
             Step::Mark(line) => say!("\u{1e}{line} {} {:016x}", world.frame, world.fingerprint()),
@@ -715,8 +736,20 @@ fn play_noting(
                     if world.quitting {
                         break;
                     }
-                    let began = Instant::now();
+                    let (began, own) = (Instant::now(), crate::cost::own_ms());
                     world.step(input);
+                    let own = (crate::cost::own_ms() - own) as f32;
+                    if own > slowest.0 {
+                        slowest = (own, world.frame);
+                        world.time("step.worst", own);
+                        world.time("step.worst_frame", world.frame as f32);
+                    }
+                    if let Some(make) = world.next.take() {
+                        world = world.followed_by(make);
+                        // whoever was seen in the other is not who is seen here
+                        watch = Watch::default();
+                        slowest = (0.0, 0);
+                    }
                     if let Some(soak) = &mut soak {
                         soak.took(began.elapsed().as_secs_f32() * 1000.0, world.frame);
                     }
@@ -757,6 +790,9 @@ fn play_noting(
                     return 2;
                 };
                 say!("value frame={} {name}={got:.3}", world.frame);
+                if name == "step.worst" {
+                    slowest = (0.0, 0);
+                }
                 // of two skins in one another, which parts, and where
                 if let Some((one, other)) = name.split_once(".in.") {
                     let one = one.split('.').next().unwrap_or(one);
@@ -795,6 +831,16 @@ fn play_noting(
                 let Some((counts, line)) = stats(&mut as_window, &world, *size) else { return 2 };
                 say!("{line}");
                 cost = Some(counts);
+            }
+            Step::Memory((width, height)) => {
+                world.draw_ground();
+                // the one that `look` draws with holds every picture again, as no game does
+                renderer = None;
+                let Some(r) = drawing(&mut as_window, 4) else { return 2 };
+                let figures = r.memory_drawn(&world, *width, *height);
+                let told: String = figures.iter().map(|(name, mb)| format!(" {}={mb:.0}", name.trim_start_matches("memory."))).collect();
+                say!("memory frame={} size={width}x{height}{told}", world.frame);
+                figures.into_iter().for_each(|(name, mb)| world.time(name, mb));
             }
             Step::Bench(input, keys, frames, around) => {
                 let Some(r) = drawing(&mut as_window, 4) else { return 2 };
@@ -950,7 +996,11 @@ fn play_noting(
                 expects += 1;
                 if !holds(got, op, *value) {
                     failed += 1;
-                    say!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}", world.frame);
+                    let when = if name == "step.worst" { format!(" step={}", slowest.1) } else { String::new() };
+                    say!("fail frame={} line={line} expect=\"{name} {op} {value}\" got={got:.3}{when}", world.frame);
+                }
+                if name == "step.worst" {
+                    slowest = (0.0, 0);
                 }
             }
         }
@@ -1018,8 +1068,8 @@ fn drawing(slot: &mut Option<Renderer>, samples: u32) -> Option<&mut Renderer> {
     slot.as_mut()
 }
 
-/// What `stats` says: the counts and the time of a frame as the window draws it, 4 samples to a
-/// pixel, one frame after another with no screen to wait for.
+/// What `stats` says: the counts and the time of a frame as the window draws it, by what the
+/// world asks for, one frame after another with no screen to wait for.
 fn stats(slot: &mut Option<Renderer>, world: &World, (width, height): (u32, u32)) -> Option<(Stats, String)> {
     let r = drawing(slot, 4)?;
     let (counts, ms, parts) = r.measure_passes(world, width, height, 30);

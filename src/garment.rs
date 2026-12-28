@@ -24,11 +24,12 @@ impl Mesh {
             vertex.pos = on.to_array();
             vertex.normal = at.transform_vector3(Vec3::from_array(vertex.normal)).normalize_or_zero().to_array();
             let near = skin.iter().min_by(|a, b| a.0.distance_squared(on).total_cmp(&b.0.distance_squared(on)));
-            pulled.extend(near.map(|n| Pulled { hair: 0.0, ..n.1 }));
+            pulled.extend(near.map(|n| Pulled { hair: n.1.hair.min(0.0), ..n.1 }));
         }
         // with no skin to lie on it stays as it is
         if pulled.len() == what.vertices.len() {
             what.pulled = pulled;
+            what.cloth = self.cloth;
         }
         what
     }
@@ -67,17 +68,18 @@ impl Mesh {
         let normals: Vec<[f32; 3]> =
             self.vertices.iter().map(|v| normals[&place(v)].normalize_or(Vec3::from_array(v.normal)).to_array()).collect();
         let mut made = Mesh::new(Vec::new(), Vec::new(), None);
+        made.cloth = self.cloth;
         for layer in layers {
             let mut at = vec![None; self.vertices.len()];
             for (((v, &normal), pulled), at) in self.vertices.iter().zip(&normals).zip(&self.pulled).zip(&mut at) {
                 let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);
-                // every vertex is asked after, but none is cut from loose hair, and clothes do not swing
+                // every vertex is asked after, but none is cut from loose hair; clothes swing where those under them do
                 if let Some(worn) = layer(Vertex { normal, ..*v }, pulled.bones[most] as usize)
                     && pulled.hair <= 0.25
                 {
                     *at = Some(made.vertices.len() as u32);
                     made.vertices.push(worn);
-                    made.pulled.push(Pulled { hair: 0.0, ..*pulled });
+                    made.pulled.push(Pulled { hair: pulled.hair.min(0.0), ..*pulled });
                 }
             }
             for three in self.indices.chunks_exact(3) {
@@ -94,6 +96,7 @@ impl Mesh {
     /// as the mesh was made and the bone that pulls it most.
     pub fn part(&self, keep: impl Fn(&Vertex, usize) -> bool) -> Mesh {
         let mut made = Mesh::new(Vec::new(), Vec::new(), self.material);
+        (made.hair, made.cloth) = (self.hair, self.cloth);
         let at: Vec<Option<u32>> = (self.vertices.iter().zip(&self.pulled))
             .map(|(v, pulled)| {
                 let most = (0..4).max_by(|&a, &b| pulled.weights[a].total_cmp(&pulled.weights[b])).unwrap_or(0);

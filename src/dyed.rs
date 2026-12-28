@@ -18,7 +18,7 @@ impl Mesh {
         made.pulled.clone_from(&self.pulled);
         made.parts.clone_from(&self.parts);
         made.skeleton.clone_from(&self.skeleton);
-        made.hair = self.hair;
+        (made.hair, made.cloth) = (self.hair, self.cloth);
         made
     }
 }

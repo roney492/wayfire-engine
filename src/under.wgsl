@@ -14,13 +14,13 @@ fn blue(up: f32, deep: f32) -> vec3f {
     let light = frame.sky_light.rgb * 1.1 + frame.sun_color.rgb * max(frame.sun.y, 0.0) * 0.5;
     let lifted = mix(0.45, 1.7, smoothstep(-0.9, 1.0, up));
     let night = mix(1.0, 0.6, frame.horizon.w);
-    return toned(vec3f(0.018, 0.105, 0.115) * light * lifted * night * exp(-max(deep, 0.0) * vec3f(0.2, 0.09, 0.08)));
+    return toned(vec3f(0.018, 0.105, 0.115) * frame.sea.rgb / vec3f(0.018, 0.075, 0.07) * light * lifted * night * exp(-max(deep, 0.0) * vec3f(0.2, 0.09, 0.08)));
 }
 
 // What is left of a colour through so many metres of it, with the eye so deep: at 12 m a twentieth
 // in clear water near the surface, and less down where it is murkier.
 fn left_of(through: f32, deep: f32) -> vec3f {
-    return exp(-through * vec3f(0.34, 0.235, 0.22) * (1.0 + deep * 0.06));
+    return exp(-through * vec3f(0.34, 0.235, 0.22) * (1.0 + deep * 0.06) * frame.sea.w);
 }
 
 // A colour at `pos`, seen through the water between.

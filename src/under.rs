@@ -69,7 +69,8 @@ impl World {
 
     /// Whether the camera is under the water.
     pub(crate) fn eye_under(&self) -> bool {
-        self.water_depth(self.camera().0) > 0.0
+        // the level is what is drawn from, whatever wave goes over
+        self.water_level().is_some_and(|level| self.camera().0.y < level)
     }
 
     /// The share of a sound that water leaves of it; `None` is all around.

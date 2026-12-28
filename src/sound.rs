@@ -56,6 +56,11 @@ pub(crate) struct Sounds {
 }
 
 impl Sounds {
+    /// The bytes of the sounds that are held: those the engine made. A file is read as it is played.
+    pub(crate) fn held(&self) -> usize {
+        self.known.values().filter_map(|s| s.made.as_ref()).map(|m| size_of_val(&**m)).sum()
+    }
+
     /// What has been played, and the loops that are on.
     pub(crate) fn print(&self, print: &mut Print) {
         print.add(self.all.value());

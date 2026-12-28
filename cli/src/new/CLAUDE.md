@@ -22,6 +22,7 @@ cargo run --release                     # play (opens a window)
 - Every change to what happens gets an `expect` in a script; every script ends with `expect clips 0`.
 - No clocks and no unseeded chance: the same script must give the same result.
 - Release builds only.
+- A character's hair, hems and sleeves swing by themselves once `Skin::load` has it: `world.loose` tunes it, 0 is off.
 
 With the `wayfire` MCP server (`.mcp.json`) the world stays live between calls: `play` some lines, edit,
 `build`, and see from which line the result differs.

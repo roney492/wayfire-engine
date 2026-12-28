@@ -12,6 +12,7 @@ use rapier3d::parry::query::details::closest_points_segment_segment_with_locatio
 use rapier3d::parry::shape::{Segment, SegmentPointLocation};
 use rapier3d::prelude::*;
 
+use crate::pack::Key;
 use crate::hud::{Hud, screen_of};
 use crate::render::model_of;
 use crate::report::Recorder;
@@ -135,8 +136,9 @@ pub struct Mesh {
     pub(crate) parts: Vec<crate::body::Part>,
     /// And its skeleton: the bone above each, and where its joint is at rest, in the mesh's own space.
     pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
-    /// How its hair swings, from `Skin::grow_hair`.
-    pub(crate) hair: Option<crate::hair::Hair>,
+    /// How its hair swings, and its hem and sleeves, as `loose` found them.
+    pub(crate) hair: Option<crate::loose::Swing>,
+    pub(crate) cloth: [Option<crate::loose::Swing>; crate::loose::CLOTHS],
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.
     pub(crate) lighter: Vec<(usize, f32)>,
@@ -148,7 +150,8 @@ pub struct Mesh {
 pub(crate) struct Pulled {
     pub(crate) bones: [u16; 4],
     pub(crate) weights: [f32; 4],
-    /// How much of the swing of its thing's hair it takes: 0 for what is not hair.
+    /// How much of the swing of its thing's hair it takes: 0 for what is not hair. Below nothing it is of
+    /// a piece of clothing that swings: its number, and past the point how much it does.
     pub(crate) hair: f32,
 }
 
@@ -163,7 +166,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, lighter: Vec::new() }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, cloth: Default::default(), lighter: Vec::new() }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -381,6 +384,8 @@ pub struct Terrain {
     roads: road::Roads,
     /// A colour for each grid point, from `painted`; none draws the engine's own ground.
     paint: Vec<[f32; 3]>,
+    /// How much of each square metre is sand that was laid (shore.rs); none lets it lie by the water.
+    pub(crate) sand: Vec<u8>,
 }
 
 impl Terrain {
@@ -392,7 +397,7 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        let mut terrain = Terrain { cells, cell, heights, steep: Vec::new(), roads: Default::default(), paint: Vec::new() };
+        let mut terrain = Terrain { cells, cell, heights, steep: Vec::new(), roads: Default::default(), paint: Vec::new(), sand: Vec::new() };
         terrain.weigh();
         terrain
     }
@@ -451,8 +456,8 @@ pub(crate) struct Thing {
     pub bones: Vec<Mat4>,
     /// What a character's clothes have been through.
     pub worn: crate::Worn,
-    /// Where its hair has swung to.
-    pub sway: crate::hair::Sway,
+    /// Where its hair and its clothes have swung to.
+    pub sway: crate::loose::Sway,
 }
 
 /// A person who walks: the player, or one the game steers.
@@ -747,7 +752,36 @@ fn degrees(yaw: f32) -> f32 {
 
 /// How to get a picture's pixels: asked when it is first drawn, and the pixels are not kept, so a
 /// run that draws nothing decodes nothing.
-pub(crate) type Picture = Box<dyn Fn() -> Option<RgbaImage>>;
+#[derive(Clone)]
+pub(crate) struct Picture {
+    read: Rc<dyn Fn() -> Option<RgbaImage>>,
+    /// What tells it apart by what it is read from, for less than reading it.
+    key: Option<Rc<dyn Fn() -> Option<Key>>>,
+}
+
+impl Picture {
+    pub(crate) fn new(read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
+        Picture { read: Rc::new(read), key: None }
+    }
+
+    /// One whose pixels follow from what `key` tells apart, as the bytes of its file.
+    pub(crate) fn keyed(key: impl Fn() -> Option<Key> + 'static, read: impl Fn() -> Option<RgbaImage> + 'static) -> Picture {
+        Picture { read: Rc::new(read), key: Some(Rc::new(key)) }
+    }
+
+    pub(crate) fn key(&self) -> Option<Key> {
+        self.key.as_ref()?()
+    }
+}
+
+/// Its pixels are had by calling it.
+impl std::ops::Deref for Picture {
+    type Target = dyn Fn() -> Option<RgbaImage>;
+
+    fn deref(&self) -> &Self::Target {
+        &*self.read
+    }
+}
 
 pub(crate) struct Material {
     pub(crate) color: Picture,
@@ -780,7 +814,8 @@ impl Default for Surface {
 }
 
 fn from_file(file: PathBuf) -> Picture {
-    Box::new(move || match image::open(&file) {
+    let bytes = file.clone();
+    Picture::keyed(move || Some(Key::of(&std::fs::read(&bytes).ok()?)), move || match image::open(&file) {
         Ok(picture) => Some(picture.to_rgba8()),
         Err(e) => {
             eprintln!("using a plain colour: {}: {e}", file.display());
@@ -791,10 +826,14 @@ fn from_file(file: PathBuf) -> Picture {
 
 #[derive(Default)]
 pub struct World {
+    pub(crate) skins: crate::skins::Kept,
     pub(crate) physics: PhysicsWorld,
     pub(crate) meshes: Vec<Mesh>,
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
+    /// The world to be made in place of this one, and how many there were before it: again.rs.
+    pub(crate) next: Option<crate::again::Make>,
+    pub(crate) made: u64,
     pub(crate) batches: Vec<Batch>,
     /// Bangs: where, how far off they are heard, and when.
     noises: Vec<(Vec3, f32, u64)>,
@@ -902,6 +941,11 @@ pub struct World {
     hits: Vec<Hit>,
     /// What each touching pair pushed with in the last frame.
     pressed: HashMap<(ColliderHandle, ColliderHandle), f32>,
+    /// How much the hair, the hems and the sleeves of characters swing as they go and in the wind: 1, as at
+    /// the start, is as it comes, and 0 is not at all. What hangs loose on a model is found as it is loaded.
+    pub loose: f32,
+    /// Milliseconds a step that takes, of late: `loose_ms` in a script.
+    pub(crate) loose_took: f32,
     /// The hour of the day, 0 to 24. Set, the sun, the moon, the sky and the lamps follow it in
     /// place of the sky photograph; none, as at the start, is the photograph's daylight.
     pub hour: Option<f32>,
@@ -981,6 +1025,7 @@ impl World {
         world.window = (1280, 720);
         world.most_steps = 15;
         world.speed = 1.0;
+        world.loose = 1.0;
         world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
@@ -995,7 +1040,7 @@ impl World {
     }
 
     pub fn add_material(&mut self, picture: RgbaImage) -> usize {
-        self.add_material_later(Box::new(move || Some(picture.clone())))
+        self.add_material_later(Picture::new(move || Some(picture.clone())))
     }
 
     /// A material whose picture is read from `file` when it is first drawn.
@@ -1016,7 +1061,7 @@ impl World {
     /// A material with no picture, only a way of shining, for a mesh coloured by its vertices:
     /// polished, metal, or glowing.
     pub fn add_surface(&mut self, surface: Surface) -> usize {
-        let id = self.add_material_later(Box::new(|| None));
+        let id = self.add_material_later(Picture::new(|| None));
         self.materials[id].surface = Some(surface);
         id
     }
@@ -1042,14 +1087,9 @@ impl World {
         shine: impl Fn(&mut RgbaImage) + 'static,
     ) -> usize {
         // both materials read the one picture the first had
-        fn shared(picture: &mut Picture) -> Picture {
-            let first = Rc::new(std::mem::replace(picture, Box::new(|| None)));
-            let again = first.clone();
-            *picture = Box::new(move || first());
-            Box::new(move || again())
-        }
-        fn painted(picture: Picture, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
-            Box::new(move || {
+        fn painted(picture: &Picture, paint: impl Fn(&mut RgbaImage) + 'static) -> Picture {
+            let picture = picture.clone();
+            Picture::new(move || {
                 picture().map(|mut p| {
                     paint(&mut p);
                     p
@@ -1057,19 +1097,25 @@ impl World {
             })
         }
         let count = self.materials.len();
-        let Some(of) = self.materials.get_mut(material) else {
+        let Some(of) = self.materials.get(material) else {
             self.mistake(format!("repainted: there is no material {material}, of {count}"));
-            return self.add_material_later(Box::new(|| None));
+            return self.add_material_later(Picture::new(|| None));
         };
         let copy = Material {
-            color: painted(shared(&mut of.color), colour),
-            normal: of.normal.as_mut().map(|n| painted(shared(n), relief)),
+            color: painted(&of.color, colour),
+            normal: of.normal.as_ref().map(|n| painted(n, relief)),
             surface: of.surface,
-            shine_map: of.shine_map.as_mut().map(|s| painted(shared(s), shine)),
-            glow_map: of.glow_map.as_mut().map(shared),
+            shine_map: of.shine_map.as_ref().map(|s| painted(s, shine)),
+            glow_map: of.glow_map.clone(),
         };
         self.materials.push(copy);
         count
+    }
+
+    /// Leave a measure of the run itself for a script to read, in place of the last one of that name.
+    pub(crate) fn time(&mut self, name: &'static str, value: f32) {
+        self.timed.retain(|t| t.0 != name);
+        self.timed.push((name, value));
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
@@ -1622,6 +1668,10 @@ impl World {
     /// `set_terrain`: the surface is made only where the ground is under it, and fits its shores.
     pub fn add_water(&mut self, level: f32, half: f32) {
         let mesh = crate::water::surface(level, half, |x, z| self.height_at(x, z));
+        self.lay_water(mesh, level);
+    }
+
+    pub(crate) fn lay_water(&mut self, mesh: Mesh, level: f32) {
         let mesh = self.add_mesh(mesh);
         self.add_static("water", mesh, Mat4::IDENTITY, None);
         self.things.last_mut().expect("just added").look = Look::Water;
@@ -2372,7 +2422,7 @@ impl World {
             // (an arm it has swung into a car since)
             self.keep_out_of_cars(true);
             self.ease_up();
-            self.swing_hair();
+            self.swing_loose();
             self.fly();
             self.burn();
             self.pass_time();
@@ -3031,7 +3081,7 @@ impl World {
         // a car is seen from further off
         let far = camera.distance.max(if self.riding("player").is_some() { 7.0 } else { 0.01 });
         let mut eye = target - look * self.clear_behind(target, -look, far);
-        if let Some(level) = self.water_level() {
+        if let Some(level) = self.water_at(eye.x, eye.z) {
             eye.y = crate::under::same_side(eye.y, target.y, level, far);
         }
         if let Some(ground) = self.height_at(eye.x, eye.z) {
@@ -3106,6 +3156,7 @@ impl World {
             "camera.zoom" => return Some(self.camera.zoom),
             "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
+            "loose_ms" => return Some(self.loose_took),
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
@@ -3157,8 +3208,9 @@ impl World {
             "line" => return found.map(|i| self.things[i].worn.line),
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
-            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.off.length()),
-            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.off.x),
+            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.hair().length()),
+            "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
+            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -3194,8 +3246,8 @@ impl World {
             print.add(thing.mesh as u64);
             print.add(thing.look as u64);
             thing.bones.iter().for_each(|bone| print.floats(&bone.to_cols_array()));
-            if self.meshes[thing.mesh].hair.is_some() {
-                print.floats(&thing.sway.shift.to_array());
+            if thing.sway.on {
+                thing.sway.numbers().for_each(|n| print.floats(&n));
             }
         }
         for mesh in self.meshes.iter().filter(|m| m.revision > 0) {

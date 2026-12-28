@@ -3,15 +3,15 @@
 
 use std::path::{Component, Path, PathBuf};
 
-const GAME: &str = include_str!("../../examples/first/main.rs");
-const TEST: &str = include_str!("../../examples/first/test.txt");
+const GAME: &str = include_str!("../bundled/first.rs");
+const TEST: &str = include_str!("../bundled/test.txt");
 const NOTES: &str = include_str!("new/CLAUDE.md");
 /// The skills that are about making a game; `measure` is about the engine.
 const SKILLS: [(&str, &str); 4] = [
-    ("playtest", include_str!("../../.claude/skills/playtest/SKILL.md")),
-    ("build-a-game", include_str!("../../.claude/skills/build-a-game/SKILL.md")),
-    ("fix-a-report", include_str!("../../.claude/skills/fix-a-report/SKILL.md")),
-    ("make-a-model", include_str!("../../.claude/skills/make-a-model/SKILL.md")),
+    ("playtest", include_str!("../bundled/playtest.md")),
+    ("build-a-game", include_str!("../bundled/build-a-game.md")),
+    ("fix-a-report", include_str!("../bundled/fix-a-report.md")),
+    ("make-a-model", include_str!("../bundled/make-a-model.md")),
 ];
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -163,6 +163,29 @@ pub fn new_game(folder: &Path, engine: Option<&Path>, plugin: bool) -> Result<Pa
 
 #[cfg(test)]
 mod tests {
+    /// The published package holds copies of files from the engine's folder; they stay the same.
+    #[test]
+    fn the_bundled_copies_are_the_originals() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for (copy, original) in [
+            ("bundled/first.rs", "examples/first/main.rs"),
+            ("bundled/test.txt", "examples/first/test.txt"),
+            ("bundled/playtest.md", ".claude/skills/playtest/SKILL.md"),
+            ("bundled/build-a-game.md", ".claude/skills/build-a-game/SKILL.md"),
+            ("bundled/fix-a-report.md", ".claude/skills/fix-a-report/SKILL.md"),
+            ("bundled/make-a-model.md", ".claude/skills/make-a-model/SKILL.md"),
+            ("credit.res", "credit/credit.res"),
+            ("LICENSE", "LICENSE"),
+            ("NOTICE", "NOTICE"),
+        ] {
+            // outside the engine's folder there is nothing to compare with
+            let Ok(from) = std::fs::read(here.join("..").join(original)) else { continue };
+            let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+            let copied = std::fs::read(here.join(copy)).expect(copy);
+            assert_eq!(text(copied), text(from), "copy {original} to cli/{copy}");
+        }
+    }
+
     use super::*;
 
     fn temp(name: &str) -> PathBuf {

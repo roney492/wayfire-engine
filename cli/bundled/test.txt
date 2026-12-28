@@ -1,0 +1,23 @@
+# The game's test: cargo run --release -- --run test.txt
+# It exits 0 only if every `expect` holds. Pictures: add `shot a.png`. What is on screen: `look`, `read`.
+wait 30
+expect grounded true
+expect gems 0
+expect text "Gems 0 of 3"
+
+# run ahead through the first two gems
+forward+run 150
+wait 20
+print
+expect gems 2
+expect gem0.there 0
+expect gem2.there 1
+
+# `put` gets somewhere without walking there
+put player 5 2 10.5 0
+wait 40
+forward 70
+expect gems 3
+expect text "You found them all!"
+expect clips 0
+expect warnings 0

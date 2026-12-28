@@ -75,6 +75,7 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `tap KeyE` | the key goes down anew though it was down already; name it on the next line to hold it; takes no frame |
 | `roll 0.5`, `mouse off` | the wheel, for the next line's first frame; the pointer leaves the window |
 | `window 1920x1080` | the window's size, for `screen()` and what is laid out by it |
+| `insets 80 0 0 0` | pixels a phone's cutout takes at the left, top, right and bottom, for `insets()` |
 | `clock 1766000000` | the seconds since 1970 that the game's `clock()` tells, which start at 0 |
 | `expect state 18a8c73ef96e185d` | the `state=` fingerprint is this |
 | `stick left 0 -1` | holds the `left` or `right` stick there, right and up positive, until the next `stick`; takes no frame |

@@ -515,6 +515,15 @@ impl App {
     /// One turn of the loop: the pads, the world's steps, the sound and a picture. False to leave.
     fn frame(&mut self) -> bool {
         let Some(screen) = &mut self.screen else { return true };
+        // ponytail: asked once a second, as a phone turned right round sends nothing that says its
+        // cutout is now at the other end; on Android's word of it if a second is seen to be long
+        #[cfg(target_os = "android")]
+        {
+            if self.drawn % 60 == 0 {
+                crate::android::ask_cutout();
+            }
+            self.world.cutout = crate::android::cutout();
+        }
         // the keys and the mouse reach the world as they happen; the step adds what they ask of the player
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |since| since.as_secs());
         self.world.set_clock(now);

@@ -5,7 +5,7 @@
 #[cfg(target_os = "android")]
 pub use app::{APP, AndroidApp, run_android, run_android_with};
 #[cfg(target_os = "android")]
-pub(crate) use app::{buzz, immerse};
+pub(crate) use app::{ask_cutout, buzz, cutout, immerse};
 
 /// Write the entry point an Android app is started through, in a game's `src/lib.rs`.
 /// `build` makes the world: `wayfire_engine::android_main!(build);`, or `android_main!(front, build)` for a
@@ -30,6 +30,7 @@ mod app {
     use std::io::{Error, ErrorKind, Read};
     use std::path::Path;
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
     use jni::objects::{JObject, JValue};
     use jni::vm::JavaVM;
@@ -61,6 +62,55 @@ mod app {
             });
             if let Err(e) = done {
                 eprintln!("cannot hide the system bars: {e}");
+            }
+        }));
+    }
+
+    /// Pixels in from the left, top, right and bottom of the window that the screen's cutout takes,
+    /// as Android last said.
+    static CUTOUT: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
+
+    pub(crate) fn cutout() -> [u32; 4] {
+        [0, 1, 2, 3].map(|side| CUTOUT[side].load(Relaxed))
+    }
+
+    /// Ask Android what the screen's cutout takes of the window; `cutout` has the answer once Java's
+    /// main thread has given it. A window that Android keeps clear of the cutout is told of none.
+    pub(crate) fn ask_cutout() {
+        // before Android 9 no screen says that it has one, and there is nothing to ask
+        if AndroidApp::sdk_version() < 28 {
+            return;
+        }
+        let Some(app) = APP.get().cloned() else { return };
+        let again = app.clone();
+        again.run_on_java_main_thread(Box::new(move || {
+            // SAFETY: the pointers are the running app's own, and this is Java's main thread
+            let jvm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
+            let done = jvm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as _) };
+                let window = env.call_method(&activity, jni_str!("getWindow"), jni_sig!(() -> android.view.Window), &[])?.l()?;
+                let view = env.call_method(&window, jni_str!("getDecorView"), jni_sig!(() -> android.view.View), &[])?.l()?;
+                let insets = env.call_method(&view, jni_str!("getRootWindowInsets"), jni_sig!(() -> android.view.WindowInsets), &[])?.l()?;
+                // none before the window is laid out, and no cutout on most screens
+                let mut found = [0; 4];
+                if !insets.is_null() {
+                    let cut = env.call_method(&insets, jni_str!("getDisplayCutout"), jni_sig!(() -> android.view.DisplayCutout), &[])?.l()?;
+                    if !cut.is_null() {
+                        found = [
+                            env.call_method(&cut, jni_str!("getSafeInsetLeft"), jni_sig!(() -> jint), &[])?.i()?,
+                            env.call_method(&cut, jni_str!("getSafeInsetTop"), jni_sig!(() -> jint), &[])?.i()?,
+                            env.call_method(&cut, jni_str!("getSafeInsetRight"), jni_sig!(() -> jint), &[])?.i()?,
+                            env.call_method(&cut, jni_str!("getSafeInsetBottom"), jni_sig!(() -> jint), &[])?.i()?,
+                        ];
+                    }
+                }
+                for (kept, pixels) in CUTOUT.iter().zip(found) {
+                    kept.store(pixels.max(0) as u32, Relaxed);
+                }
+                Ok(())
+            });
+            if let Err(e) = done {
+                eprintln!("cannot ask for the screen's cutout: {e}");
             }
         }));
     }

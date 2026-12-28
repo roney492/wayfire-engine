@@ -993,6 +993,8 @@ pub struct World {
     pub(crate) drag_new: Vec2,
     /// The pixels of the window.
     pub(crate) window: (u32, u32),
+    /// Pixels in from its left, top, right and bottom edges that a screen's cutout takes.
+    pub(crate) cutout: [u32; 4],
     /// The seconds since 1970, and the frame at which it was that late.
     pub(crate) clock: (u64, u64),
     /// Writes down what comes in, for the bug key.
@@ -2378,6 +2380,17 @@ impl World {
     pub(crate) fn release(&mut self, key: &str) {
         self.keys_down.remove(key);
         self.keys_dropped.remove(key);
+    }
+
+    /// How far in from the left, top, right and bottom edges of [`screen`](World::screen), in its
+    /// units, a phone's screen is cut into by its camera or its round corners: keep buttons and words
+    /// out of those strips, and draw the picture behind them all the same. All zero on a PC and on a
+    /// screen with nothing cut out of it; a script says `insets 80 0 0 0`, in pixels of its window.
+    /// It changes as a phone is turned round, so ask at each step.
+    pub fn insets(&self) -> [f32; 4] {
+        let units = self.hud.screen / Vec2::new(self.window.0.max(1) as f32, self.window.1.max(1) as f32);
+        let [left, top, right, bottom] = self.cutout.map(|pixels| pixels as f32);
+        [left * units.x, top * units.y, right * units.x, bottom * units.y]
     }
 
     /// The window has this many pixels.

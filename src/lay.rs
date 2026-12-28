@@ -37,13 +37,39 @@ pub(crate) const GATHERS: f32 = 0.05;
 /// is still in something, in metres, for another way out to be looked for.
 const KEPT: f32 = 0.8;
 const CAUGHT: f32 = 0.01;
+/// What is to go back by more than this, in radians, has turned round; how much of the count of those is left
+/// at the next step; and past how many it trembles between two ways.
+const BACK: f32 = 0.004;
+const FORGETS: f32 = 0.8;
+const TREMBLES: f32 = 1.3;
 /// How far a hand that is laid on something is turned from how its pose has it, in radians.
 const TILT: f32 = 0.8;
 
 /// How each joint of an arm was turned from how its pose had it, to give way and to lie on something, at
 /// the last step: the next goes on from there.
 #[derive(Clone, Default)]
-pub struct Given(Vec<Quat>, Vec<Vec3>);
+pub struct Given(Vec<Quat>, Vec<Vec3>, Vec<Tremble>);
+
+/// How often a joint turned round of late, and which way it was last to go. What is sent to and fro between
+/// two ways goes less and less of the way, and comes to rest between them.
+#[derive(Clone, Copy, Default)]
+pub struct Tremble(f32, Vec3);
+
+impl Tremble {
+    /// It is sent so far at this step, in radians about each axis, or as its end goes.
+    pub fn sent(&mut self, off: Vec3) {
+        self.0 *= FORGETS;
+        if off.length() > BACK {
+            self.0 += f32::from(u8::from(off.dot(self.1) < 0.0));
+            self.1 = off;
+        }
+    }
+
+    /// How much of the way it is to go.
+    pub fn share(&self) -> f32 {
+        1.0 / (1.0 + 4.0 * (self.0 - TREMBLES).max(0.0))
+    }
+}
 
 impl Given {
     /// Whether it is where its pose has it.
@@ -486,6 +512,7 @@ impl Skin {
         let posed: Vec<Quat> = arm.iter().map(|&b| self.local(moves, b)).collect();
         given.0.resize(arm.len(), Quat::IDENTITY);
         given.1.resize(arm.len(), Vec3::ZERO);
+        given.2.resize(arm.len(), Tremble::default());
         let meant = Quat::from_mat4(&moves[hand]);
         let lay = |moves: &mut [Mat4], share: f32| {
             self.turn_arm(&arm, moves, |k| Quat::IDENTITY.slerp(given.0[k], share) * posed[k]);
@@ -503,6 +530,8 @@ impl Skin {
             // it gathers speed, and slows in time to stop there
             let turn = to * given.0[k].inverse();
             let off = (if turn.w < 0.0 { -turn } else { turn }).normalize().to_scaled_axis();
+            given.2[k].sent(off);
+            let off = off * given.2[k].share();
             let pace = off * (2.0 * gathers / off.length().max(1e-6)).sqrt().min(1.0);
             given.1[k] = (given.1[k] + (pace - given.1[k]).clamp_length_max(gathers)).clamp_length_max(QUICK);
             given.0[k] = (Quat::from_scaled_axis(given.1[k]) * given.0[k]).normalize();
@@ -853,6 +882,28 @@ mod tests {
             last = moves;
         }
         assert!([upper, fore].iter().all(|&b| Quat::from_mat4(&last[b]).angle_between(Quat::IDENTITY) < 0.03), "back where the pose has it");
+    }
+
+    #[test]
+    fn an_arm_that_is_sent_to_and_fro_comes_to_rest_and_one_that_is_sent_once_goes() {
+        let skin = Skin::of(0, arms(), Vec::new(), Vec::new());
+        let HandBones { upper, .. } = skin.hand_bones(0).expect("a hand");
+        let (mut given, mut last) = (Given::default(), vec![Mat4::IDENTITY; skin.bones.len()]);
+        for step in 0..60 {
+            // up in the one step and down in the next, and then up for good
+            let way = if step >= 40 || step % 2 == 0 { 0.2 } else { -0.2 };
+            let mut moves = vec![Mat4::IDENTITY; skin.bones.len()];
+            skin.give_way(0, &mut moves, QUICK, &mut given, |moves| {
+                let to = Quat::from_rotation_z(way) * Quat::from_mat4(&moves[upper]).inverse();
+                skin.swing(moves, upper, to);
+                0.0
+            });
+            let went = skin.local(&last, upper).angle_between(skin.local(&moves, upper));
+            assert!(!(12..40).contains(&step) || went < 0.03, "{went} in step {step}, and 0.4 as it is sent");
+            last = moves;
+        }
+        let off = skin.local(&last, upper).angle_between(Quat::from_rotation_z(0.2));
+        assert!(off < 0.01, "{off} from where it was sent for good");
     }
 
     #[test]

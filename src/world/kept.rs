@@ -452,6 +452,15 @@ impl World {
     }
 
     fn kept_from(&mut self, things: &[&str], at: Mat4, holder: &str, pivot: Vec3, away: Option<Vec3>, sleeves: bool) -> Option<Mat4> {
+        // eased from the pivot, which goes where the holder goes; an old way is no way to ease from
+        let key = (things.first().map_or_else(String::new, |n| (*n).into()), away.is_some());
+        let (to_world, from_world) = (Mat4::from_translation(pivot), Mat4::from_translation(-pivot));
+        let was = self.kept.last.get(&key).filter(|l| self.frame <= l.0 + 3).map(|l| (l.1, to_world * l.2 * from_world));
+        // (as it was, in most steps, where nobody is near enough to see)
+        if let Some((_, moved)) = was.filter(|_| !self.frame.is_multiple_of(8) && self.far_off(pivot)) {
+            self.kept.last.entry(key).and_modify(|l| l.0 = self.frame);
+            return Some(moved);
+        }
         self.sample_bodies();
         let mut kept = std::mem::take(&mut self.kept);
         let items: Vec<(Item, Mat4)> = things.iter().filter_map(|n| Some((self.item(&mut kept, n)?.1, at))).collect();
@@ -461,10 +470,6 @@ impl World {
             kept.who.insert((*name).into(), (holder.into(), away.is_some()));
         }
         let mut solids = std::mem::take(&mut kept.solids);
-        // eased from the pivot, which goes where the holder goes; an old way is no way to ease from
-        let key = (things.first().map_or_else(String::new, |n| (*n).into()), away.is_some());
-        let (to_world, from_world) = (Mat4::from_translation(pivot), Mat4::from_translation(-pivot));
-        let was = kept.last.get(&key).filter(|l| self.frame <= l.0 + 3).map(|l| (l.1, to_world * l.2 * from_world));
         self.kept = kept;
         let skins = self.skins();
         let mut found = if sleeves { self.clear_way(&mut solids, &skins, &items, at, holder, pivot, away, was, true) } else { None };

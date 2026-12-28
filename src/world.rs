@@ -3331,6 +3331,12 @@ impl World {
         self.lift += (want - self.lift) * (1.0 - (-8.0 * DT).exp());
     }
 
+    /// Whether a place is so far from the eye that nobody sees at once that a hand there is in a side: what
+    /// keeps bodies and what they hold out of things looks there in fewer of the steps.
+    pub(crate) fn far_off(&self, p: Vec3) -> bool {
+        p.distance(self.camera().0) > 25.0 * self.camera.zoom.max(1.0)
+    }
+
     /// Where the camera is and what it looks at.
     pub(crate) fn camera(&self) -> (Vec3, Vec3) {
         match &self.eye {

@@ -9,8 +9,6 @@ use crate::lay::Given;
 const COMES_BACK: f32 = 5.0;
 /// So little past it, in radians, is let be, or whoever lies on a limb would never come to rest.
 const LETS: f32 = 0.01;
-/// From how far from the eye nobody sees at once that a hand is in a side, in metres.
-const FAR: f32 = 25.0;
 
 impl Build {
     /// How far past what it turns each joint is.
@@ -162,8 +160,8 @@ impl World {
         let holds = self.limits.holds.get(name) == Some(&self.frame) || self.has_in_hand(name) || self.apart.iter().any(|(two, kept)| kept.frame + 1 >= self.frame && (two.0 == name || two.1 == name));
         // (far from the eye each arm is looked to in one frame of eight, not in the same ones for everybody)
         let i = self.things.iter().position(|t| t.name == name).unwrap_or(0);
-        let off = self.things.get(i).map_or(0.0, |_| crate::render::model_of(self, i).w_axis.truncate().distance(self.camera().0));
-        let turn = off < FAR * self.camera.zoom.max(1.0) || (self.frame / 2 + i as u64).is_multiple_of(4);
+        let far = self.things.get(i).is_some_and(|_| self.far_off(crate::render::model_of(self, i).w_axis.truncate()));
+        let turn = !far || (self.frame / 2 + i as u64).is_multiple_of(4);
         skin.keep_off_itself(moves, &mut now, turn.then_some(self.frame), holds);
         self.limits.off.insert(name.into(), (self.frame, now, before));
     }

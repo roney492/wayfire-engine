@@ -31,7 +31,8 @@ A mistake is something the engine names and goes round: an `error:` line on stde
 `wayfire test [--jobs N] [--changed] [--pictures] [cargo build arguments]` builds once and runs the scripts
 several at a time (6 on six cores or more, about 450 MB each), longest first, with `look` and `shot` skipped, so no
 graphics card is used; `--run FILE --no-pictures` does the same to one script, with the same `state=`. It prints a
-line for each script and why a failed one failed; all that was said is in `target/wayfire-test/`. `--pictures` takes
+line for each script and why a failed one failed; all that was said is in the game folder's `target/wayfire-test/`,
+also when cargo builds elsewhere (`CARGO_TARGET_DIR`, or a `target-dir` in its config). `--pictures` takes
 the pictures too, one such script at a time: run it before merging, since skipped pictures are pictures nobody saw.
 It ends with 0 if all passed, 1 if a script is broken (a failed `expect`, a crash, no end), 3 if there are only new
 warnings, and 2 if nothing ran; each warning is printed once with the scripts that met it. `--changed` skips every
@@ -69,6 +70,10 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `KeyE 1`, `forward+PadEast 30` | keys and buttons by name, as the game's `held` and `pressed` read them: `KeyA` `Digit1` `F5` `Space` `ShiftLeft` `ArrowUp` `Escape`, `MouseLeft` `MouseRight` `MouseMiddle`, `PadSouth` `PadStart` `PadDPadUp`. `KeyW` `Space` `PadSouth` and the rest of the engine's controls act as in the window, as the game has mapped them |
 | `turn 90` | turns right 90 degrees, and takes one frame |
 | `put player 1 0 4 90` | puts a walker's feet, or a thing, at x y z, turned so many degrees, or by a quaternion x y z w; a name with spaces goes in quotes; takes no frame. To get somewhere without walking there; follow it with `wait` |
+| `put player by anna 90 0.8` | stands somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
+| `touch 1 400 300`, `touch 1 off` | finger 1 on a touch screen there, or lifted; the first finger is also the mouse |
+| `bench forward 600`, `bench around 600` | plays those frames live, a step and a picture each, and times them (`around` turns the camera once round); then `expect` reads `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms` and `fps` |
+| `aim anna.Head`, `aim 1 1.5 4` | turns the game's camera to have a thing, a walker, a part of one or a point in the middle of the screen; takes no frame |
 | `mouse 640 360` | puts the pointer there, on a screen 1280x720; takes no frame |
 | `wheel -1` | turns the wheel a notch towards you (`wheel 1` away), and takes one frame |
 | `drag 40 -12` | moves the mouse so far, in its own counts, which turns the camera as in the window; takes no frame |
@@ -85,7 +90,7 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `expect image "coin"` | the game's picture of this name is on screen; `expect no image "coin"` that it is not |
 | `print` | one `state` line: `x` `y` `z` `grounded` `clips`, then what the game reports by `report` |
 | `print anna.x` | one `value` line: anything `expect` can read, so nobody writes a failing `expect` to learn a number |
-| `wait until anna.down == 1 600` | plays with nothing held until the value compares so, 3600 frames at most or the number given; giving up fails as an `expect` does |
+| `wait until z > 5 600` | plays with nothing held until the value compares so, 3600 frames at most or the number given; giving up fails as an `expect` does |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
 | `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (4 samples a pixel), then `cpu_ms` and, if the card can time them, `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms` and `smooth_ms` |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
@@ -99,14 +104,14 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 
 `expect` reads `x` `y` `z` (the player), `grounded`, `clips`, `frame`, `crate0.z` and the like for any
 thing, `anna.grounded` and `anna.facing` (degrees: 0 is +Z, 90 is +X) for a walker, `anna.passing` (how she gets by somebody now: 1 goes round, 2 gives way, 3 is held up, 0 nobody), `door.there` (1, or 0
-once removed), `door.swung` (degrees from shut), `door.locked`, `shower.drops` (in the air from a spray), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
+once removed), `door.swung` (degrees from shut, signed as its range is), `door.locked`, `shower.drops` (in the air from a spray), `heard.knock` (times a sound has played) and `loop.wind` (the volume now of a loop, a bed or the music of that name), `splashes` (times water has been
 broken), `anna.depth` or `player.depth` (metres of water over their feet), `rain`, `snow`, `overcast`, `wet`,
 `snowed` (lying) and `flash` (the weather as drawn, 0 to 1), `player.soak`, `player.line`, `player.top` and `player.legs`
 (how wet their clothes are and up to where, and the snow on them), `anna.hair` and `anna.trail` (metres
 their hair has swung from where it lies, and how much of that is behind them), `free_mouse`,
 `paused`, `focused`, `fullscreen` and `quit` (what the game has asked of the window and the world), `camera.yaw` and
 `camera.pitch` (degrees), `warnings` (and `warnings.clip`, `warnings.through`, `warnings.stuck`, `warnings.doorway`, `warnings.posed`,
-`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame; `warnings.wall`: something of one on their feet is over 3 cm in a wall; `warnings.sunk`: a sole of one on their feet is over 2 cm under the ground, floor or step as drawn), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
+`warnings.upright`, `warnings.body`, `warnings.pop`, `warnings.float`, `warnings.waded`, `warnings.run_through`, `warnings.trapped`, `warnings.fell`, `warnings.slide`: a planted foot goes over half as far as its body; `warnings.snap`: a bone turns over 30 degrees in a frame, or its joint goes over 25 cm from where the bone above holds it; `warnings.wall`: something of one on their feet is over 3 cm in a wall; `warnings.sunk`: a sole of one on their feet is over 2 cm under the ground, floor or step as drawn), `climbing` (and `anna.climbing`: 1 while on hands and feet), `swimming` (and `anna.swimming`: 1 while out of their depth), `under` (1 with the mouth under water), `depth` (metres of water over the feet), `camera.depth`, `bubbles` (bursts let go), and, after a `stats`, `triangles` and `draws`. A mistyped
 name is an error, not zero.
 
 ## Testing a menu

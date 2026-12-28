@@ -80,10 +80,10 @@ No clone needed. The `wayfire` program comes ready-built, for Windows and Linux,
 [latest release](https://github.com/roney492/wayfire-engine/releases/latest): put the unzipped folder on your PATH.
 A game is Rust code, so building one still needs [Rust](https://rustup.rs) 1.96 or newer, and on Linux the
 packages named under [Try it](#try-it). To build the program
-yourself instead, or on another system:
+yourself instead, or on another system, take it from [crates.io](https://crates.io/crates/wayfire):
 
 ```sh
-cargo install --locked --git https://github.com/roney492/wayfire-engine wayfire
+cargo install wayfire
 ```
 
 Then start `claude` in an empty folder named for your game, and in it:
@@ -131,24 +131,34 @@ world one more line takes 0.03 s, and `build` after touching the game, playing a
 
 ## Your first game
 
+The `wayfire` program makes a game and tests it. Get it with `cargo install wayfire`, or ready-built from the
+[latest release](https://github.com/roney492/wayfire-engine/releases/latest). Then:
+
+```sh
+wayfire new my-game
+cd my-game
+cargo run --release -- --run test.txt   # its test, with no window
+cargo run --release                     # play it
+claude                                  # or ask a coding agent for your game
+```
+
+A clone is for working on the engine too, or for building a game against a copy of it you can change. Run the
+program from the clone then:
+
 ```sh
 git clone https://github.com/roney492/wayfire-engine
 cd wayfire-engine
 cargo run --release -p wayfire -- new ../my-game
-cd ../my-game
-cargo run --release -- --run test.txt   # its test, with no window
-cargo run --release                     # play it
-claude                                  # or ask a coding agent for your game
 ```
 
 `wayfire new` writes a small game that runs ([`examples/first`](examples/first/main.rs): find three gems), its
 test, `.mcp.json`, `CLAUDE.md`, `AGENTS.md` and the four of the engine's skills that are about making a game (`build-a-game`,
 `playtest`, `make-a-model`, `fix-a-report`). It writes over nothing: it refuses a folder
 that already has one of those files. With `--plugin` it leaves out `.mcp.json` and the skills, which the Claude
-Code plugin brings. Run from a clone, as above, the game builds into the engine's `target` folder with the
-engine's lock file, so what is built already is not built again, and it builds with no network once the engine
-has. An installed `wayfire` makes a game that fetches the engine from this repository instead: its first build
-needs the network, takes a few minutes and fills its own `target` folder.
+Code plugin brings. An installed `wayfire` makes a game that fetches the engine from this repository: its first
+build needs the network, takes a few minutes and fills its own `target` folder. Run from a clone, the game
+builds into the engine's `target` folder with the engine's lock file, so what is built already is not built
+again, and it builds with no network once the engine has.
 
 ## Android
 
@@ -194,7 +204,9 @@ This is made for coding agents and CI: no screenshots to read, and a failed `exp
 
 `wayfire test`, in a game's folder, builds once and runs `test.txt` and every `scripts/*.txt`, several at once and with
 no pictures. A script is **broken** if an `expect` failed, it crashed or stopped before its `done` line, or the game
-made a mistake. One that is not broken may still have **new warnings**, ones not listed in the `.warnings` file beside
+made a mistake. What each said is left in the game folder's `target/wayfire-test/`, also when cargo builds
+elsewhere (`CARGO_TARGET_DIR`, or a clone's `target`).
+One that is not broken may still have **new warnings**, ones not listed in the `.warnings` file beside
 it; an `expect warnings`, which counts them all, is judged with these. Each warning is told once, with the scripts that
 met it, and the exit code says how the run went:
 
@@ -377,8 +389,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `move_batch("minnows", transforms)` | put the copies of a batch without shadows somewhere else, every step if need be |
 | `set_walker_model("anna", mesh)`, `place_walker_model("anna", transform)` | draw a model, such as a `Skin`, in place of the capsule |
 | `move_thing("door", pose)`, `remove_thing("door")` | move or remove a thing or a walker |
-| `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two angles in radians |
-| `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns |
+| `add_hinged("door", mesh, hung, shape, kg, [from, to])` | a door or lid on an upright hinge at `hung`, shut as `hung` is turned, swinging between two signed angles in radians |
+| `swing("door", speed)`, `swung("door")` | set it swinging, radians a second; how far it stands from shut and how fast it turns, both signed turns about +Y |
 | `can_pick_up("crate")`, `within_reach("player")`, `pick_up("player", "crate")` | say what may be picked up, find the nearest, take it in the hands; held, it keeps out of walls and people |
 | `held_by("rod", Some("anna"))`, `worn_by("pack", Some("anna"))`, `keep_clear(&["rod"], at, "anna", grip, None)` | say what a game puts in somebody's hands or on their back, and where it can be without being in anything: bodies and hair, walls, furniture, trees, cars, the ground. The engine's own hand tools are looked after, and a scripted run warns `held` when something is in something |
 | `skin_mesh.lies_on(strap, at, &keep)` | a strap or a belt of your own made to bend as the body under it does |
@@ -578,7 +590,8 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `focus off`, `focus on` | the window loses the focus, letting go of what is held, or gets it back; takes no frame |
 | `expect text "New game"`, `expect no text "Paused"` | fail the run unless some line of text on screen holds that, or unless none does |
 | `expect image "coin"`, `expect no image "coin"` | the same for a picture of that name |
-| `print` | position, grounded, clip count, and what the game reports |
+| `print`, `print anna.x` | position, grounded, clip count, and what the game reports; with a name, that one value |
+| `wait until z > 5 600` | play with nothing held until the value compares so, 3600 frames at most or the number given; giving up fails the run as an `expect` does |
 | `look` | each thing on screen, or why it is not seen; one line for each kind of scenery |
 | `stats`, `stats 1920x1080` | draw calls, instances, triangles and milliseconds per frame, drawn as the window draws, and what each part of the frame took |
 | `bench forward 600`, `bench around 600` | play those frames live, a step and a picture each, and time them; `around` turns the camera once round. Then `expect` knows `step_ms`, `step_p99_ms`, `frame_ms`, `p95_ms`, `p99_ms`, `worst_ms` and `fps` (see [Frame time and fps](#frame-time-and-fps)) |
@@ -588,7 +601,10 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stand a post on the ground at x and z, hang a cable between two posts (a fourth word is its slack), set a thing burning; `expect` then knows `p0.down`, `p0.burnt`, `wire.sag`, `wire.low`, `wire.held`, `wire.in` and `wire.on.car` |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees from shut, signed as its range is, `door.locked`, `triangles` after `stats`, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+
+The [playtest skill](.claude/skills/playtest/SKILL.md) has these and more: `tap`, `drag`, `window`, `clock`,
+`camera`, `tell`, `expect state`.
 
 ## Where it stands
 

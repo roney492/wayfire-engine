@@ -31,6 +31,7 @@ mod live;
 mod loose;
 mod quality;
 mod refine;
+mod relief;
 mod render;
 mod report;
 mod roam;
@@ -73,6 +74,7 @@ pub use image::RgbaImage;
 pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
 pub use quality::{Quality, Shadows};
+pub use relief::Relief;
 pub use render::{Renderer, Stats};
 pub use roam::{Flight, Gait, Humour, Pace, Patience, Wander};
 pub use scenery::Solid;
@@ -97,7 +99,7 @@ pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::{
     Meant, Posed,
-    Batch, Bird, Birds, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Over, Passing, Place, Post, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Batch, Berth, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Tumble, Vault, Vertex, World,
 };
 

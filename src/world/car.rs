@@ -605,9 +605,9 @@ impl World {
         self.swimming(walker).is_some_and(|s| s.under)
     }
 
-    /// The car this walker is in, at the wheel or not.
+    /// The car or the boat this walker is in, at the wheel or not.
     pub fn riding(&self, walker: &str) -> Option<&str> {
-        self.sat(walker).map(|(i, _)| self.cars.list[i].name.as_str())
+        self.sat(walker).map(|(i, _)| self.cars.list[i].name.as_str()).or_else(|| self.in_boat(walker))
     }
 
     /// Who is in a car, the driver first.
@@ -737,9 +737,9 @@ impl World {
         self.place_rider(i, k);
     }
 
-    /// Let a walker out of the car they are in, once it has stopped.
+    /// Let a walker out of the car they are in, once it has stopped, or out of their boat.
     pub fn get_out(&mut self, walker: &str) -> bool {
-        let Some((i, k)) = self.sat(walker) else { return false };
+        let Some((i, k)) = self.sat(walker) else { return self.disembark(walker) };
         match &mut self.cars.list[i].seats[k] {
             // somebody has hold of them already
             Some(rider) if rider.haul.is_some() => {}
@@ -815,7 +815,7 @@ impl World {
 
     /// Where this walker would stand on getting out: for a game that saves while they are in.
     pub fn exit_spot(&self, walker: &str) -> Option<Vec3> {
-        self.sat(walker).map(|(i, k)| self.spot_out(i, k))
+        self.sat(walker).map(|(i, k)| self.spot_out(i, k)).or_else(|| self.boat_exit(walker))
     }
 
     fn spot_out(&self, i: usize, k: usize) -> Vec3 {
@@ -991,6 +991,7 @@ impl World {
     /// in its boot.
     pub(super) fn eject(&mut self, name: &str) {
         self.unload(name);
+        self.off_boat(name);
         // nor has one hold of anybody any more
         for rider in self.cars.list.iter_mut().flat_map(|c| c.seats.iter_mut().flatten()) {
             if rider.haul.take_if(|h| h.by == name).is_some()
@@ -1028,7 +1029,7 @@ impl World {
     }
 
     /// Keep a walker where the car has them: still, and out of everything's way.
-    fn hold_at(&mut self, name: &str, feet: Vec3, facing: f32) {
+    pub(super) fn hold_at(&mut self, name: &str, feet: Vec3, facing: f32) {
         let at = feet + Vec3::Y * (0.9 + HOVER);
         let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) else { return };
         (w.held, w.fall, w.speed, w.grounded, w.steer) = (true, 0.0, 0.0, true, Steer::default());
@@ -1215,11 +1216,18 @@ impl World {
     /// people and animals are told of, and loose things fly.
     fn crash(&mut self, i: usize) {
         let car = &self.cars.list[i];
-        let (name, body) = (car.name.clone(), car.body);
+        let (name, body, mass) = (car.name.clone(), car.body, car.spec.mass);
+        let kept = self.run_into(&name, body, mass, Vec2::new(0.96, 2.2), [-1.4, 1.4]);
+        self.cars.list[i].was.1 *= kept;
+    }
+
+    /// The same for anything `half` as wide and long that meets what has its middle between `tops`, from
+    /// its own. Gives how much of its way it has left after throwing them.
+    pub(super) fn run_into(&mut self, name: &str, body: RigidBodyHandle, mass: f32, half: Vec2, tops: [f32; 2]) -> f32 {
         let pose = *self.physics.bodies[body].position();
         let velocity = self.physics.bodies[body].linvel();
         if velocity.length() < 1.5 {
-            return;
+            return 1.0;
         }
         // how far it gets in four frames, in its own terms
         let lead = pose.rotation.inverse() * velocity * (4.0 * DT);
@@ -1227,7 +1235,7 @@ impl World {
         let reaches = |middle: Vec3, round: Vec3| {
             let at = pose.inverse_transform_point(middle);
             let within = |at: f32, half: f32, lead: f32| at > -half + lead.min(0.0) && at < half + lead.max(0.0);
-            within(at.x, 0.96 + round.x, lead.x) && within(at.z, 2.2 + round.z, lead.z) && at.y > -1.4 && at.y < 1.4
+            within(at.x, half.x + round.x, lead.x) && within(at.z, half.y + round.z, lead.z) && at.y > tops[0] && at.y < tops[1]
         };
         // forward, and off to the side it is nearer
         let away = |middle: Vec3, by: f32| {
@@ -1238,7 +1246,7 @@ impl World {
             let to = (middle - pose.translation).normalize_or_zero();
             (velocity - theirs).dot(to)
         };
-        let (frame, mass) = (self.frame, self.cars.list[i].spec.mass);
+        let frame = self.frame;
         // one of so many kilos goes off faster than the car is left going, so that it flies clear of it,
         // up, and to the side it is on: the heavier the less
         let thrown = |middle: Vec3, speed: f32, kilos: f32| {
@@ -1271,12 +1279,12 @@ impl World {
                     w.loose = (0.35, Vec3::new(push.x, 0.0, push.z));
                 }
                 self.cars.struck.insert(w.name.clone(), frame);
-                self.cars.hits.push(CarHit { car: name.clone(), what: w.name.clone(), at: middle, way: velocity, speed, throw });
+                self.cars.hits.push(CarHit { car: name.into(), what: w.name.clone(), at: middle, way: velocity, speed, throw });
             }
         }
         for thing in &self.things {
             let other = &self.physics.bodies[thing.body];
-            if other.is_fixed() || thing.body == body || self.flung.iter().any(|f| f.body == thing.body) || self.walkers.iter().any(|w| w.body == thing.body) || self.hinges.iter().any(|h| h.body == thing.body) {
+            if other.is_fixed() || thing.body == body || self.is_boat(thing.body) || self.flung.iter().any(|f| f.body == thing.body) || self.walkers.iter().any(|w| w.body == thing.body) || self.hinges.iter().any(|h| h.body == thing.body) {
                 continue;
             }
             let Some(&collider) = other.colliders().first() else { continue };
@@ -1298,7 +1306,7 @@ impl World {
                 if throw != Vec3::ZERO {
                     spent += other.mass() / (mass + other.mass());
                 }
-                self.cars.hits.push(CarHit { car: name.clone(), what: thing.name.clone(), at: middle, way: velocity, speed, throw });
+                self.cars.hits.push(CarHit { car: name.into(), what: thing.name.clone(), at: middle, way: velocity, speed, throw });
             }
         }
         // what is loose is thrown: the game moves what it holds itself, as an animal
@@ -1314,8 +1322,8 @@ impl World {
         if lost + spent > 0.0 {
             let car = &mut self.physics.bodies[body];
             car.set_linvel(car.linvel() * (1.0 - lost.min(0.3)) * (1.0 - spent.min(0.5)), true);
-            self.cars.list[i].was.1 *= 1.0 - spent.min(0.5);
         }
+        1.0 - spent.min(0.5)
     }
 
     /// The middle of one held in a pose, as it lies, and how far from that to their ends as seen from `pose`.

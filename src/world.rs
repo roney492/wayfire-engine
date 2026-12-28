@@ -992,6 +992,11 @@ pub struct World {
     /// Still held, but let go of by `release_keys`.
     pub(crate) keys_dropped: BTreeSet<String>,
     keys_pressed: BTreeSet<String>,
+    /// Those held at the last step, and those of them let go by this one.
+    keys_were: BTreeSet<String>,
+    keys_released: BTreeSet<String>,
+    /// How many times the game has shaken the phone.
+    buzzes: u32,
     /// Names of things that have been removed.
     gone: BTreeSet<String>,
     /// Counts the changes to what casts the far shadow.
@@ -2304,6 +2309,22 @@ impl World {
         self.keys_pressed.contains(key)
     }
 
+    /// Whether it was let go by this frame: `released("MouseLeft")` is a finger lifted, or the mouse's
+    /// button, at the end of a tap or a drag.
+    pub fn released(&self, key: &str) -> bool {
+        self.keys_released.contains(key)
+    }
+
+    /// Shake the phone for so many milliseconds, as an answer to a touch. A computer has nothing to
+    /// shake; a script counts them (`expect buzzes 1`). On Android the game's Cargo.toml must say
+    /// `vibrates = true` under `[package.metadata.apk]`.
+    pub fn buzz(&mut self, milliseconds: u32) {
+        self.buzzes += 1;
+        #[cfg(target_os = "android")]
+        crate::android::buzz(milliseconds);
+        let _ = milliseconds;
+    }
+
     /// Whether the window has the focus: a game may pause when it does not. A script says with
     /// `focus off` and `focus on`.
     pub fn focused(&self) -> bool {
@@ -2506,8 +2527,13 @@ impl World {
         self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
+        // (with nothing held, as mostly, none of this asks for memory)
+        let held: BTreeSet<String> = self.keys_down.union(&self.keys_pressed).cloned().collect();
+        self.keys_released = self.keys_were.difference(&held).cloned().collect();
+        self.keys_were = held;
         self.wheel = std::mem::take(&mut self.wheel_new);
         self.hud.draws.clear();
+        self.hud.clip = None;
         self.turn_widgets();
         if self.paused {
             // what was struck has been told, and is not struck again
@@ -3315,6 +3341,7 @@ impl World {
             "paused" => return Some(self.paused as u8 as f32),
             "focused" => return Some(self.focused() as u8 as f32),
             "fullscreen" => return Some(self.fullscreen as u8 as f32),
+            "buzzes" => return Some(self.buzzes as f32),
             "splashes" => return self.water.as_ref().map(|w| w.splashed as f32),
             "bubbles" => return self.water.as_ref().map(|w| w.bubbles.made as f32),
             "camera.depth" => return Some(self.water_depth(self.camera().0)),

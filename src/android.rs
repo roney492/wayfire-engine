@@ -5,7 +5,7 @@
 #[cfg(target_os = "android")]
 pub use app::{APP, AndroidApp, run_android, run_android_with};
 #[cfg(target_os = "android")]
-pub(crate) use app::immerse;
+pub(crate) use app::{buzz, immerse};
 
 /// Write the entry point an Android app is started through, in a game's `src/lib.rs`.
 /// `build` makes the world: `wayfire_engine::android_main!(build);`, or `android_main!(front, build)` for a
@@ -61,6 +61,28 @@ mod app {
             });
             if let Err(e) = done {
                 eprintln!("cannot hide the system bars: {e}");
+            }
+        }));
+    }
+
+    /// Shake the phone for so many milliseconds. Without the permission Android refuses, and that is
+    /// said once a call.
+    pub(crate) fn buzz(milliseconds: u32) {
+        let Some(app) = APP.get().cloned() else { return };
+        let again = app.clone();
+        again.run_on_java_main_thread(Box::new(move || {
+            // SAFETY: the pointers are the running app's own, and this is Java's main thread
+            let jvm = unsafe { JavaVM::from_raw(app.vm_as_ptr() as _) };
+            let done = jvm.attach_current_thread(|env| -> jni::errors::Result<()> {
+                let activity = unsafe { JObject::from_raw(env, app.activity_as_ptr() as _) };
+                let service = env.new_string("vibrator")?;
+                let asked = [JValue::Object(&service)];
+                let vibrator = env.call_method(&activity, jni_str!("getSystemService"), jni_sig!((java.lang.String) -> java.lang.Object), &asked)?.l()?;
+                env.call_method(&vibrator, jni_str!("vibrate"), jni_sig!((jlong) -> ()), &[JValue::Long(milliseconds.into())])?;
+                Ok(())
+            });
+            if let Err(e) = done {
+                eprintln!("cannot shake the phone: {e}");
             }
         }));
     }

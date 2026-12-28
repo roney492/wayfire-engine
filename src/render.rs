@@ -161,13 +161,17 @@ fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 }
 
 /// The shader of a scene, for so many samples to a pixel.
-fn scene_shader(device: &wgpu::Device, samples: u32) -> wgpu::ShaderModule {
+fn scene_code(samples: u32) -> String {
     let mut code = concat!(include_str!("shader.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
     if samples == 1 {
         // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
         code = code.replace("if cover <= 0.0 ", "if cover < 0.5 ");
     }
-    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(code.into()) })
+    code
+}
+
+fn scene_shader(device: &wgpu::Device, samples: u32) -> wgpu::ShaderModule {
+    device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(scene_code(samples).into()) })
 }
 
 /// What the pipelines of a scene are made with: where, the shader, the layouts of a material, of what
@@ -2763,6 +2767,43 @@ mod tests {
         assert!(!lit(Vec3::new(-2.0, 1.5, 0.0)), "from the room");
         assert!(!lit(Vec3::new(3.0, 1.5, 0.0)), "from the next room");
         assert!(!pane_lit(&house, Vec3::new(60.0, 1.0, 0.0), Vec3::ZERO), "no lamp by it");
+    }
+
+    /// With no card: the shader is sound for one sample and for many, and what a pixel is worked out from is
+    /// what the corners before it give, place for place.
+    #[test]
+    fn what_a_pixel_takes_is_what_its_corners_give() {
+        use wgpu::naga::{self, Binding, TypeInner, valid};
+        for samples in [1, 4] {
+            let module = naga::front::wgsl::parse_str(&scene_code(samples)).expect("a shader");
+            valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all()).validate(&module).expect("a sound one");
+            let places = |ty, binding: &Option<Binding>| {
+                let parts = match &module.types[ty].inner {
+                    TypeInner::Struct { members, .. } => members.iter().map(|m| (m.ty, m.binding.clone())).collect(),
+                    _ => vec![(ty, binding.clone())],
+                };
+                let place = |(ty, binding): (_, Option<Binding>)| match binding {
+                    Some(Binding::Location { location, interpolation, .. }) => Some((location, interpolation, module.types[ty].inner.clone())),
+                    _ => None,
+                };
+                parts.into_iter().filter_map(place).collect::<Vec<_>>()
+            };
+            let entry = |name: &str| &module.entry_points.iter().find(|e| e.name == name).expect(name).function;
+            let from = |vs: &'static str, all: &[&'static str]| all.iter().map(|&fs| (vs, fs)).collect::<Vec<_>>();
+            let pairs = [
+                from("vs", &["fs_ground", "fs_mesh", "fs_solid", "fs_glass", "fs_unlit", "fs_unlit_solid", "fs_own", "fs_own_solid"]),
+                from("vs_skinned", &["fs_skinned", "fs_own", "fs_own_solid"]),
+                from("vs_water", &["fs_water"]),
+                from("vs_clear", &["fs_clear"]),
+                from("vs_clear_skinned", &["fs_clear"]),
+            ];
+            for (vs, fs) in pairs.concat() {
+                let given = entry(vs).result.as_ref().map(|r| places(r.ty, &r.binding)).expect("corners");
+                for taken in entry(fs).arguments.iter().flat_map(|a| places(a.ty, &a.binding)) {
+                    assert!(given.contains(&taken), "{fs} takes {taken:?}, and {vs} gives {given:?}");
+                }
+            }
+        }
     }
 
     #[test]

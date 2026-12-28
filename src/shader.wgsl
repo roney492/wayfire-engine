@@ -1247,8 +1247,23 @@ fn owned(in: Out, front: bool, texel: vec3f, cover: f32, through: f32, shine: ve
     return out;
 }
 
+// What both `vs` and `vs_skinned` give.
+struct Either {
+    @builtin(position) clip: vec4f,
+    @location(0) pos: vec3f,
+    @location(1) normal: vec3f,
+    @location(2) color: vec3f,
+    @location(3) uv: vec2f,
+    @location(4) @interpolate(flat) thing: vec2u,
+    @location(7) @interpolate(flat) glow: f32,
+}
+
+fn as_out(in: Either) -> Out {
+    return Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0), in.glow);
+}
+
 @fragment
-fn fs_own(in: Out, @builtin(front_facing) front: bool) -> Targets {
+fn fs_own(in: Either, @builtin(front_facing) front: bool) -> Targets {
     let texel = textureSample(picture, smp, in.uv);
     let shine = textureSample(shine_map, smp, in.uv);
     let cover = clamp((texel.a - 0.4) / max(fwidth(texel.a), 0.0001) + 0.5, 0.0, 1.0);
@@ -1257,14 +1272,14 @@ fn fs_own(in: Out, @builtin(front_facing) front: bool) -> Targets {
     }
     // cut-out pictures are leaves and fronds: let the light through them
     let through = select(0.0, 0.5, textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
-    return owned(in, front, texel.rgb, cover, through, shine);
+    return owned(as_out(in), front, texel.rgb, cover, through, shine);
 }
 
 // The same for a picture with no holes, also on what bends by its bones: it never drops a pixel, so
 // the card need not shade what is hidden.
 @fragment
-fn fs_own_solid(in: Out, @builtin(front_facing) front: bool) -> Targets {
-    return owned(in, front, textureSample(picture, smp, in.uv).rgb, 1.0, 0.0, textureSample(shine_map, smp, in.uv));
+fn fs_own_solid(in: Either, @builtin(front_facing) front: bool) -> Targets {
+    return owned(as_out(in), front, textureSample(picture, smp, in.uv).rgb, 1.0, 0.0, textureSample(shine_map, smp, in.uv));
 }
 
 // Falling water: strands that go down as fast as they have fallen far, and part on the way.

@@ -227,6 +227,7 @@ fn a_game_with_a_light_of_its_own_has_nothing_on_the_card_that_it_never_draws() 
 #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
 fn by_its_own_light_a_window_keeps_neither_the_many_samples_nor_the_depth() {
     let mut world = lean_scene(false);
+    world.quality.msaa = 4;
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
     let mut window = Renderer::new(&instance, None, 4).expect("a graphics card");
     let out = super::target(&window.device, SIZE, window.format, wgpu::TextureUsages::RENDER_ATTACHMENT);

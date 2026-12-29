@@ -560,7 +560,7 @@ impl World {
     }
 
     /// Whether this collider is part of something in somebody's hands.
-    pub(super) fn in_hands(&self, c: &Collider) -> bool {
+    pub(crate) fn in_hands(&self, c: &Collider) -> bool {
         car::keep::is_giving(c) || c.parent().is_some_and(|b| self.hands.held.iter().any(|h| h.body == b))
     }
 

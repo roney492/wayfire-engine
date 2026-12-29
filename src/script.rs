@@ -10,7 +10,7 @@ use rapier3d::prelude::Pose;
 
 use crate::render::{Frame, Renderer, Stats, model_of};
 use crate::soak::Soak;
-use crate::watch::Watch;
+use crate::watch::{Watch, moves::Moves};
 use crate::window::dead_zone;
 use crate::world::Eye;
 use crate::{Input, World};
@@ -48,6 +48,8 @@ pub(crate) enum Step {
     /// So many live frames, each a step and a picture, timed; and whether the camera goes once round.
     Bench(Input, Vec<String>, u32, bool),
     Listen,
+    /// Measure how somebody moves from here on, and write their joints down in a file.
+    Motion(String, Option<String>),
     /// What the window's close button does.
     Close,
     /// A picture, at its size; drawn as the window draws it if `raw`.
@@ -211,6 +213,8 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
+            ["motion", name] => Step::Motion(name.to_string(), None),
+            ["motion", name, file] => Step::Motion(name.to_string(), Some(file.to_string())),
             ["close"] => Step::Close,
             ["mouse", "off"] => Step::Mouse(None),
             ["touch", id, "off"] => Step::Touch(id.parse().map_err(|_| bad())?, None),
@@ -810,6 +814,10 @@ fn play_noting(
                             }
                         }
                     }
+                    let measured: Vec<(String, f32)> = watch.moves.iter_mut().flat_map(|m| m.step(&world)).collect();
+                    for (name, value) in measured {
+                        world.report(&name, value);
+                    }
                     let mut seen = watch.step(&world);
                     seen.extend(watch.held(&mut world));
                     for (kind, rest) in seen {
@@ -895,6 +903,11 @@ fn play_noting(
                 watch.jumped();
             }
             Step::Listen => listen(&mut world),
+            Step::Motion(name, file) => {
+                // asked again, from nothing
+                watch.moves.retain(|m| !m.is(name));
+                watch.moves.push(Moves::of(name, file.as_deref()));
+            }
             Step::Close => {
                 if !world.quitting {
                     world.close();

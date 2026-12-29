@@ -17,6 +17,7 @@ use crate::world::Thing;
 use crate::{Look, World};
 
 mod gait;
+pub(crate) mod moves;
 mod notice;
 mod soles;
 
@@ -92,6 +93,8 @@ pub(crate) struct Watch {
     apart: HashMap<(String, String), (f32, u64)>,
     notice: notice::Notice,
     gaits: HashMap<String, gait::Gait>,
+    /// Whom the script has asked to have measured.
+    pub(crate) moves: Vec<moves::Moves>,
     /// How far each was in a wall the frame before.
     walled: HashMap<String, f32>,
     /// The worst so far of each `slide`, `snap`, `sunk` and `wall`, by kind and name: they are told only once.

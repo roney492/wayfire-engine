@@ -8,33 +8,35 @@ use std::f32::consts::TAU;
 use image::RgbaImage;
 use rapier3d::glamx::{Vec2, Vec3};
 
-use crate::loose::{Stands, Swing, TALL, over, round, strongest};
+use crate::loose::{SPOTS, Stands, Swing, TALL, over, round, strongest};
 use crate::strands::{Scalp, grow};
 use crate::tail::{LINKS, Tail};
 use crate::{Skin, Vertex, World};
 
-/// The spring of a character's hair, the same for all that is drawn with its mesh: three of them round
-/// the head, behind and before it on either side, so that each part of it lags in its own way.
-pub(crate) fn hair(head: usize, spots: [Vec3; 3], axes: [Vec3; 3], loose: f32, tall: f32) -> Swing {
-    let loose = loose.clamp(0.03, 0.3);
-    // long hair swings slower and farther than short
-    let beat = (0.28 / loose).clamp(1.2, 3.5) * TAU;
-    let reach = (0.55 * loose).clamp(0.055, 0.15);
+/// The springs of a character's hair, the same for all that is drawn with its mesh: four of them round
+/// the head, behind, before it on either side and on top, so that each part of it lags in its own way.
+/// `skull` is the middle of what it grows on.
+pub(crate) fn hair(head: usize, spots: [Vec3; SPOTS], skull: Vec3, axes: [Vec3; 3], loose: f32, tall: f32) -> Swing {
+    let loose = loose.clamp(0.025, 0.3);
+    // long hair swings slower and farther than short, and none farther than it is long
+    let beat = (0.52 / loose.sqrt()).clamp(1.2, 2.6) * TAU;
+    let reach = (0.6 * loose).min(0.15);
     Swing {
         bone: head,
         over: over(spots),
         spots,
+        skull: Some(skull),
         axes,
         tall,
-        share: [1.0, 0.55, 0.55],
+        share: [1.0, 0.8, 0.8, 0.9],
         reach,
-        // hardly into the face and neck, nor down into the shoulders
-        within: [[1.0, 0.1], [0.4, 0.6], [0.8, 0.8]],
+        // little into the face and neck, nor down into the shoulders
+        within: [[1.0, 0.4], [0.5, 0.7], [1.0, 1.0]],
         stiff: beat * beat,
-        damp: 0.4 * beat,
+        damp: 0.25 * beat,
         // at a run of 5 m/s it trails by half its reach
         drag: 0.5 * reach * beat * beat / 5.0,
-        lag: 1.3,
+        lag: 1.8,
         stops: true,
     }
 }
@@ -69,6 +71,13 @@ impl Skin {
         true
     }
 
+    /// Say that what this character has on its head is a hat, not hair: it lies still, and no hairs grow on it.
+    pub fn wears_a_hat(&self, world: &mut World) {
+        let mesh = &mut world.meshes[self.mesh];
+        (mesh.hair, mesh.tail, mesh.strands) = (None, None, None);
+        mesh.pulled.iter_mut().for_each(|pull| pull.hair = pull.hair.min(0.0));
+    }
+
     pub(crate) fn find_hair(&self, world: &mut World, stands: &Stands, colours: &[Vec3], picture: Option<&RgbaImage>) -> usize {
         let on_head: Vec<bool> = self.pulls.iter().map(|pull| self.hangs_on(strongest(pull), stands.head)).collect();
         let points = stands.points(self);
@@ -85,9 +94,11 @@ impl Skin {
             return 0;
         }
         let middle = hung.iter().map(|&(p, w)| p * w).sum::<Vec3>() / total;
-        let spots = round(&hung.iter().map(|p| p.0).collect::<Vec<_>>(), middle.y);
+        let hung_at: Vec<Vec3> = hung.iter().map(|p| p.0).collect();
+        let spots = round(&hung_at, middle.y, hung_at.iter().map(|p| p.y).fold(middle.y, f32::max));
+        let skull = stands.back(self, joint + Vec3::Y * SKULL * found.tall);
         let mesh = &mut world.meshes[self.mesh];
-        mesh.hair = Some(hair(stands.head, spots.map(|p| stands.back(self, p)), stands.axes(self), *loose, stands.tall(self)));
+        mesh.hair = Some(hair(stands.head, spots.map(|p| stands.back(self, p)), skull, stands.axes(self), *loose, stands.tall(self)));
         mesh.tail = found.tail.map(|(at, thick)| {
             let thick = thick * stands.tall(self) / TALL;
             Tail::new(stands.head, at.map(|p| stands.back(self, p)), stands.axes(self)[1], thick, stands.tall(self), &mesh.parts).into()
@@ -151,6 +162,9 @@ fn eye(vertices: &[Vertex], faces: &[u32], middle: Vec3, right: Vec3, up: Vec3, 
 pub(crate) fn mixed(a: f32, b: f32, share: f32) -> f32 {
     if (a >= 2.0) == (b >= 2.0) { a + (b - a) * share } else { a.max(b) }
 }
+
+/// How far up from the joint of the head to its top the middle of the skull is.
+const SKULL: f32 = 0.45;
 
 /// What there is to a head of hair, vertex by vertex.
 struct Found {
@@ -369,7 +383,7 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
         x * x * (3.0 - 2.0 * x)
     };
     // how far off the skull, in the skull's own measure
-    let skull = head + Vec3::Y * 0.45 * tall;
+    let skull = head + Vec3::Y * SKULL * tall;
     let out: Vec<f32> = spot
         .iter()
         .map(|&p| {
@@ -377,11 +391,15 @@ fn find(points: &[Vec3], colours: &[Vec3], on_head: &[bool], faces: &[u32], head
             Vec3::new(d.dot(right) / 0.4, d.y / 0.5, d.dot(forward) / 0.45).length() - 1.0
         })
         .collect();
-    // still at the roots and on the skull, free at the ends
+    // Still at the roots and on the skull, free at the ends: by how far off it is of what this head's own hair
+    // is, or only hair down the back would ever be free. (How far it swings is by how long it is: `hair`.)
+    let mut outs: Vec<f32> = (0..count).filter(|&v| hair[v]).map(|v| out[v]).collect();
+    outs.sort_by(f32::total_cmp);
+    let freest = outs.get(outs.len() * 4 / 5).copied().unwrap_or(0.0).max(0.1);
     let mut weights: Vec<f32> = (0..count)
         .map(|v| {
             let root = smooth(far[v] as f32 / 1e6 / (0.25 * tall));
-            if hair[v] { root * (0.25 + 0.75 * smooth(out[v] / 1.6)) } else { 0.0 }
+            if hair[v] { root * (0.42 + 0.58 * smooth(out[v] / freest)) } else { 0.0 }
         })
         .collect();
     // evened out, or neighbours would part
@@ -480,6 +498,8 @@ mod tests {
             assert!(c == dark || w == 0.0, "only hair moves: {p} {w}");
         }
         assert!(weights.iter().filter(|&&w| w > 0.05).count() > 100, "and it does");
+        // short as it is, its freest is free: all the springs do shows in it
+        assert!(weights.iter().copied().fold(0.0, f32::max) > 0.6, "{:?}", weights.iter().copied().fold(0.0, f32::max));
         // a bald one has none
         let bare: Vec<Vec3> = colours.iter().map(|&c| if c == dark { skin } else { c }).collect();
         assert!(find(&points, &bare, &on_head, &faces, Vec3::ZERO, Vec3::Z).weights.iter().all(|&w| w == 0.0));

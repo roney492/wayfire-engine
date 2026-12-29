@@ -9,23 +9,28 @@ use crate::body::{Kind, Part};
 
 pub(crate) const LINKS: usize = 3;
 /// How often each link swings to and fro in a second, with a link this long.
-const BEATS: [f32; LINKS] = [2.5, 1.8, 1.4];
+const BEATS: [f32; LINKS] = [2.0, 1.4, 1.1];
 const LINK: f32 = 0.08;
 /// How soon it comes to rest, as a share of coming there without a swing.
-const DAMP: f32 = 0.18;
+const DAMP: f32 = 0.12;
 /// How hard the air takes it, and as hard as it ever does, in metres a second each second.
 const DRAG: f32 = 1.3;
 const MOST: f32 = 9.0;
 const WEIGHT: f32 = 9.81;
 /// As fast as it goes by its root, metres a second: with one who was off at once, or came to a stop.
-const FASTEST: f32 = 2.2;
-/// How far round a link swings from the way it was made to hang, as a cosine: it does not fold back on itself.
-const BEND: f32 = 0.25;
+const FASTEST: f32 = 2.8;
+/// How far round a link swings from the way it was made to hang, as a cosine: it does not fold back on
+/// itself, nor fly up over the head.
+const BEND: f32 = 0.45;
 /// Farther than this in one step, and it was put somewhere rather than moved there.
 const LEAP: f32 = 0.5;
+/// So many times as long as it is thick to each side, and it is a tail; less, and it is a bun, which is held.
+const SLIM: f32 = 5.0;
 
 pub(crate) struct Tail {
     bone: usize,
+    /// How many times as quick as a tail it swings, and so how much less far.
+    held: f32,
     /// Places down the middle of it from where it is tied, in the mesh's own space, and which way is up there.
     at: [Vec3; LINKS + 1],
     up: Vec3,
@@ -68,7 +73,8 @@ impl Tail {
                 (far[LINKS - 1] - p.radius < 0.2 * tall).then_some((p.bone, [p.a, p.b], keep))
             })
             .collect();
-        Tail { bone, at, up, against }
+        let long: f32 = (0..LINKS).map(|k| at[k].distance(at[k + 1])).sum();
+        Tail { bone, held: (SLIM * thick / long.max(1e-6)).clamp(1.0, 2.2), at, up, against }
     }
 
     /// One step, as `loose` swings the rest.
@@ -93,7 +99,7 @@ impl Tail {
             let (above, going) = if k == 0 { (rest[0], hung.going) } else { (hung.at[k - 1], hung.speed[k - 1]) };
             let made = rest[k + 1] - rest[k];
             // the longer, the slower
-            let beat = BEATS[k] * std::f32::consts::TAU * (LINK / made.length().max(0.02)).sqrt().min(1.5);
+            let beat = self.held * BEATS[k] * std::f32::consts::TAU * (LINK / made.length().max(0.02)).sqrt().min(1.5);
             // (from where it will be, as what it hangs from has moved this step already.) Where it hangs by itself
             // it has its weight in it already: more of it pulls as the head tips
             let pull = (above + made - hung.at[k] - hung.speed[k] * DT) * beat * beat + (up - Vec3::Y) * WEIGHT;

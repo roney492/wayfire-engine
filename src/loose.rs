@@ -1,7 +1,8 @@
 //! What hangs loose on a character and swings as they go: hair (`hair` finds it), the hem of a jacket,
 //! a jersey, a skirt or a dress, and the ends of sleeves. All of it is found as a model is loaded, from
-//! its bones, its shape and its picture, and carried by a few damped springs a head: no strands, no
-//! cloth. The card is told of each as one matrix, by which a vertex goes as far as the springs near it.
+//! its bones, its shape and its picture, and carried by a few chains of damped springs a head: no strands,
+//! no cloth. Each chain is of two links, and the second, softer, is late and swings on. The card is told of
+//! each link of all of them as one matrix, by which a vertex goes as far as the chains near it.
 
 use rapier3d::glamx::{Mat4, Vec3, Vec4};
 
@@ -13,34 +14,45 @@ use crate::{DT, Skin, World};
 const LEAP: f32 = 0.5;
 /// How much of a change in pace shows in a step: a walker sets off and stops at once, and what hangs
 /// on them, given all of that at once, would snap. The bob of their steps comes in a gentler way.
-const FOLLOW: f32 = 0.12;
+const FOLLOW: f32 = 0.2;
 const FOLLOW_UP: f32 = 0.4;
 /// As much of a gain in speed as throws it back, in metres a second each second: more than a step of a walk
 /// or a run gives, and less than somebody who is off at once.
 const THROW: f32 = 6.0;
 /// Metres from the camera past which nothing swings: it could not be seen to.
-pub(crate) const FAR: f32 = 45.0;
+pub(crate) const FAR: f32 = 30.0;
 /// Steps between two looks for a roof over somebody, which keeps the wind off.
 const ROOF: u64 = 20;
 /// How tall a person is that the springs are made for: on others they swing by so much more or less.
 pub(crate) const TALL: f32 = 1.75;
 /// How many pieces of clothing swing on one mesh: the hem, the left sleeve and the right.
 pub(crate) const CLOTHS: usize = 3;
+/// How many matrices the card takes for all of it: the ends of the hair, a tail, the clothes and the hair.
+pub(crate) const TOLD: usize = CLOTHS + 3;
+/// How many chains there are round a head or a hem.
+pub(crate) const SPOTS: usize = 4;
+/// How stiff the second link of a chain is, of the first, how far it goes of what that may, and how much of
+/// the first one's own shaking it is left behind by.
+const SOFTER: f32 = 0.45;
+const ENDS: f32 = 0.7;
+const SHAKEN: f32 = 0.6;
 
 /// Springs to a bone, and how far each part of what hangs there goes with them.
 #[derive(Clone, Copy)]
 pub(crate) struct Swing {
     pub bone: usize,
-    /// Where the three springs hold it, in the mesh's own space, and what gives a place's share of each:
+    /// Where the springs hold it, in the mesh's own space, and what gives a place's share of each:
     /// the place times the first three and one times the last.
-    pub spots: [Vec3; 3],
-    pub over: [Vec4; 3],
+    pub spots: [Vec3; SPOTS],
+    pub over: [Vec4; SPOTS],
+    /// The middle of the skull that it lies on and does not go into, there too.
+    pub skull: Option<Vec3>,
     /// The bone's forward, up and right, in the mesh's own space.
     pub axes: [Vec3; 3],
     /// How tall the whole model is there.
     pub tall: f32,
     /// How far each spring lets go, of `reach`.
-    pub share: [f32; 3],
+    pub share: [f32; SPOTS],
     /// Metres it may swing back from where it lies, and of that so much back and ahead, down and up, and
     /// to either side.
     pub reach: f32,
@@ -64,16 +76,19 @@ struct Spring {
     /// How far it has swung from where the bone holds it, and how fast that changes.
     from: Vec3,
     speed: Vec3,
+    /// And how much farther its end has, that hangs on by a spring of its own.
+    end: Vec3,
+    end_speed: Vec3,
 }
 
 /// How something of one thing has swung.
 #[derive(Clone, Copy, Default)]
 struct Swung {
-    springs: [Spring; 3],
-    /// Metres the farthest of it is drawn from where it lies: ahead, up and to the right.
-    off: Vec3,
-    /// What takes a place in the mesh to how far it is drawn, in the thing's own space.
+    springs: [Spring; SPOTS],
+    /// What takes a place in the mesh to how far it is drawn, in the thing's own space, and how much farther
+    /// what is freest there is. Below the first are the middle of the skull and how fast the air goes past.
     shift: Mat4,
+    ends: Mat4,
 }
 
 /// How all that hangs on one thing has swung.
@@ -88,83 +103,92 @@ pub(crate) struct Sway {
 }
 
 impl Sway {
-    pub fn hair(&self) -> Vec3 {
-        self.hair.off
-    }
-
     /// How far the end of a tail is off its place.
     pub fn tail(&self) -> f32 {
         self.tail.off
     }
 
-    /// How far the farthest of the clothes is off its place.
-    pub fn cloth(&self) -> f32 {
-        self.cloth.iter().map(|c| c.off.length()).fold(0.0, f32::max)
-    }
-
-    /// As the card takes them: a tail of hair, the clothes, then the rest of the hair.
-    pub fn told(&self) -> [[[f32; 4]; 4]; CLOTHS + 2] {
+    /// As the card takes them: the ends of the hair, a tail of it, the clothes, then the rest of the hair.
+    pub fn told(&self) -> [[[f32; 4]; 4]; TOLD] {
         let [hem, left, right] = self.cloth.map(|c| c.shift);
-        [self.tail.shift, hem, left, right, self.hair.shift].map(|m| m.to_cols_array_2d())
+        [self.hair.ends, self.tail.shift, hem, left, right, self.hair.shift].map(|m| m.to_cols_array_2d())
     }
 
     pub fn numbers(&self) -> impl Iterator<Item = [f32; 16]> {
-        [self.hair.shift, self.tail.shift].into_iter().chain(self.cloth.map(|c| c.shift)).map(|m| m.to_cols_array())
+        self.told().into_iter().map(|m| Mat4::from_cols_array_2d(&m).to_cols_array())
+    }
+
+    /// How far a vertex that is `rest` in the mesh is drawn from `at`, where its bones have it, as it faces
+    /// `out`: what `bent` in `shader.wgsl` does, but for the flutter. `hair` is `Pulled::hair`, and no tail.
+    fn off(&self, rest: Vec3, at: Vec3, out: Vec3, hair: f32) -> Vec3 {
+        // too far away to swing
+        if !self.on {
+            return Vec3::ZERO;
+        }
+        if hair < 0.0 {
+            let off = (self.cloth[(-hair) as usize].shift * rest.extend(1.0)).truncate() * (-hair).fract();
+            return off - out * off.dot(out).min(0.0) * 0.85;
+        }
+        let [near, end] = [self.hair.shift, self.hair.ends].map(|link| (link * rest.extend(1.0)).truncate());
+        let off = near * hair + end * hair * hair;
+        let was = at - self.hair.shift.row(3).truncate();
+        let now = was + off;
+        now * (was.length() * OVER / now.length().max(1e-5)).max(1.0) - was
     }
 }
 
-/// What gives a place's share of each of three spots: all of one at the spot itself, and between them so
+/// How much nearer the middle of the skull hair may come than it lies.
+const OVER: f32 = 0.97;
+
+/// What gives a place's share of each of four spots: all of one at the spot itself, and between them so
 /// much of each as it is near.
-pub(crate) fn over(spots: [Vec3; 3]) -> [Vec4; 3] {
-    let across = (spots[1] - spots[0]).cross(spots[2] - spots[0]);
-    let area = across.length();
-    if area <= f32::MIN_POSITIVE {
-        return [Vec4::W, Vec4::ZERO, Vec4::ZERO];
+pub(crate) fn over(spots: [Vec3; SPOTS]) -> [Vec4; SPOTS] {
+    let by = Mat4::from_cols_array_2d(&spots.map(|p| p.extend(1.0).to_array()));
+    // (all in one place, or in one plane)
+    if by.determinant().abs() <= 1e-12 {
+        return [Vec4::W, Vec4::ZERO, Vec4::ZERO, Vec4::ZERO];
     }
-    [0, 1, 2].map(|i| {
-        let [next, last] = [spots[(i + 1) % 3], spots[(i + 2) % 3]];
-        let way = across.cross(last - next) / (area * area);
-        way.extend(-way.dot(next))
-    })
+    let by = by.inverse();
+    [0, 1, 2, 3].map(|i| by.row(i))
 }
 
-/// Three spots round points of a model that faces +Z, at the height `up`: behind, and before to the left
-/// and the right.
-pub(crate) fn round(points: &[Vec3], up: f32) -> [Vec3; 3] {
+/// Four spots round points of a model that faces +Z: at the height `up` behind, and before to the left
+/// and the right, and one over them at `top`.
+pub(crate) fn round(points: &[Vec3], up: f32, top: f32) -> [Vec3; SPOTS] {
     let (low, high) = points.iter().fold((Vec3::MAX, Vec3::MIN), |(l, h), &p| (l.min(p), h.max(p)));
     let (middle, half) = ((low + high) * 0.5, ((high - low) * 0.5).max(Vec3::splat(0.01)));
     [
         Vec3::new(middle.x, up, middle.z - half.z),
         Vec3::new(middle.x + 1.3 * half.x, up, middle.z + half.z),
         Vec3::new(middle.x - 1.3 * half.x, up, middle.z + half.z),
+        Vec3::new(middle.x, top.max(up + 0.05), middle.z + 0.3 * half.z),
     ]
 }
 
 impl Swing {
     /// One step: the bone now has the whole at `held`, which makes things `size` as large as in the mesh,
     /// and the air goes `air`, all in the world. `wet`, 0 to 1, is how much water weighs it down.
-    fn swing(&self, swung: &mut Swung, held: Mat4, size: f32, air: Vec3, wet: f32, much: f32) -> [Vec3; 3] {
+    fn swing(&self, swung: &mut Swung, held: Mat4, size: f32, air: Vec3, wet: f32, much: f32) -> [[Vec3; 2]; SPOTS] {
         let axes = self.axes.map(|a| held.transform_vector3(a).normalize_or_zero());
         let like = size * self.tall / TALL;
-        let mut most = Vec3::ZERO;
-        let mut drawn = [Vec3::ZERO; 3];
-        for i in 0..3 {
+        let mut drawn = [[Vec3::ZERO; 2]; SPOTS];
+        for i in 0..SPOTS {
+            // nothing is near that one
+            if self.over[i] == Vec4::ZERO {
+                continue;
+            }
             let reach = self.reach * self.share[i] * like;
             // what is held closer is quicker
             let stiff = self.stiff / self.share[i];
             let at = held.transform_point3(self.spots[i]);
-            let off = self.pull(&mut swung.springs[i], at, axes, air, wet, reach, stiff) * much;
-            drawn[i] = axes[0] * off.x + axes[1] * off.y + axes[2] * off.z;
-            if off.length_squared() > most.length_squared() {
-                most = off;
-            }
+            let off = self.pull(&mut swung.springs[i], at, axes, air, wet, reach, stiff);
+            drawn[i] = off.map(|off| (axes[0] * off.x + axes[1] * off.y + axes[2] * off.z) * much);
         }
-        swung.off = most;
         drawn
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn pull(&self, spring: &mut Spring, at: Vec3, axes: [Vec3; 3], air: Vec3, wet: f32, reach: f32, stiff: f32) -> Vec3 {
+    fn pull(&self, spring: &mut Spring, at: Vec3, axes: [Vec3; 3], air: Vec3, wet: f32, reach: f32, stiff: f32) -> [Vec3; 2] {
         let was = match spring.held {
             Some(was) if was.distance(at) < LEAP => was,
             _ => {
@@ -181,9 +205,17 @@ impl Swing {
         // wet hair hardly minds: it hangs
         let drag = self.drag * (1.0 - 0.8 * wet);
         let hung = axes[1] * (-0.5 * wet * reach * stiff);
-        spring.speed += (hung - spring.from * stiff - (gained / DT).clamp_length_max(THROW) * self.lag + (air - spring.going - spring.speed) * drag) * DT;
+        let thrown = (gained / DT).clamp_length_max(THROW) * self.lag;
+        let past = air - spring.going - spring.speed;
+        let before = spring.speed;
+        spring.speed += (hung - spring.from * stiff - thrown + past * drag) * DT;
         // taken from what the speed comes to, which holds however stiff the spring
         spring.speed /= 1.0 + self.damp * (1.0 + wet) * DT;
+        // its end hangs on that, and is left behind by whatever moves it
+        let shaken = (spring.speed - before) / DT * SHAKEN;
+        spring.end_speed += (-spring.end * stiff * SOFTER - thrown - shaken + (past - spring.end_speed) * drag * SOFTER) * DT;
+        spring.end_speed /= 1.0 + self.damp * SOFTER.sqrt() * (1.0 + wet) * DT;
+        spring.end = (spring.end + spring.end_speed * DT).clamp_length_max(2.0 * ENDS * reach);
         let [ahead, up, right] = axes;
         if self.stops {
             for into in [ahead, -up] {
@@ -197,16 +229,18 @@ impl Swing {
         spring.from = (spring.from + spring.speed * DT).clamp_length_max(2.0 * reach);
         // at rest, quite still
         let slight = |v: Vec3, under: f32| v.length_squared() < under * under;
-        if air == Vec3::ZERO && wet == 0.0 && slight(spring.from, 1e-4) && slight(spring.speed, 1e-3) && slight(spring.going, 1e-3) {
-            (spring.from, spring.speed, spring.going) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        if air == Vec3::ZERO && wet == 0.0 && slight(spring.from, 1e-4) && slight(spring.speed, 1e-3) && slight(spring.going, 1e-3) && slight(spring.end, 1e-4) && slight(spring.end_speed, 1e-3) {
+            *spring = Spring { held: spring.held, ..Spring::default() };
         }
         // soft, so that it comes against a limit without a knock
-        let within = |x: f32, [low, high]: [f32; 2]| {
+        let within = |x: f32, [low, high]: [f32; 2], reach: f32| {
             let most = reach * if x < 0.0 { low } else { high };
             if most > 0.0 { most * (x / most).tanh() } else { 0.0 }
         };
-        let [a, u, r] = [ahead, up, right].map(|way| spring.from.dot(way));
-        Vec3::new(within(a, self.within[0]), within(u, self.within[1]), within(r, self.within[2]))
+        [(spring.from, reach), (spring.end, ENDS * reach)].map(|(from, reach)| {
+            let [a, u, r] = [ahead, up, right].map(|way| from.dot(way));
+            Vec3::new(within(a, self.within[0], reach), within(u, self.within[1], reach), within(r, self.within[2], reach))
+        })
     }
 }
 
@@ -262,9 +296,14 @@ impl World {
                     *swung = Swung::default();
                     continue;
                 }
-                let drawn = swing.swing(swung, held, size, air, wet.clamp(0.0, 1.0), much).map(|d| back.transform_vector3(d));
-                let of = |k: usize| (0..3).map(|i| drawn[i] * swing.over[i][k]).sum::<Vec3>().extend(0.0);
-                swung.shift = Mat4::from_cols(of(0), of(1), of(2), of(3));
+                let drawn = swing.swing(swung, held, size, air, wet.clamp(0.0, 1.0), much).map(|d| d.map(|d| back.transform_vector3(d)));
+                let of = |link: usize, below: Vec4| {
+                    let col = |k: usize| (0..SPOTS).map(|i| drawn[i][link] * swing.over[i][k]).sum::<Vec3>().extend(below[k]);
+                    Mat4::from_cols(col(0), col(1), col(2), col(3))
+                };
+                let skull = swing.skull.map_or(Vec3::ZERO, |at| back.transform_point3(held.transform_point3(at)));
+                let past = (air - swung.springs[0].going).length().min(8.0) * much.min(1.0);
+                (swung.shift, swung.ends) = (of(0, skull.extend(past)), of(1, Vec4::ZERO));
             }
             if let Some(tail) = &self.meshes[self.things[i].mesh].tail {
                 tail.swing(&mut sway.tail, model, &self.things[i].bones, air, worn.soak.clamp(0.0, 1.0), much);
@@ -274,6 +313,34 @@ impl World {
         }
         // over a second or so, so that one step that was held up says nothing
         self.loose_took += (began.elapsed().as_secs_f32() * 1e3 - self.loose_took) / 60.0;
+    }
+}
+
+impl World {
+    /// How far each vertex of a thing that `of` says yes to, by `Pulled::hair`, is drawn from where its bones
+    /// have it, in the world's metres, the farthest last. For a script: it goes through the whole mesh.
+    pub(crate) fn swung_off(&self, thing: usize, of: impl Fn(f32) -> bool) -> Vec<Vec3> {
+        let one = &self.things[thing];
+        let (mesh, model) = (&self.meshes[one.mesh], model_of(self, thing));
+        let mut off: Vec<Vec3> = (mesh.vertices.iter().zip(&mesh.pulled))
+            .filter(|(_, pull)| of(pull.hair))
+            .map(|(v, pull)| {
+                let by: Mat4 = pull.bones.iter().zip(pull.weights).map(|(&b, w)| *one.bones.get(b as usize).unwrap_or(&Mat4::IDENTITY) * w).sum();
+                let (rest, out) = (Vec3::from_array(v.pos), by.transform_vector3(Vec3::from_array(v.normal)).normalize_or_zero());
+                model.transform_vector3(one.sway.off(rest, by.transform_point3(rest), out, pull.hair))
+            })
+            .collect();
+        off.sort_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
+        off
+    }
+
+    /// How far a tenth of somebody's hair, or more, is drawn from where it lies; and how far back that is.
+    pub(crate) fn hair_off(&self, thing: usize) -> Option<(f32, f32)> {
+        let swing = self.meshes[self.things[thing].mesh].hair?;
+        let off = self.swung_off(thing, |hair| hair > 0.0 && hair < 2.0);
+        let off = *off.get(off.len() * 9 / 10)?;
+        let head = model_of(self, thing) * *self.things[thing].bones.get(swing.bone)?;
+        Some((off.length(), -off.dot(head.transform_vector3(swing.axes[0]).normalize_or_zero())))
     }
 }
 
@@ -403,7 +470,8 @@ fn hem(body: &Body) -> Option<(Vec<f32>, [f32; 2])> {
     };
     let chest = middle(of(hip + 0.35 * (neck - hip), hip + 0.75 * (neck - hip), Part::Trunk))?;
     let legs = middle(of(knee, knee + 0.6 * (hip - knee), Part::Legs))?;
-    // a skirt goes straight across from leg to leg, all the way down, where trousers go in between them
+    // a skirt goes straight across from leg to leg, all the way down, where trousers go in between them (they
+    // are no more than a third of the way out there; and hands that hang before a skirt are farther out than it)
     let below = hip - 0.3 * (hip - knee);
     let middle_z = points.iter().map(|p| p.z).sum::<f32>() / points.len().max(1) as f32;
     let deep = (below - knee) / 3.0;
@@ -414,7 +482,7 @@ fn hem(body: &Body) -> Option<(Vec<f32>, [f32; 2])> {
             here.fold([0.0f32; 2], |[back, front], p| [back.max(middle_z - p.z), front.max(p.z - middle_z)])
         };
         let (between, all) = (ends(0.015), ends(0.25));
-        (0..2).all(|k| between[k] > 0.8 * all[k] && all[k] > 0.0)
+        (0..2).all(|k| between[k] > 0.6 * all[k] && all[k] > 0.0)
     });
     let hangs = (0..points.len()).filter(|&i| points[i].x.abs() < 0.02 && (knee..below).contains(&points[i].y));
     let skirt = middle(hangs.map(|i| colours[i]).collect()).filter(|_| skirt);
@@ -597,9 +665,9 @@ impl Skin {
             if !ring.is_empty() {
                 // a long skirt goes slower and farther than the hem of a jacket
                 let hung = (start - end).clamp(0.1, 0.8);
-                let beat = (1.0 / hung.sqrt()).clamp(1.2, 2.6) * std::f32::consts::TAU;
-                let reach = 0.23 * hung.max(0.2);
-                let spots = round(&ring, end).map(|p| stands.back(self, p));
+                let beat = (0.85 / hung.sqrt()).clamp(1.1, 2.2) * std::f32::consts::TAU;
+                let reach = 0.08 + 0.15 * (hung - 0.2).max(0.0);
+                let spots = round(&ring, end, end + 0.5).map(|p| stands.back(self, p));
                 found[0] = Some((weights, cloth(hips, spots, axes, tall, reach, beat)));
             }
         }
@@ -608,7 +676,7 @@ impl Skin {
                 let Some(weights) = sleeve(&body, k, skin) else { continue };
                 // one place says all of a sleeve's end
                 let end = stands.back(self, at(wrist));
-                found[1 + k] = Some((weights, Swing { over: [Vec4::W, Vec4::ZERO, Vec4::ZERO], ..cloth(elbow, [end; 3], axes, tall, 0.02, 2.6 * std::f32::consts::TAU) }));
+                found[1 + k] = Some((weights, cloth(elbow, [end; SPOTS], axes, tall, 0.028, 2.2 * std::f32::consts::TAU)));
             }
         }
         let mesh = &mut world.meshes[self.mesh];
@@ -625,20 +693,22 @@ impl Skin {
     }
 }
 
-fn cloth(bone: usize, spots: [Vec3; 3], axes: [Vec3; 3], tall: f32, reach: f32, beat: f32) -> Swing {
+fn cloth(bone: usize, spots: [Vec3; SPOTS], axes: [Vec3; 3], tall: f32, reach: f32, beat: f32) -> Swing {
     Swing {
         bone,
         spots,
         over: over(spots),
         axes,
         tall,
-        share: [1.0; 3],
+        skull: None,
+        share: [1.0; SPOTS],
         reach,
-        within: [[1.0, 1.0], [0.5, 0.7], [1.0, 1.0]],
+        // out and down as it likes, but never up: nobody's clothes show what is under them
+        within: [[1.0, 1.0], [0.5, 0.12], [1.0, 1.0]],
         stiff: beat * beat,
-        damp: 0.45 * beat,
+        damp: 0.35 * beat,
         drag: 0.6 * reach * beat * beat / 5.0,
-        lag: 1.4,
+        lag: 1.8,
         stops: false,
     }
 }
@@ -657,8 +727,8 @@ mod tests {
         let mut mesh = Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]);
         mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 1.0 }; mesh.vertices.len()];
         // long hair behind a head that faces +Z
-        let spots = [Vec3::new(0.0, 0.0, -0.1), Vec3::new(0.1, 0.0, 0.1), Vec3::new(-0.1, 0.0, 0.1)];
-        mesh.hair = Some(crate::hair::hair(0, spots, [Vec3::Z, Vec3::Y, Vec3::NEG_X], 0.2, TALL));
+        let spots = [Vec3::new(0.0, 0.0, -0.1), Vec3::new(0.1, 0.0, 0.1), Vec3::new(-0.1, 0.0, 0.1), Vec3::new(0.0, 0.1, 0.0)];
+        mesh.hair = Some(crate::hair::hair(0, spots, Vec3::ZERO, [Vec3::Z, Vec3::Y, Vec3::NEG_X], 0.2, TALL));
         let mesh = world.add_mesh(mesh);
         world.add_static("one", mesh, Mat4::IDENTITY, None);
         let reach = world.meshes[mesh].hair.expect("set").reach;
@@ -676,38 +746,38 @@ mod tests {
         for _ in 0..120 {
             at.z += 3.0 * DT;
             let now = step(&mut world, at);
-            assert!((now.0 - last.0).abs() < 0.015, "no jump from step to step: {last:?} to {now:?}");
+            assert!((now.0 - last.0).abs() < 0.03, "no jump from step to step: {last:?} to {now:?}");
             last = now;
         }
         assert!(last.1 > 0.02 && last.0 < reach, "trails behind: {last:?}");
-        // and stands: it swings back past the middle only a little, and is still in three seconds
+        // and stands: it swings on past the middle, not far, and is still in the end
         let mut forward = 0.0f32;
-        for _ in 0..180 {
+        for _ in 0..600 {
             let now = step(&mut world, at);
-            assert!((now.0 - last.0).abs() < 0.015, "no jump from step to step: {last:?} to {now:?}");
+            assert!((now.0 - last.0).abs() < 0.03, "no jump from step to step: {last:?} to {now:?}");
             forward = forward.max(-now.1);
             last = now;
         }
-        assert!(forward > 0.0 && forward <= 0.12 * reach, "into the neck: {forward}");
+        assert!(forward > 0.1 * reach && forward <= 0.7 * reach, "it swings on, and not into the neck: {forward}");
         assert!(last.0 < 5e-4, "not at rest: {last:?}");
         // put a long way off, it goes along; then a turn of the head swings it sideways
         assert_eq!(step(&mut world, Vec3::new(500.0, 0.0, 0.0)), (0.0, 0.0));
         for i in 0..600 {
             // at 26 m/s, to and fro, and now and then somewhere else altogether
             let at = Vec3::splat(if i % 7 == 0 { 40.0 * (i % 3) as f32 } else { (i % 20) as f32 * 0.25 });
-            assert!(step(&mut world, at).0 <= 1.3 * reach, "bounded whatever the head does");
+            assert!(step(&mut world, at).0 <= 3.0 * reach, "bounded whatever the head does");
         }
         let turned = |world: &mut World, by: f32| {
             world.set_bones("one", vec![Mat4::from_rotation_y(by)]);
             world.step(&Default::default());
-            world.things[0].sway.hair().length()
+            world.value("one.hair").expect("has hair")
         };
-        for _ in 0..200 {
+        for _ in 0..600 {
             turned(&mut world, 0.0);
         }
         assert!((0..10).map(|i| turned(&mut world, 0.15 * i as f32)).any(|off| off > 0.01), "swings on a turn");
         // and stirs in a wind
-        for _ in 0..200 {
+        for _ in 0..600 {
             turned(&mut world, 0.0);
         }
         world.weather.wind = Vec2::new(0.0, -0.5);
@@ -718,7 +788,7 @@ mod tests {
 
     #[test]
     fn a_place_takes_what_the_springs_near_it_take() {
-        let spots = [Vec3::new(0.0, 1.0, -0.2), Vec3::new(0.2, 1.0, 0.2), Vec3::new(-0.2, 1.0, 0.2)];
+        let spots = [Vec3::new(0.0, 1.0, -0.2), Vec3::new(0.2, 1.0, 0.2), Vec3::new(-0.2, 1.0, 0.2), Vec3::new(0.0, 1.5, 0.0)];
         let over = over(spots);
         let share = |p: Vec3| over.map(|o| o.dot(p.extend(1.0)));
         for (i, &spot) in spots.iter().enumerate() {
@@ -744,7 +814,7 @@ mod tests {
 
     #[test]
     fn a_jersey_a_skirt_and_nothing_loose_are_told_apart() {
-        let (red, blue) = (Vec3::new(0.6, 0.1, 0.1), Vec3::new(0.1, 0.15, 0.5));
+        let (red, blue, bare) = (Vec3::new(0.6, 0.1, 0.1), Vec3::new(0.1, 0.15, 0.5), Vec3::new(0.8, 0.6, 0.5));
         let found = |legs: Vec3, skirt: Option<Vec3>| {
             let mut all = Default::default();
             post(&mut all, 0.0, 0.16, [0.9, 1.45], red, Part::Trunk);
@@ -753,6 +823,8 @@ mod tests {
             }
             if let Some(colour) = skirt {
                 post(&mut all, 0.0, 0.22, [0.45, 0.95], colour, Part::Legs);
+                // a hand hangs before it
+                post(&mut all, 0.18, 0.3, [0.45, 0.8], bare, Part::Other);
             }
             let (points, colours, part) = all;
             hem(&Body { points: &points, colours: &colours, faces: &[], part: &part, hip: 0.95, knee: 0.5, neck: 1.5 }).map(|(weights, ends)| {
@@ -763,7 +835,6 @@ mod tests {
         };
         let (loose, ends, most) = found(blue, None).expect("a jersey over trousers has a hem");
         assert!((ends[0] - 0.9).abs() < 0.04 && loose[0] > 0.85 && loose[1] < 1.12 && most > 0.8, "{loose:?} {ends:?} {most}");
-        let bare = Vec3::new(0.8, 0.6, 0.5);
         let (loose, ends, most) = found(bare, Some(blue)).expect("a skirt has one too");
         assert!((ends[0] - 0.47).abs() < 0.05 && loose[1] > 0.7 && loose[1] < 1.0 && most > 0.8, "{loose:?} {ends:?} {most}");
         assert!(found(red, None).is_none(), "all of one colour and with legs: nothing is loose");

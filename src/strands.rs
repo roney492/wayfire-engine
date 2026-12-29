@@ -460,7 +460,7 @@ pub(crate) fn grow(scalp: &Scalp, back: &dyn Fn(Vec3) -> Vec3) -> Option<Strands
             let color = l.colour.lerp(own, 0.7).powf(2.2) * (shade * (0.75 + 0.25 * smooth(y * 2.5)));
             // the ends of what lies on top are the freest
             let hair = l.pulled.hair;
-            let hair = if hair >= 2.0 { (hair + 0.4 * y * y).min(2.0 + LINKS as f32) } else { hair + 0.2 * y * y * layer * hair.min(0.2) * 5.0 };
+            let hair = if hair >= 2.0 { (hair + 0.4 * y * y).min(2.0 + LINKS as f32) } else { hair * (1.0 + 0.25 * y * y * layer) };
             ways.push(turned(way * (wide * narrow)));
             made.bends.push(Bend {
                 pos: pos.to_array(),
@@ -469,7 +469,7 @@ pub(crate) fn grow(scalp: &Scalp, back: &dyn Fn(Vec3) -> Vec3) -> Option<Strands
                 color: color.to_array().map(|c| part(c / BRIGHT)),
                 bones: l.pulled.bones,
                 weights: l.pulled.weights.map(part),
-                hair: hair.min(if hair >= 2.0 { hair } else { 1.0 }),
+                hair: hair.min(if hair >= 2.0 { hair } else { 1.25 }),
             });
         }
     }

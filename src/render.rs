@@ -1872,7 +1872,7 @@ impl Renderer {
             }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
                 let (presses, gives) = world.yields.told(i);
-                if UNMOVED + bones.len() + presses.len() + crate::loose::CLOTHS + 3 + thing.bones.len() <= BONES {
+                if UNMOVED + bones.len() + presses.len() + crate::loose::TOLD + 1 + thing.bones.len() <= BONES {
                     bones.extend(presses);
                     one.look |= (presses.len() as u32) << PRESSED;
                 }
@@ -1883,7 +1883,7 @@ impl Renderer {
                     bones.push([worn, [low, (high - low).max(0.001), 0.0, 0.0], [0.0; 4], [0.0; 4]]);
                     one.look |= WORN;
                 }
-                if thing.sway.on && UNMOVED + bones.len() + crate::loose::CLOTHS + 1 + thing.bones.len() < BONES {
+                if thing.sway.on && UNMOVED + bones.len() + crate::loose::TOLD - 1 + thing.bones.len() < BONES {
                     bones.extend(thing.sway.told());
                     one.look |= HAIR;
                 }

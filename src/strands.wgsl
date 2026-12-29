@@ -20,10 +20,20 @@ const GONE = 14.0;
 fn vs_strand(in: In, pull: Pull) -> StrandOut {
     var on = in;
     on.pos += in.piece;
-    let here = bent(in, pull);
+    let which = fract(abs(in.uv.x));
+    var its = pull;
+    var flutter = vec3f(0.0);
+    if (in.thing.y & HAIR) != 0u && pull.hair > 0.0 && pull.hair < 2.0 {
+        // each lock goes its own way towards its end, and shivers in the air that goes past
+        let end = in.uv.y * in.uv.y * pull.hair;
+        its.hair = min(pull.hair * (1.0 + 0.8 * which * in.uv.y * in.uv.y), 1.6);
+        let shake = vec3f(sin(frame.sun.w * 13.0 + which * 39.0), sin(frame.sun.w * 9.0 + which * 71.0), sin(frame.sun.w * 11.0 + which * 57.0));
+        flutter = shake * 0.0012 * bones[pull.first - 1u][3].w * end;
+    }
+    let here = bent(in, its);
     let model = mat4x4f(in.m0, in.m1, in.m2, in.m3);
-    let pos = (model * vec4f(here.pos, 1.0)).xyz;
-    let piece = (model * vec4f(bent(on, pull).pos - here.pos, 0.0)).xyz;
+    let pos = (model * vec4f(here.pos + flutter, 1.0)).xyz;
+    let piece = (model * vec4f(bent(on, its).pos - here.pos, 0.0)).xyz;
     let half = length(piece);
     let way = piece / max(half, 0.000001);
     let normal = normalize((model * vec4f(here.normal, 0.0)).xyz);
@@ -32,7 +42,7 @@ fn vs_strand(in: In, pull: Pull) -> StrandOut {
     let view = away / far;
 
     var out: StrandOut;
-    out.own = vec2f(floor(abs(in.uv.x)), fract(abs(in.uv.x)));
+    out.own = vec2f(floor(abs(in.uv.x)), which);
     let off = smoothstep(FEWER, GONE, far);
     let wide = half * (1.0 + 1.5 * off) * clamp((1.1 - 1.1 * off - out.own.y) * 10.0, 0.0, 1.0);
     let side = cross(way, view);
@@ -45,7 +55,7 @@ fn vs_strand(in: In, pull: Pull) -> StrandOut {
     var own = in.color * in.tint.rgb;
     own = mix(vec3f(dot(own, vec3f(0.3, 0.6, 0.1))), own, 0.8) * 0.85;
     if (in.thing.y & WORN) != 0u {
-        let worn = bones[pull.first - select(1u, 6u, (in.thing.y & HAIR) != 0u)];
+        let worn = bones[pull.first - select(1u, TOLD + 1u, (in.thing.y & HAIR) != 0u)];
         let height = (in.pos.y - worn[1].x) / worn[1].y;
         let wet = max(worn[0].y, select(0.0, 1.0, worn[0].x > 0.0 && height < worn[0].x));
         own = mix(own * (1.0 - 0.45 * wet), SNOW, 0.6 * clamp(worn[0].z, 0.0, 1.0) * max(normal.y, 0.0));

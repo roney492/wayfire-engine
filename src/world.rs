@@ -3722,10 +3722,10 @@ impl World {
             "line" => return found.map(|i| self.things[i].worn.line),
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
-            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.hair().length()),
+            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.0),
             "tail" => return found.filter(|&i| self.meshes[self.things[i].mesh].tail.is_some()).map(|i| self.things[i].sway.tail()),
-            "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
-            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
+            "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).and_then(|i| self.swung_off(i, |hair| hair < 0.0).last().map(|off| off.length())),
+            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.1),
             // only with a name before it: a bare `pressed` is left for a game to report
             "pressed" if name.contains('.') => return found.map(|i| self.yields.deepest(i)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),

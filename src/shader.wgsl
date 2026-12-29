@@ -105,8 +105,9 @@ fn in_eye(by: vec4f, way: vec2f) -> vec2f {
 const PI = 3.14159265;
 const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
-const HAIR = 64u;    // and this: how far a tail of hair, its hem, its sleeves and its hair have swung, five
-                     // matrices, is just before them, after that
+const HAIR = 64u;    // and this: how far the ends of its hair, a tail of it, its hem, its sleeves and its hair have
+                     // swung, `TOLD` matrices, is just before them, after that
+const TOLD = 6u;     // (`loose.rs`)
 const PICKED = 128u; // and this: lit round its edges, as something picked is
 const HIT = 256u;    // and this: blinking white, as something just hit is
 const WAVES = 512u;  // and this: bent by a wave, which way and how much being where others have their piece's middle
@@ -305,17 +306,29 @@ fn bent(in: In, pull: Pull) -> In {
         if pull.hair >= 2.0 {
             out.pos += trailed(bones[pull.first - 5u], pull.hair - 2.0);
         } else if pull.hair > 0.0 {
-            out.pos += (bones[pull.first - 1u] * vec4f(in.pos, 1.0)).xyz * pull.hair;
+            // the freest of it goes farther, and later
+            let near = bones[pull.first - 1u];
+            let ends = bones[pull.first - TOLD];
+            let at = vec4f(in.pos, 1.0);
+            let off = (near * at).xyz * pull.hair + (ends * at).xyz * pull.hair * pull.hair;
+            // it slides over the skull and lifts off it, and never goes into it
+            let was = out.pos - vec3f(near[0].w, near[1].w, near[2].w);
+            let now = was + off;
+            out.pos += now * max(length(was) * 0.97 / max(length(now), 0.00001), 1.0) - was;
         } else {
-            let off = (bones[pull.first - 4u + u32(-pull.hair)] * vec4f(in.pos, 1.0)).xyz * fract(-pull.hair);
+            let hem = bones[pull.first - 4u + u32(-pull.hair)];
+            let much = fract(-pull.hair);
+            let off = (hem * vec4f(in.pos, 1.0)).xyz * much;
             // cloth lies on the body, and comes away from it but not into it
             let out_of = normalize(out.normal);
-            out.pos += off - out_of * min(dot(off, out_of), 0.0) * 0.85;
+            // (and ripples in the air that goes past it)
+            let ripple = (0.5 + 0.5 * sin(frame.sun.w * 11.0 + dot(in.pos, vec3f(23.0, 9.0, 17.0)))) * 0.0016 * hem[3].w * much * much;
+            out.pos += off - out_of * (min(dot(off, out_of), 0.0) * 0.85 - ripple);
         }
     }
     let presses = in.thing.y >> PRESSED;
     if presses != 0u {
-        let sway = select(0u, 5u, (in.thing.y & HAIR) != 0u) + select(0u, 1u, (in.thing.y & WORN) != 0u);
+        let sway = select(0u, TOLD, (in.thing.y & HAIR) != 0u) + select(0u, 1u, (in.thing.y & WORN) != 0u);
         // (a bone's corner says whether what is on it gives)
         if blend[0].w > 0.0 {
             out = given(out, pull, blend[0].w, pull.first - sway - presses, presses);
@@ -543,7 +556,7 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
         out.hair = clamp(pull.hair * 12.0, 0.0, 1.0) * (1.0 - smoothstep(FEWER, GONE, distance(at.pos, frame.eye.xyz)));
     }
     if (in.thing.y & WORN) != 0u {
-        let worn = bones[pull.first - select(1u, 6u, (in.thing.y & HAIR) != 0u)];
+        let worn = bones[pull.first - select(1u, TOLD + 1u, (in.thing.y & HAIR) != 0u)];
         out.worn = worn[0];
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }

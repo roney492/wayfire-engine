@@ -1050,6 +1050,8 @@ pub struct World {
     pub speed: f32,
     /// Seconds from one picture to the next, smoothed: 0 in a run with no window.
     pub frame_seconds: f32,
+    /// How many of its meshes hold no more room than they fill.
+    trimmed: usize,
     /// True fills the screen with the window.
     pub fullscreen: bool,
     /// The resolution asked for, width and height in pixels: a window is made that size, and on a
@@ -2702,6 +2704,13 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        // (built up a piece at a time, a mesh has room for up to twice what is in it)
+        for mesh in &mut self.meshes[self.trimmed..] {
+            mesh.vertices.shrink_to_fit();
+            mesh.indices.shrink_to_fit();
+            mesh.pulled.shrink_to_fit();
+        }
+        self.trimmed = self.meshes.len();
         self.watch_shapes();
         self.blow();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
@@ -4689,6 +4698,17 @@ mod tests {
             world.step(&Input::default());
         }
         assert!(!world.clips.is_empty());
+    }
+
+    #[test]
+    fn a_mesh_built_up_a_piece_at_a_time_holds_no_more_than_is_in_it() {
+        let mut world = World::new();
+        let brick = || Mesh::cuboid(Vec3::ONE, [1.0; 3]);
+        let mesh = world.add_mesh((0..5).fold(brick(), |wall, n| wall.with(brick(), Pose::from_translation(Vec3::X * n as f32))));
+        let whole = world.meshes[mesh].vertices.len();
+        world.step(&Input::default());
+        let Mesh { vertices, indices, .. } = &world.meshes[mesh];
+        assert_eq!((vertices.capacity(), vertices.len(), indices.capacity()), (whole, whole, indices.len()));
     }
 
     #[test]

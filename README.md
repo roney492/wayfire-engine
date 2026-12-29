@@ -19,8 +19,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates in front of a cabin, then the camera goes round him to the woods">
+  <img src="docs/games.webp" width="800" alt="Three games side by side, divided by slanted lines: two villagers talking by a cabin, an army marching past trees, and sharks, dolphins and turtles in a sea with a boat on it">
 </p>
+
+<p align="center"><sub>An RPG, a real-time strategy game and a side-on 2D game (drawn with 3D models), all made with Wayfire Engine.</sub></p>
 
 <p align="center"><sub>Every frame here was made by a text script, with no window open.</sub></p>
 
@@ -273,6 +275,10 @@ or the weather, set `world.grade = clear.toward(storm, 0.3)` each step. `quality
 read `grade.warmth`, `grade.shadows.b` and the rest.
 
 ## The valley
+
+<p align="center">
+  <img src="docs/walk.webp" width="800" alt="A hiker runs through a stack of crates in front of a cabin, then the camera goes round him to the woods">
+</p>
 
 <p align="center">
   <img src="docs/valley.webp" width="800" alt="The camera turns a full circle: a wooden cabin, pine woods, rocky hills and a lake">

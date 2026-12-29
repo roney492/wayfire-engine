@@ -393,6 +393,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `Mesh::lettering(text, high, deep, color)` | words as solid letters, for signs |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
 | `facade::pierced`, `arch`, `moulding`, `column`, `balustrade`, `hood`, `awning`, `roof`, ... | what fronts and roofs of buildings are put together from, to any size: walls whose openings go in, cornices, shades over windows, roofs of tiles with eaves. Many of one are a batch |
+| `facade::footprint`, `quoins`, `pilaster`, `crest`, `dormer`, `glazed`, `sun_heater` | what makes one building unlike the next: an outline whose corners are cut off or round, stones at a corner, piers, a gable over a flat roof, windows on a sloping one, a balcony that was shut in, a heater on a roof |
 | `Mesh::turned(&rings, square, color)`, `Mesh::sculpted(&clay, blend, cell, color)`, `mesh.part(keep)` | a tub or basin, oval to nearly rectangular; a soft body round a skeleton with its pulls for `Skin::new`; a skinned character's head or hands on their own |
 | `add_spray("shower", mesh, look, spray)`, `set_spray("shower", true)` | drops or puffs let go from one place over and over: a shower, a tap, a kettle's steam |
 | `lock("door", true)` | a shut door that is neither pushed nor swung until it is unlocked |

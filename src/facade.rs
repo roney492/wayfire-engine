@@ -448,6 +448,147 @@ pub fn dish(across: f32, color: [f32; 3], steel: [f32; 3]) -> Mesh {
     all
 }
 
+/// The stones at the corner of a building, `high` metres of them, long and short by turns: the corner is the origin,
+/// its walls go to -X and to -Z from there. `stones` 1 is one plain strip on each wall, for far off.
+pub fn quoins(high: f32, stones: usize, color: [f32; 3]) -> Mesh {
+    let mut mesh = none();
+    let each = high / stones.max(1) as f32;
+    let gap = if stones > 1 { 0.02 } else { 0.0 };
+    for k in 0..stones.max(1) {
+        // (what is long on the one wall is short on the other)
+        let (x, z) = if stones < 2 { (0.42, 0.42) } else if k % 2 == 0 { (0.54, 0.32) } else { (0.32, 0.54) };
+        let (low, top, out) = (k as f32 * each + gap, (k + 1) as f32 * each - gap, 0.045);
+        let shut = stones < 2;
+        block(&mut mesh, Vec3::new(-x, low, 0.0), Vec3::new(out, top, out), [false, true, shut, shut, true, false], color);
+        block(&mut mesh, Vec3::new(0.0, low, -z), Vec3::new(out, top, out), [true, false, shut, shut, false, true], color);
+    }
+    mesh
+}
+
+/// A flat pier on a wall from the ground to `high`, on a base and under a capital, `out` from the wall.
+pub fn pilaster(high: f32, wide: f32, out: f32, color: [f32; 3]) -> Mesh {
+    let (mut mesh, w) = (none(), wide * 0.5);
+    let back = [false, false, true, true, true, false];
+    block(&mut mesh, Vec3::new(-w, 0.0, 0.0), Vec3::new(w, high, out), back, color);
+    for (low, top, more) in [(0.0, high * 0.055, 0.05), (high * 0.955, high * 0.985, 0.05)] {
+        block(&mut mesh, Vec3::new(-w - more, low, 0.0), Vec3::new(w + more, top, out + more), [false, false, false, false, true, false], color);
+    }
+    mesh
+}
+
+/// The outline of what goes up in the middle of a wall round a roof, `half` as wide as it is and `high`: a curve with
+/// shoulders, steps, or a flat gable. From the right foot over its top to the left one, for `moulding`.
+pub fn crest(kind: usize, half: f32, high: f32) -> Vec<Vec2> {
+    let side: &[(f32, f32)] = match kind % 3 {
+        0 => &[(1.0, 0.0), (1.0, 0.45), (0.94, 0.6), (0.62, 0.72), (0.36, 0.92), (0.0, 1.0)],
+        1 => &[(1.0, 0.0), (1.0, 0.4), (0.7, 0.4), (0.7, 0.7), (0.4, 0.7), (0.4, 1.0), (0.0, 1.0)],
+        _ => &[(1.0, 0.0), (1.0, 0.36), (0.0, 1.0)],
+    };
+    let at = |s: f32, p: &(f32, f32)| Vec2::new(s * p.0 * half, p.1 * high);
+    side.iter().map(|p| at(1.0, p)).chain(side.iter().rev().skip(1).map(|p| at(-1.0, p))).collect()
+}
+
+/// A window that stands on a slope of a roof: its tiles, its walls, and what is dark in it. Its front is at z 0, its foot at
+/// y 0, `wide` and `high` to its eaves; it goes back as far as a slope that rises `steep` to the metre takes to be over it.
+pub fn dormer(wide: f32, high: f32, steep: f32, tile: [f32; 3], wall: [f32; 3], dark: [f32; 3]) -> [Mesh; 3] {
+    let (mut tiles, mut walls, mut inside) = (none(), none(), none());
+    let (w, up, over) = (wide * 0.5, wide * 0.3, 0.16);
+    let back = |y: f32| -y / steep.max(0.05);
+    let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+    // the front with a gable, and a side that ends on the slope
+    face(&mut walls, &[p(-w, 0.0, 0.0), p(w, 0.0, 0.0), p(w, high, 0.0), p(0.0, high + up, 0.0), p(-w, high, 0.0)], wall);
+    face(&mut walls, &[p(w, 0.0, 0.0), p(w, high, back(high)), p(w, high, 0.0)], wall.map(|c| c * 0.92));
+    face(&mut walls, &[p(-w, 0.0, 0.0), p(-w, high, 0.0), p(-w, high, back(high))], wall.map(|c| c * 0.92));
+    // louvres before the dark
+    front(&mut inside, [-w * 0.62, high * 0.16, w * 0.62, high * 0.92], 0.012, dark);
+    for k in 0..4 {
+        let y = high * (0.2 + 0.18 * k as f32);
+        face(&mut walls, &[p(-w * 0.62, y, 0.05), p(w * 0.62, y, 0.05), p(w * 0.62, y + high * 0.1, 0.015), p(-w * 0.62, y + high * 0.1, 0.015)], wall.map(|c| c * 0.8));
+    }
+    let fall = up / w * over;
+    for s in [1.0f32, -1.0] {
+        let (edge, ridge) = (p(s * (w + over), high - fall, over), p(0.0, high + up + 0.02, over));
+        let (far_edge, far_ridge) = (edge.with_z(back(high - fall)), ridge.with_z(back(high + up)));
+        let turn = |all: [Vec3; 4]| if s > 0.0 { all } else { [all[3], all[2], all[1], all[0]] };
+        face(&mut tiles, &turn([edge, far_edge, far_ridge, ridge]), tile);
+        let low = Vec3::Y * 0.08;
+        face(&mut tiles, &turn([ridge - low, far_ridge - low, far_edge - low, edge - low]), tile.map(|c| c * 0.5));
+        face(&mut walls, &turn([edge - low, edge, ridge, ridge - low]), wall.map(|c| c * 0.8));
+    }
+    [tiles, walls, inside]
+}
+
+/// A balcony that has been shut in: a front `long` along X and `out` from the wall, a low wall with panes over it in frames
+/// and a flat roof, from the floor of the balcony up. Gives the walls and frames, and the glass.
+pub fn glazed(long: f32, out: f32, high: f32, wall: [f32; 3], frame: [f32; 3], glass: [f32; 3]) -> [Mesh; 2] {
+    let (mut solid, mut panes, w) = (none(), none(), long * 0.5);
+    const SILL: f32 = 0.86;
+    let top = high - 0.12;
+    let back = [false, false, false, false, true, false];
+    block(&mut solid, Vec3::new(-w, 0.0, 0.0), Vec3::new(w, SILL, out), back, wall);
+    block(&mut solid, Vec3::new(-w - 0.12, top, 0.0), Vec3::new(w + 0.12, high, out + 0.14), back, wall);
+    // the glass a little in from the wall under it
+    let (gx, gz) = (w - 0.05, out - 0.05);
+    let sides = [([Vec2::new(-gx, gz), Vec2::new(gx, gz)], (long / 0.85).round().max(2.0) as usize), ([Vec2::new(gx, gz), Vec2::new(gx, 0.0)], 1), ([Vec2::new(-gx, 0.0), Vec2::new(-gx, gz)], 1)];
+    for ([a, b], count) in sides {
+        let at = |t: f32, y: f32| { let p = a.lerp(b, t); Vec3::new(p.x, y, p.y) };
+        face(&mut panes, &[at(0.0, SILL), at(1.0, SILL), at(1.0, top), at(0.0, top)], glass);
+        for k in 0..=count {
+            let p = at(k as f32 / count as f32, 0.0);
+            block(&mut solid, p + Vec3::new(-0.03, SILL, -0.03), p + Vec3::new(0.03, top, 0.03), [false, false, true, true, false, false], frame);
+        }
+        let (low, far) = (at(0.0, 0.0).min(at(1.0, 0.0)), at(0.0, 0.0).max(at(1.0, 0.0)));
+        let y = SILL + (top - SILL) * 0.68;
+        block(&mut solid, low + Vec3::new(-0.025, y, -0.025), far + Vec3::new(0.025, y + 0.05, 0.025), [false; 6], frame);
+    }
+    [solid, panes]
+}
+
+/// A heater for water that the sun warms, as stands on a flat roof: a panel that leans back on a frame, looking to +Z, and
+/// a drum along its top. Gives the panel, and the drum with the frame.
+pub fn sun_heater(wide: f32, panel: [f32; 3], drum: [f32; 3], steel: [f32; 3]) -> [Mesh; 2] {
+    let (mut flat, mut rest, w) = (none(), none(), wide * 0.5);
+    let (foot, head) = (Vec3::new(0.0, 0.22, 0.72), Vec3::new(0.0, 1.22, -0.72));
+    let at = |x: f32, p: Vec3, up: f32| Vec3::new(x, p.y + up, p.z);
+    face(&mut flat, &[at(-w, foot, 0.0), at(w, foot, 0.0), at(w, head, 0.0), at(-w, head, 0.0)], panel);
+    face(&mut rest, &[at(-w, head, -0.07), at(w, head, -0.07), at(w, foot, -0.07), at(-w, foot, -0.07)], steel.map(|c| c * 0.5));
+    face(&mut rest, &[at(-w, foot, -0.07), at(w, foot, -0.07), at(w, foot, 0.0), at(-w, foot, 0.0)], steel);
+    for s in [-1.0f32, 1.0] {
+        let x = s * w;
+        let side = [at(x, foot, -0.07), at(x, head, -0.07), at(x, head, 0.0), at(x, foot, 0.0)];
+        face(&mut rest, &if s > 0.0 { side } else { [side[3], side[2], side[1], side[0]] }, steel);
+        for (z, high) in [(0.6, 0.24), (-0.66, 1.14)] {
+            block(&mut rest, Vec3::new(x * 0.86 - 0.025, 0.0, z - 0.025), Vec3::new(x * 0.86 + 0.025, high, z + 0.025), [false, false, true, true, false, false], steel);
+        }
+    }
+    let mut round_one = none();
+    round(&mut round_one, &[(0.0, -w * 0.94), (0.24, -w * 0.94), (0.24, w * 0.94), (0.0, w * 0.94)], 10, Vec3::ZERO, drum);
+    let rest = rest.with(round_one, Pose::from_parts(Vec3::new(0.0, head.y + 0.22, head.z - 0.06), Quat::from_rotation_z(-PI * 0.5)));
+    [flat, rest]
+}
+
+/// The outline of a building's foot that reaches `half` each way, against the clock from above as one looks down with +Z
+/// to the foot of the page: each corner whole where `cut` is 0, cut off by so much, or round in `steps` pieces. The corners are
+/// those to (+X, +Z), (+X, -Z), (-X, -Z) and (-X, +Z).
+pub fn footprint(half: Vec2, cut: [f32; 4], steps: usize) -> Vec<Vec2> {
+    let steps = steps.max(1);
+    let mut line = Vec::new();
+    for (k, (sx, sz)) in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, -1.0), (-1.0, 1.0)].into_iter().enumerate() {
+        let (corner, c) = (half * Vec2::new(sx, sz), cut[k]);
+        if c < 0.01 {
+            line.push(corner);
+            continue;
+        }
+        let middle = corner - Vec2::new(sx, sz) * c;
+        for i in 0..=steps {
+            // (0 looks to +Z, and a quarter further on to +X)
+            let a = (k as f32 + i as f32 / steps as f32) * PI * 0.5;
+            line.push(middle + Vec2::new(a.sin(), a.cos()) * c);
+        }
+    }
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -465,6 +606,9 @@ mod tests {
         let c = [0.5; 3];
         let [over, tiled] = [true, false].map(|gabled| roof(Vec2::new(5.0, 3.0), 0.7, 2.0, gabled, c, c, c));
         let [sheets, frame] = canopy(Vec2::new(6.0, 4.0), 2.4, c, c);
+        let [dormer_tiles, dormer_walls, dark] = dormer(1.3, 1.0, 0.6, c, c, c);
+        let [closed, panes] = glazed(3.0, 1.0, 2.7, c, c, c);
+        let [panel, drum] = sun_heater(1.8, c, c, c);
         vec![
             ("pierced", pierced(Vec2::new(4.0, 3.0), &[[-1.0, 1.0, 1.0, 2.0]], 0.2, c, c)),
             ("arch", arch(Vec2::new(3.0, 3.0), 2.0, 1.6, 0.3, 8, c)),
@@ -482,6 +626,18 @@ mod tests {
             ("sheets", sheets),
             ("frame", frame),
             ("dish", dish(2.0, c, c)),
+            ("quoins", quoins(3.0, 8, c)),
+            ("far quoins", quoins(3.0, 1, c)),
+            ("pilaster", pilaster(3.0, 0.4, 0.1, c)),
+            ("curved crest", moulding(&crest(0, 2.0, 1.4), 0.3, c)),
+            ("stepped crest", moulding(&crest(1, 2.0, 1.4), 0.3, c)),
+            ("dormer tiles", dormer_tiles),
+            ("dormer walls", dormer_walls),
+            ("dormer inside", dark),
+            ("glazed", closed),
+            ("panes", panes),
+            ("panel", panel),
+            ("drum", drum),
         ]
     }
 
@@ -512,6 +668,40 @@ mod tests {
         // an arch takes out what is under it: its straight part and half a round
         let wall = arch(Vec2::new(4.0, 3.2), 2.0, 1.8, 0.3, 24, [1.0; 3]);
         assert!((seen(&wall) - (12.8 - 3.6 - PI * 0.5)).abs() < 0.02, "{}", seen(&wall));
+    }
+
+    /// What looks out of it, by how far each face is from the middle along its normal.
+    #[test]
+    fn what_stands_free_looks_outwards() {
+        let c = [0.5; 3];
+        let [tiles, walls, _] = dormer(1.3, 1.0, 0.6, c, c, c);
+        let up = faces(&tiles).filter(|f| f.1.y > 0.3).count();
+        assert!(up == 4, "{up} faces of a dormer's tiles look up");
+        for ([a, ..], n) in faces(&walls).filter(|f| f.1.x.abs() > 0.9) {
+            assert!(n.x * a.x > 0.0, "a side of a dormer at {a} looks to {n}");
+        }
+        for ([a, ..], n) in faces(&glazed(3.0, 1.0, 2.7, c, c, c)[1]) {
+            assert!(n.x * a.x > 0.0 || n.z > 0.9, "a pane at {a} looks to {n}");
+        }
+        let [panel, _] = sun_heater(1.8, c, c, c);
+        assert!(faces(&panel).all(|f| f.1.y > 0.3 && f.1.z > 0.3), "the sun is up and before it");
+    }
+
+    #[test]
+    fn a_footprint_goes_once_round_and_loses_its_cut_corners() {
+        let half = Vec2::new(5.0, 4.0);
+        let area = |line: &[Vec2]| (0..line.len()).map(|k| line[k].perp_dot(line[(k + 1) % line.len()])).sum::<f32>().abs() * 0.5;
+        assert_eq!(footprint(half, [0.0; 4], 1), [Vec2::new(5.0, 4.0), Vec2::new(5.0, -4.0), Vec2::new(-5.0, -4.0), Vec2::new(-5.0, 4.0)]);
+        let cut = footprint(half, [2.0, 0.0, 0.0, 1.0], 1);
+        assert!(cut.len() == 6 && (area(&cut) - (80.0 - 2.0 - 0.5)).abs() < 1e-3, "{cut:?}");
+        let round = footprint(half, [2.0, 0.0, 2.0, 0.0], 12);
+        assert!((area(&round) - (80.0 - 2.0 * (4.0 - PI))).abs() < 0.05, "{}", area(&round));
+        for line in [cut, round] {
+            for k in 0..line.len() {
+                let [a, b, c] = [0, 1, 2].map(|i| line[(k + i) % line.len()]);
+                assert!((b - a).perp_dot(c - b) < 0.0 && a.distance(b) > 0.1, "it turns back at {b}");
+            }
+        }
     }
 
     #[test]

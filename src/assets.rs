@@ -346,6 +346,10 @@ pub fn simplified_smooth(mesh: &Mesh, ratio: f32) -> Mesh {
     thinned(mesh, ratio, 0.5)
 }
 
+/// How much the way a face is lit, its colour and its place in the picture count beside where it is, once seams have
+/// to be crossed. By eye, on cars 15 to 40 m off.
+const ACROSS: [f32; 8] = [0.5, 0.5, 0.5, 0.1, 0.1, 0.1, 0.02, 0.02];
+
 /// `light`: how much the way a face is lit counts beside its place.
 fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
     let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
@@ -360,16 +364,25 @@ fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
     } else {
         meshopt::simplify(&mesh.indices, &shape, target, 0.08, plain, None)
     };
-    // seams in the picture can stop the careful method early; the rough one does not care about them
+    // seams in the picture can stop the careful method early, with all that is not by one worn away: then across
+    // them too, and after that at any price
+    if indices.len() > if light > 0.0 { target * 9 / 8 } else { target * 2 } {
+        let free = vec![false; mesh.vertices.len()];
+        let rest: &[f32] = &bytemuck::cast_slice(bytes)[3..];
+        let how = meshopt::SimplifyOptions::Permissive | meshopt::SimplifyOptions::Prune;
+        indices = meshopt::simplify_with_attributes_and_locks(&mesh.indices, &shape, rest, &ACROSS, size_of::<Vertex>(), &free, target, 1.0, how, None);
+    }
     if indices.len() > target * 2 {
         indices = meshopt::simplify_sloppy(&mesh.indices, &shape, target, 0.2, None);
     }
+    let pictured = on_one_piece(mesh, &indices);
+    // every vertex that is left, by which it was and whose place in the picture it has
     let mut kept = std::collections::BTreeMap::new();
     let mut vertices = Vec::new();
     let mut pulled = Vec::new();
-    for i in &mut indices {
-        *i = *kept.entry(*i).or_insert_with(|| {
-            vertices.push(mesh.vertices[*i as usize]);
+    for (i, seen) in indices.iter_mut().zip(pictured) {
+        *i = *kept.entry((*i, seen)).or_insert_with(|| {
+            vertices.push(Vertex { uv: mesh.vertices[seen as usize].uv, ..mesh.vertices[*i as usize] });
             pulled.extend(mesh.pulled.get(*i as usize).copied());
             vertices.len() as u32 - 1
         });
@@ -378,9 +391,48 @@ fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
     light.pulled = pulled;
     light.wave = mesh.wave;
     // the body the watcher knows, by the vertices that are left
-    let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().filter_map(|i| kept.get(i).copied()).collect(), ..p.clone() };
+    let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().flat_map(|&i| kept.range((i, 0)..=(i, u32::MAX)).map(|(_, &at)| at)).collect(), ..p.clone() };
     light.parts = mesh.parts.iter().map(left).collect();
     light
+}
+
+/// For every corner of these triangles, the vertex whose place in the picture it is to have. A picture is laid on in
+/// pieces, and a triangle with its corners on two of them would have all that lies between drawn across it: that one
+/// is put on the piece that most of its corners are on, and a corner that is not on it takes the place of one that is.
+fn on_one_piece(mesh: &Mesh, triangles: &[u32]) -> Vec<u32> {
+    // vertices are of one piece that whole triangles join
+    let mut piece: Vec<u32> = (0..mesh.vertices.len() as u32).collect();
+    fn of(piece: &mut [u32], mut i: u32) -> u32 {
+        while piece[i as usize] != i {
+            piece[i as usize] = piece[piece[i as usize] as usize];
+            i = piece[i as usize];
+        }
+        i
+    }
+    for t in mesh.indices.chunks_exact(3) {
+        let first = of(&mut piece, t[0]);
+        for &i in &t[1..] {
+            let other = of(&mut piece, i);
+            piece[other as usize] = first;
+        }
+    }
+    // a vertex on a seam is there once for each piece
+    let mut here = std::collections::HashMap::<[u32; 3], Vec<u32>>::new();
+    for (i, v) in mesh.vertices.iter().enumerate() {
+        here.entry(v.pos.map(f32::to_bits)).or_default().push(i as u32);
+    }
+    let mut seen = triangles.to_vec();
+    for t in seen.chunks_exact_mut(3) {
+        let pieces = [0, 1, 2].map(|k| of(&mut piece, t[k]));
+        if pieces[0] == pieces[1] && pieces[1] == pieces[2] {
+            continue;
+        }
+        let on = pieces.map(|p| [0, 1, 2].map(|k: usize| here[&mesh.vertices[t[k] as usize].pos.map(f32::to_bits)].iter().copied().find(|&i| of(&mut piece, i) == p)));
+        let best = on.into_iter().max_by_key(|found| found.iter().flatten().count()).unwrap_or_default();
+        let any = best.iter().flatten().next().copied().unwrap_or(t[0]);
+        (0..3).for_each(|k| t[k] = best[k].unwrap_or(any));
+    }
+    seen
 }
 
 #[cfg(test)]
@@ -408,6 +460,31 @@ mod tests {
         let (rough, smooth) = (simplified(&sheet, 0.1), simplified_smooth(&sheet, 0.1));
         assert!(smooth.indices.len() * 5 <= sheet.indices.len(), "{} of {}", smooth.indices.len(), sheet.indices.len());
         assert!(off(&smooth) < off(&rough) * 0.5, "{} against {}", off(&smooth), off(&rough));
+    }
+
+    #[test]
+    fn a_picture_in_many_pieces_is_not_smeared_by_thinning() {
+        // a wavy sheet of 20 by 20 squares, every four of them a piece of their own somewhere else in the picture
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        for piece in 0..100 {
+            let (x, z, there) = (piece % 10 * 2, piece / 10 * 2, piece * 37 % 100);
+            let from = vertices.len() as u32;
+            for k in 0..9 {
+                let (i, j) = (k % 3, k / 3);
+                let pos = [(x + i) as f32, ((x + i) as f32 * 0.7).sin() * 0.3, (z + j) as f32];
+                let uv = [((there % 10) as f32 + i as f32 * 0.4) / 10.0, ((there / 10) as f32 + j as f32 * 0.4) / 10.0];
+                vertices.push(Vertex { pos, normal: [0.0, 1.0, 0.0], color: [1.0; 3], uv });
+            }
+            indices.extend([0, 1, 3, 4].into_iter().flat_map(|a| [a, a + 3, a + 1, a + 1, a + 3, a + 4]).map(|i| from + i));
+        }
+        let sheet = Mesh::new(vertices, indices, None);
+        for thin in [simplified(&sheet, 0.1), simplified_smooth(&sheet, 0.1)] {
+            assert!(thin.indices.len() * 5 <= sheet.indices.len(), "{} of {}", thin.indices.len(), sheet.indices.len());
+            for t in thin.indices.chunks_exact(3) {
+                let at = [0, 1, 2].map(|k| thin.vertices[t[k] as usize].uv.map(|u| (u * 10.0 + 0.05) as u32));
+                assert!(at[0] == at[1] && at[1] == at[2], "a triangle over {at:?} of the picture");
+            }
+        }
     }
 
     #[test]

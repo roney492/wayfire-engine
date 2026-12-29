@@ -223,6 +223,19 @@ impl Mesh {
         }
         self
     }
+
+    /// This mesh with a picture laid on it anew by where things are, `metres` of it to the picture: upright on
+    /// what stands, down the slope of what leans, and over what lies flat. For walls, roofs and floors of flat
+    /// faces, so that a picture of plaster, tiles or paving with its relief goes on from one face to the next,
+    /// however a wall is turned.
+    pub fn tiled(mut self, metres: f32) -> Mesh {
+        for v in &mut self.vertices {
+            let (pos, normal) = (Vec3::from_array(v.pos), Vec3::from_array(v.normal));
+            let across = Vec3::Y.cross(normal).normalize_or(Vec3::X);
+            v.uv = [pos.dot(across) / metres, -pos.dot(normal.cross(across)) / metres];
+        }
+        self
+    }
 }
 
 #[cfg(test)]
@@ -397,5 +410,21 @@ mod tests {
         assert!((first[0] - 1.0).abs() < 0.001 && first[1] < 0.11, "{first:?}");
         assert!((second[0] - 1.5).abs() < 0.001 && second[1] < 0.11, "{second:?}");
         assert_ne!(boards.vertices[0].uv, boards.vertices[24].uv);
+    }
+
+    #[test]
+    fn a_tiled_picture_is_upright_on_a_turned_wall_and_goes_on_past_its_corners() {
+        let turn = rapier3d::glamx::Quat::from_rotation_y(0.7);
+        let part = |x: f32| Mesh::cuboid(Vec3::new(1.0, 1.5, 0.1), [1.0; 3]).with(Mesh::cuboid(Vec3::new(1.0, 1.5, 0.1), [1.0; 3]), rapier3d::prelude::Pose::from_translation(Vec3::X * x));
+        let wall = Mesh::new(Vec::new(), Vec::new(), None).with(part(2.0), rapier3d::prelude::Pose::from_parts(Vec3::new(3.0, 0.0, -5.0), turn)).tiled(2.0);
+        let front = turn * Vec3::Z;
+        let face: Vec<&crate::Vertex> = wall.vertices.iter().filter(|v| Vec3::from_array(v.normal).dot(front) > 0.99).collect();
+        assert_eq!(face.len(), 8);
+        for (a, b) in face.iter().flat_map(|a| face.iter().map(move |b| (a, b))) {
+            // the way across it and the way down, to the metre
+            let by = Vec3::from_array(b.pos) - Vec3::from_array(a.pos);
+            let told = [b.uv[0] - a.uv[0], b.uv[1] - a.uv[1]].map(|v| v * 2.0);
+            assert!((told[0] - by.dot(turn * Vec3::X)).abs() < 0.001 && (told[1] + by.y).abs() < 0.001, "{by} {told:?}");
+        }
     }
 }

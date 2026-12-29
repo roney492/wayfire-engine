@@ -118,17 +118,23 @@ impl Skin {
 
     /// The first skinned mesh of a model, added to the world as it stands at rest.
     pub fn load(world: &mut World, path: &Path) -> Result<Skin, Box<dyn Error>> {
-        Skin::read(Some(world), path)
+        Skin::read(Some(world), path, u32::MAX)
+    }
+
+    /// The same with no side of its pictures longer than `most`: for one who is only ever one of a crowd, and
+    /// whose pictures at their full size would be memory spent on what is not seen.
+    pub fn load_at_most(world: &mut World, path: &Path, most: u32) -> Result<Skin, Box<dyn Error>> {
+        Skin::read(Some(world), path, most)
     }
 
     /// The bones and clips alone of a further file of a model already loaded, as when each move is in
     /// a file of its own: no second copy of its mesh and pictures comes into the world. For `moves`;
     /// it has nothing to bend.
     pub fn load_clips(path: &Path) -> Result<Skin, Box<dyn Error>> {
-        Skin::read(None, path)
+        Skin::read(None, path, u32::MAX)
     }
 
-    fn read(world: Option<&mut World>, path: &Path) -> Result<Skin, Box<dyn Error>> {
+    fn read(world: Option<&mut World>, path: &Path, most: u32) -> Result<Skin, Box<dyn Error>> {
         let (file, buffers) = open(path)?;
         let data = |b: gltf::Buffer| buffers.get(b.index()).map(Vec::as_slice);
         let skin = file.skins().next().ok_or("no skin")?;
@@ -224,7 +230,7 @@ impl Skin {
         }
         let rest = skinned(&rest, &as_bound, &carry);
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();
-        let material = material_of(world, path, &buffers, &part.material(), true);
+        let material = material_of(world, path, &buffers, &part.material(), true, most);
         let skin = Skin::new(world, bones, Mesh::new(rest, indices, material), pulls);
         Ok(Skin { clips, nodes, ..skin })
     }

@@ -227,8 +227,10 @@ pub(crate) fn material_of(
     material: &gltf::Material,
     // whether it is a character's
     body: bool,
+    // no side of its colour or normal picture is longer than this, whatever else it might be
+    cap: u32,
 ) -> Option<usize> {
-    let most = if body { BODY_LIMIT } else { TEXTURE_LIMIT };
+    let most = if body { BODY_LIMIT } else { TEXTURE_LIMIT }.min(cap);
     let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
     let pbr = material.pbr_metallic_roughness();
     let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out, most));
@@ -240,7 +242,7 @@ pub(crate) fn material_of(
     // with no picture it is white, and the colour is all in the vertices
     let id = world.add_material_later(color.unwrap_or_else(|| Picture::new(|| None)));
     let found = &mut world.materials[id];
-    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false, TEXTURE_LIMIT));
+    found.normal = material.normal_texture().and_then(|n| later(path, buffers, n.texture(), false, TEXTURE_LIMIT.min(cap)));
     found.surface = surface;
     found.shine_map = shine_map;
     found.glow_map = material.emissive_texture().and_then(|t| later(path, buffers, t.texture(), false, TEXTURE_LIMIT));
@@ -277,7 +279,7 @@ pub fn load_parts(world: &mut World, path: &Path) -> Result<Vec<Part>, Box<dyn E
             let Some((more, order)) = read(&buffers, &primitive, Mat4::from_scale(scale)) else { continue };
             indices.extend(order.iter().map(|i| i + vertices.len() as u32));
             if vertices.is_empty() {
-                picture = material_of(world, path, &buffers, &primitive.material(), false);
+                picture = material_of(world, path, &buffers, &primitive.material(), false, u32::MAX);
             }
             vertices.extend(more);
         }
@@ -327,7 +329,7 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
             let material = primitive.material();
             let picture = *materials
                 .entry(material.index())
-                .or_insert_with(|| material_of(world, path, &buffers, &material, false));
+                .or_insert_with(|| material_of(world, path, &buffers, &material, false, u32::MAX));
             meshes.push(world.add_mesh(Mesh::new(vertices, indices, picture)));
         }
     }

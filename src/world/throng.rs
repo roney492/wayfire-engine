@@ -663,9 +663,10 @@ impl One {
             (*seed >> 40) as f32 / (1u64 << 24) as f32
         };
         let Some(k) = self.chosen else {
-            // the near before the far
-            let me = 1u64 << self.build.min(63);
-            let weight = |k: usize| if taken[k] || pastimes[k].who & me == 0 { 0.0 } else { pastimes[k].liking / (1.0 + (pastimes[k].at.distance(self.at) / 25.0).powi(2)) };
+            // the near before the far, and none that somebody stands on already
+            let who = 1u64 << self.build.min(63);
+            let held = |k: usize| bars.iter().enumerate().any(|(j, &(at, _))| j != me && at.distance(flat(pastimes[k].at)) < 0.7);
+            let weight = |k: usize| if taken[k] || pastimes[k].who & who == 0 || held(k) { 0.0 } else { pastimes[k].liking / (1.0 + (pastimes[k].at.distance(self.at) / 25.0).powi(2)) };
             let all: f32 = (0..pastimes.len()).map(weight).sum();
             let mut pick = chance() * all;
             self.chosen = (all > 0.0).then(|| (0..pastimes.len()).find(|&k| { pick -= weight(k); pick <= 0.0 && weight(k) > 0.0 })).flatten();

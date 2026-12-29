@@ -477,6 +477,9 @@ impl World {
             self.physics.insert_collider(collider.collision_groups(loose_groups()), Some(body));
         }
         self.physics.insert_collider(keep::skirt(form).user_data(id), Some(body));
+        // else it has no mass until the physics have stepped, and wheels that feel the ground before that, as after
+        // `find_solids`, are turned by what is no number, for good
+        self.physics.bodies[body].recompute_mass_properties_from_colliders(&self.physics.colliders);
 
         let mut control = DynamicRayCastVehicleController::new(body);
         (control.index_up_axis, control.index_forward_axis) = (1, 2);
@@ -1817,6 +1820,20 @@ mod tests {
         // its middle rides where it was built to
         assert!((get(&world, "car.y") - RIDE).abs() < 0.05, "{}", get(&world, "car.y"));
         assert!(world.clips.is_empty());
+    }
+
+    #[test]
+    fn its_wheels_are_there_when_the_ground_was_felt_before_the_first_step() {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(64, 2.0, |x, _| 3.0 + x * 0.05));
+        // as a game does that puts things where there is room for them
+        world.find_solids();
+        world.add_car("car", Car::default(), Vec3::new(20.0, 4.0, 30.0), 0.0);
+        world.add_bike("bike", Bike::default(), Vec3::new(10.0, 3.5, 30.0), 0.0);
+        play(&mut world, Input::default(), 3);
+        for (i, thing) in world.things.iter().enumerate() {
+            assert!(crate::render::model_of(&world, i).is_finite(), "{} is nowhere", thing.name);
+        }
     }
 
     #[test]

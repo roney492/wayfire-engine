@@ -119,6 +119,7 @@ pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
 pub use world::convoy::{Convoy, Going, Underway, Vehicle};
+pub use world::pursuit::{Seeker, Turn, Wanted};
 pub use world::throng::{Cycle, Errand, Met, Passer, Pastime, Throng, Told};
 pub use world::{
     Meant, Posed,

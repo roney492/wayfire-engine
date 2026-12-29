@@ -57,6 +57,7 @@ pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Astride, Bike, Car, CarCrash, CarHit, CarState, Drive, Fit, Seat, Thrown};
 mod ragdoll;
 pub(crate) mod convoy;
+pub(crate) mod pursuit;
 pub(crate) mod throng;
 mod tumble;
 pub use tumble::{Sent, Tumble};

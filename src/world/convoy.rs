@@ -82,13 +82,40 @@ struct Lane {
     /// The metres of it at each point, and all of it.
     miles: Vec<f32>,
     long: f32,
+    /// Whether it ends at its last point, and does not go on to its first.
+    ends: bool,
 }
 
 impl Lane {
+    fn of(points: Vec<Vec2>, ends: bool) -> Lane {
+        let mut long = 0.0;
+        let n = points.len();
+        let miles = (0..n).map(|i| (long, long += if ends && i + 1 == n { 0.0 } else { points[i].distance(points[(i + 1) % n]) }).0).collect();
+        Lane { points, miles, long, ends }
+    }
+
+    /// A closed one, with points close enough together for one that is sent to turn off or stop anywhere along it.
+    fn round(points: Vec<Vec2>) -> Lane {
+        let ends = points.iter().zip(points.iter().cycle().skip(1));
+        let close = ends.flat_map(|(&a, &b)| {
+            let parts = (a.distance(b) / 5.0).ceil().max(1.0);
+            (0..parts as usize).map(move |k| a.lerp(b, k as f32 / parts))
+        });
+        Lane::of(close.collect(), false)
+    }
+
+    /// So many metres from its start, by the way it goes.
+    fn on(&self, along: f32) -> f32 {
+        if self.ends { along.clamp(0.0, self.long) } else { along.rem_euclid(self.long) }
+    }
+
     fn at(&self, along: f32) -> Vec2 {
-        let along = along.rem_euclid(self.long);
+        let along = self.on(along);
         let i = self.miles.partition_point(|&m| m <= along).clamp(1, self.points.len());
         let (a, b) = (self.points[i - 1], self.points[i % self.points.len()]);
+        if self.ends && i == self.points.len() {
+            return a;
+        }
         let next = self.miles.get(i).copied().unwrap_or(self.long);
         a.lerp(b, ((along - self.miles[i - 1]) / (next - self.miles[i - 1]).max(1e-4)).clamp(0.0, 1.0))
     }
@@ -100,11 +127,21 @@ impl Lane {
     }
 }
 
-/// Somebody or something in the way: where, how wide, and which of the vehicles it is of.
+/// Somebody or something in the way: where, how wide, which of the vehicles it is of, and whether it keeps to its
+/// lane there, where only one that is off its round minds it.
 struct Bar {
     at: Vec2,
     wide: f32,
     of: usize,
+    keeps: bool,
+}
+
+/// A way off its round, for one that was sent: at so many metres a second at most, and then to wait there. Or back
+/// onto it: so many metres on, it is so many metres along its round.
+struct Trip {
+    lane: Lane,
+    speed: f32,
+    back: Option<(f32, f32)>,
 }
 
 /// What the others need to know of one.
@@ -205,6 +242,9 @@ struct One {
     close: bool,
     down: Option<Down>,
     body: Option<ColliderHandle>,
+    trip: Option<Trip>,
+    /// Whoever was in it is out of it.
+    empty: bool,
 }
 
 /// One of them as it is now, for its sounds and for whoever is to mind it.
@@ -224,7 +264,9 @@ pub struct Underway {
 pub struct Convoy {
     kinds: Vec<Vehicle>,
     riders: Vec<Passer>,
+    /// The lanes with rounds first, so many, and then those that only one that is sent goes by.
     lanes: Vec<Lane>,
+    used: usize,
     ones: Vec<One>,
     /// How many of them there are on high graphics, and what share of those on low.
     pub most: usize,
@@ -249,17 +291,18 @@ impl Convoy {
     /// made here.
     pub fn new(world: &mut World, kinds: Vec<Vehicle>, riders: Vec<Passer>, lanes: Vec<Vec<Vec2>>, most: usize) -> Convoy {
         kinds.iter().flat_map(|k| [Some(k.mesh), k.glass].into_iter().flatten().chain(k.wheels.iter().map(|w| w.0))).chain(riders.iter().map(|r| r.mesh)).for_each(|mesh| world.thin_far_off(mesh));
-        let measured = |points: Vec<Vec2>| {
-            let mut long = 0.0;
-            let miles = (0..points.len()).map(|i| (long, long += points[i].distance(points[(i + 1) % points.len()])).0).collect();
-            Lane { points, miles, long }
-        };
-        Convoy { kinds, riders, lanes: lanes.into_iter().map(measured).collect(), ones: Vec::new(), most, low: 0.5, shown: 0, rounds: 0, falls: 0 }
+        let lanes: Vec<Lane> = lanes.into_iter().map(Lane::round).collect();
+        Convoy { kinds, riders, used: lanes.len(), lanes, ones: Vec::new(), most, low: 0.5, shown: 0, rounds: 0, falls: 0 }
+    }
+
+    /// Closed lanes that nothing has its round on: side streets, for those that are sent (`send`).
+    pub fn byways(&mut self, lanes: Vec<Vec<Vec2>>) {
+        self.lanes.extend(lanes.into_iter().filter(|l| l.len() > 2).map(Lane::round));
     }
 
     /// One more, so many metres along a lane. Those added first are the ones there are when there are few.
     pub fn add(&mut self, world: &mut World, kind: usize, lane: usize, along: f32) {
-        if self.kinds.get(kind).is_none() || self.lanes.get(lane).is_none_or(|l| l.points.len() < 3 || l.long < 10.0) {
+        if self.kinds.get(kind).is_none() || self.lanes[..self.used].get(lane).is_none_or(|l| l.points.len() < 3 || l.long < 10.0) {
             return world.mistake(format!("Convoy::add: there is no kind {kind} or no lane {lane} long enough"));
         }
         let n = self.ones.len();
@@ -288,7 +331,160 @@ impl Convoy {
             world.add_static(&names[names.len() - 1], mesh, Mat4::from_scale(Vec3::ZERO), None);
             things.push(world.things.len() - 1);
         }
-        self.ones.push(One { names, things, kind, lane, along, speed: 0.0, pull: 0.0, yaw: 0.0, lean: 0.0, gone: 0.0, at: Vec3::ZERO, waited: 0.0, aside: 0.0, drift: 0.0, round: false, close: false, down: None, body: None });
+        self.ones.push(One { names, things, kind, lane, along, speed: 0.0, pull: 0.0, yaw: 0.0, lean: 0.0, gone: 0.0, at: Vec3::ZERO, waited: 0.0, aside: 0.0, drift: 0.0, round: false, close: false, down: None, body: None, trip: None, empty: false });
+    }
+
+    /// Off its round, by the lanes there are and from one to another where they meet, to where they come nearest
+    /// to `to`, and to wait there; at so many metres a second at most. It goes round what is in its way where it can.
+    /// Told again, it goes there from where it is. False if there is no way.
+    pub fn send(&mut self, n: usize, to: Vec3, speed: f32) -> bool {
+        self.sets_out(n, speed, false, |one, _| flat(to).distance(one))
+    }
+
+    /// One that was sent stops as soon as it can, and waits there. False if it is on its round.
+    pub fn halt(&mut self, n: usize) -> bool {
+        let Some(one) = self.ones.get_mut(n) else { return false };
+        let Some(trip) = &mut one.trip else { return false };
+        let stops = one.along + one.speed * one.speed / (2.0 * BRAKES) + self.kinds[one.kind].axles * 0.5 + 0.5;
+        (trip.back, trip.lane.long) = (None, trip.lane.long.min(stops));
+        true
+    }
+
+    /// Back to its round, and on.
+    pub fn recall(&mut self, n: usize) {
+        let Some(lane) = self.ones.get(n).filter(|o| o.trip.is_some()).map(|o| o.lane) else { return };
+        let speed = self.kinds[self.ones[n].kind].speed;
+        self.sets_out(n, speed, true, |_, of| if of == lane { 0.0 } else { f32::MAX });
+    }
+
+    /// Put one that is out of sight and far from `to` on a lane no nearer than `off` metres to it, where it is out of
+    /// sight as well: as for one that is called from the other end of the place and would take too long. False, and
+    /// nothing done, if it is in view, near enough already, or there is no such spot.
+    pub fn bring(&mut self, world: &World, n: usize, to: Vec3, off: f32) -> bool {
+        let (eye, look) = world.games_camera();
+        let look = (look - eye).normalize_or(Vec3::Z);
+        let hidden = |at: Vec3| {
+            let line = at + Vec3::Y - eye;
+            let far = line.length();
+            line.dot(look) < far * 0.3 || world.first_hit(eye, line, far).is_some_and(|(_, met)| met < far - 6.0)
+        };
+        let far = |p: Vec2| p.distance(flat(to));
+        if !self.ones.get(n).is_some_and(|o| o.down.is_none() && far(flat(o.at)) > off * 1.3 && hidden(o.at)) {
+            return false;
+        }
+        let free = |p: Vec2| self.ones.iter().enumerate().all(|(k, o)| k == n || flat(o.at).distance(p) > 10.0);
+        let mut spots: Vec<(usize, f32, Vec2)> = self.lanes[..self.used].iter().enumerate().flat_map(|(l, lane)| lane.points.iter().zip(&lane.miles).map(move |(&p, &along)| (l, along, p))).filter(|s| far(s.2) >= off).collect();
+        // (rather on a lane that goes there than on the one beside it that comes from there)
+        let off = |&(l, along, p): &(usize, f32, Vec2)| far(p) - 15.0 * (self.lanes[l].at(along + 1.0) - p).normalize_or_zero().dot((flat(to) - p).normalize_or_zero());
+        spots.sort_by(|a, b| off(a).total_cmp(&off(b)));
+        let there = |p: Vec2| Vec3::new(p.x, world.height_at(p.x, p.y).unwrap_or(to.y), p.y);
+        let Some(&(lane, along, _)) = spots.iter().find(|s| free(s.2) && hidden(there(s.2))) else { return false };
+        let kind = &self.kinds[self.ones[n].kind];
+        let one = &mut self.ones[n];
+        (one.lane, one.along, one.speed, one.trip) = (lane, along, kind.speed, None);
+        (one.aside, one.drift, one.lean) = (0.0, 0.0, 0.0);
+        one.yaw = one.put(world, kind, &self.lanes[lane], 0.0);
+        true
+    }
+
+    /// Whether it stands where it was sent.
+    pub fn waits(&self, n: usize) -> bool {
+        self.ones.get(n).is_some_and(|o| o.trip.as_ref().is_some_and(|t| t.back.is_none() && t.lane.long - o.along < SHORT * 2.0) && o.speed < 0.3)
+    }
+
+    /// Whether anybody is in it: those who were are not drawn while they are out.
+    pub fn crew(&mut self, n: usize, aboard: bool) {
+        if let Some(one) = self.ones.get_mut(n) {
+            one.empty = !aboard;
+        }
+    }
+
+    /// The nearest way by the lanes from where it is to the point of them that is least `far` by where it is and
+    /// of which lane, or the first of those that are nought; and to go `on` along that lane, as its round, or stay.
+    // ponytail: every point of every lane is looked at as one sets out, which is a few thousand; keep the links
+    // between lanes if many are sent at once.
+    fn sets_out(&mut self, n: usize, speed: f32, on: bool, far: impl Fn(Vec2, usize) -> f32) -> bool {
+        const MEETS: f32 = 7.0;
+        let Some(one) = self.ones.get(n) else { return false };
+        let (here, way) = (flat(one.at), Vec2::new(one.yaw.sin(), one.yaw.cos()));
+        let nodes: Vec<(usize, usize, Vec2)> = self.lanes.iter().enumerate().flat_map(|(l, lane)| lane.points.iter().enumerate().map(move |(i, &p)| (l, i, p))).collect();
+        let first: Vec<usize> = self.lanes.iter().scan(0, |sum, l| Some(std::mem::replace(sum, *sum + l.points.len()))).collect();
+        let mut near = std::collections::HashMap::<(i32, i32), Vec<usize>>::new();
+        let cell = |p: Vec2| ((p.x / MEETS).floor() as i32, (p.y / MEETS).floor() as i32);
+        nodes.iter().enumerate().for_each(|(k, node)| near.entry(cell(node.2)).or_default().push(k));
+        // far enough before it to have its wheels straight till then, and going its way
+        let axles = self.kinds[one.kind].axles;
+        let ahead = |k: &usize| {
+            let (l, i, p) = nodes[*k];
+            let on = (self.lanes[l].at(self.lanes[l].miles[i] + 1.0) - p).normalize_or_zero();
+            let off = p - here;
+            off.length() + if off.dot(way) < axles * 2.5 { 30.0 } else { 0.0 } + (1.0 - on.dot(way)) * 15.0
+        };
+        let Some(start) = (0..nodes.len()).min_by(|a, b| ahead(a).total_cmp(&ahead(b))) else { return false };
+        let reach = |k: usize| far(nodes[k].2, nodes[k].0);
+        let least = (0..nodes.len()).map(reach).fold(f32::MAX, f32::min);
+        if least == f32::MAX {
+            return false;
+        }
+        let mut gone = vec![f32::MAX; nodes.len()];
+        let mut from = vec![usize::MAX; nodes.len()];
+        let mut next = std::collections::BinaryHeap::from([(std::cmp::Reverse(0u32), start)]);
+        gone[start] = 0.0;
+        let mut end = None;
+        while let Some((std::cmp::Reverse(at), k)) = next.pop() {
+            if reach(k) <= least + 0.5 {
+                end = Some(k);
+                break;
+            }
+            if at as f32 > gone[k] * 10.0 + 1.0 {
+                continue;
+            }
+            let (l, i, p) = nodes[k];
+            let on = first[l] + (i + 1) % self.lanes[l].points.len();
+            let (x, z) = cell(p);
+            // (crossing from one lane to another costs what turning there takes, and right round more: there may be a
+            // strip between the two)
+            let ways = |k: usize| self.lanes[nodes[k].0].way(self.lanes[nodes[k].0].miles[nodes[k].1]).0;
+            let others = (-1..=1).flat_map(|a| (-1..=1).map(move |b| (x + a, z + b))).filter_map(|c| near.get(&c)).flatten().map(|&j| (j, p.distance(nodes[j].2))).filter(|&(j, off)| off < MEETS && nodes[j].0 != l || off > 1.0 && off < MEETS && j.abs_diff(k) > 8);
+            for (j, cost) in others.map(|(j, off)| (j, off + if ways(j).dot(ways(k)) < -0.5 { 45.0 } else { 8.0 })).chain([(on, p.distance(nodes[on].2))]) {
+                if gone[k] + cost < gone[j] {
+                    (gone[j], from[j]) = (gone[k] + cost, k);
+                    next.push((std::cmp::Reverse((gone[j] * 10.0) as u32), j));
+                }
+            }
+        }
+        let Some(mut k) = end else { return false };
+        // some way along its round, to have all its wheels on that before it is on it again
+        let (round, i, _) = nodes[k];
+        let next = |by: usize| self.lanes[round].points[(i + by) % self.lanes[round].points.len()];
+        let mut points: Vec<Vec2> = if on { vec![next(3), next(2), next(1), nodes[k].2] } else { vec![nodes[k].2] };
+        while from[k] != usize::MAX {
+            k = from[k];
+            points.push(nodes[k].2);
+        }
+        // from behind it, where its hind wheels are
+        points.extend([here + way * axles * 2.0, here - way * axles]);
+        points.reverse();
+        points.dedup_by(|a, b| a.distance(*b) < 0.3);
+        // the corners taken off, twice, but for its ends
+        for _ in 0..2 {
+            let (a, z) = (points[0], points[points.len() - 1]);
+            points = [a].into_iter().chain(points.windows(2).flat_map(|w| [w[0].lerp(w[1], 0.25), w[0].lerp(w[1], 0.75)])).chain([z]).collect();
+        }
+        let lane = Lane::of(points, true);
+        // (the middle of a piece is where it was when the corners are off)
+        let (a, b) = (next(1), next(2));
+        let back = on.then(|| {
+            let middle = (a + b) * 0.5;
+            let off = |k: &usize| lane.points[*k].distance(middle);
+            let near = (0..lane.points.len()).rev().take(16).min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(0);
+            let onward = (middle - lane.points[near]).dot((b - a).normalize_or_zero());
+            (lane.miles[near] + onward, self.lanes[round].miles[(i + 1) % self.lanes[round].points.len()] + a.distance(b) * 0.5)
+        });
+        let one = &mut self.ones[n];
+        (one.along, one.aside, one.drift) = (axles, 0.0, 0.0);
+        one.trip = Some(Trip { lane, speed, back });
+        true
     }
 
     /// How many there are to be with the graphics as they are.
@@ -315,23 +511,22 @@ impl Convoy {
         let (eye, look) = world.games_camera();
         let look = (look - eye).normalize_or(Vec3::Z);
         let player = world.player_motion().map(|m| m.feet);
-        let mut bars: Vec<Bar> = world.walkers_afoot().into_iter().chain(others).map(|p| Bar { at: flat(p), wide: 0.3, of: usize::MAX }).collect();
+        let mut bars: Vec<Bar> = world.walkers_afoot().into_iter().chain(others).map(|p| Bar { at: flat(p), wide: 0.3, of: usize::MAX, keeps: false }).collect();
         for (at, facing, _) in world.car_places() {
-            bars.extend([-1.3, 0.0, 1.3].map(|k| Bar { at: at + Vec2::new(facing.sin(), facing.cos()) * k, wide: 1.0, of: usize::MAX }));
+            bars.extend([-1.3, 0.0, 1.3].map(|k| Bar { at: at + Vec2::new(facing.sin(), facing.cos()) * k, wide: 1.0, of: usize::MAX, keeps: false }));
         }
         // and those of its own kind that are out of their lane, with whoever came off one
         for (of, o) in self.ones.iter().enumerate().take(self.shown) {
-            if o.aside.abs() > 0.5 || o.down.is_some() {
-                bars.push(Bar { at: flat(o.at), wide: self.kinds[o.kind].half.x + 0.2, of });
-            }
-            bars.extend(o.down.as_ref().filter(|d| d.stage != Stage::Mounts).map(|d| Bar { at: flat(d.at), wide: 0.4, of }));
+            let out = o.aside.abs() > 0.5 || o.down.is_some() || o.trip.is_some();
+            bars.push(Bar { at: flat(o.at), wide: self.kinds[o.kind].half.x + 0.2, of, keeps: !out });
+            bars.extend(o.down.as_ref().filter(|d| d.stage != Stage::Mounts).map(|d| Bar { at: flat(d.at), wide: 0.4, of, keeps: false }));
         }
-        let taken: Vec<Taken> = self.ones.iter().take(wanted).map(|o| Taken { lane: o.lane, along: o.along, half: self.kinds[o.kind].half, at: flat(o.at), way: Vec2::new(o.yaw.sin(), o.yaw.cos()) * o.speed }).collect();
+        let taken: Vec<Taken> = self.ones.iter().take(wanted).map(|o| Taken { lane: if o.trip.is_some() { usize::MAX } else { o.lane }, along: o.along, half: self.kinds[o.kind].half, at: flat(o.at), way: Vec2::new(o.yaw.sin(), o.yaw.cos()) * o.speed }).collect();
         let struck: Vec<(String, Vec3)> = world.car_hits().iter().map(|h| (h.what.clone(), h.way)).collect();
         let frame = world.frame();
         let (mut waiting, mut moved, mut longest) = (0, 0, 0.0f32);
         for (i, one) in self.ones.iter_mut().enumerate() {
-            let (kind, lane) = (&self.kinds[one.kind], &self.lanes[one.lane]);
+            let kind = &self.kinds[one.kind];
             if i >= wanted {
                 if i < self.shown || frame <= 1 {
                     one.leave(world, kind);
@@ -349,10 +544,16 @@ impl Convoy {
             }
             if fresh || one.down.is_some() || (frame + i as u64).is_multiple_of(every) {
                 let was = (one.round, one.down.is_some());
+                let trip = one.trip.take();
+                let lane = trip.as_ref().map_or(&self.lanes[one.lane], |t| &t.lane);
                 if one.down.is_some() {
                     one.mend(world, kind, lane, &self.riders);
                 } else {
-                    one.go(world, kind, lane, DT * every as f32, &bars, &taken, i, fresh);
+                    one.go(world, kind, lane, trip.as_ref().map(|t| (t.speed, t.back.is_none())), DT * every as f32, &bars, &taken, i, fresh);
+                }
+                match trip {
+                    Some(Trip { back: Some((end, along)), .. }) if one.along >= end => one.along = self.lanes[one.lane].on(along + one.along - end),
+                    trip => one.trip = trip,
                 }
                 self.rounds += u32::from(one.round && !was.0);
                 self.falls += u32::from(one.down.is_some() && !was.1);
@@ -402,12 +603,12 @@ impl One {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn go(&mut self, world: &mut World, kind: &Vehicle, lane: &Lane, dt: f32, bars: &[Bar], taken: &[Taken], me: usize, fresh: bool) {
+    fn go(&mut self, world: &mut World, kind: &Vehicle, lane: &Lane, trip: Option<(f32, bool)>, dt: f32, bars: &[Bar], taken: &[Taken], me: usize, fresh: bool) {
         let here = lane.at(self.along);
         let nose = kind.half.z;
         // who is about, by the lane: metres on from the middle of it, metres to the left of the lane, and how
         // near to its own line that may be
-        let near: Vec<&Bar> = bars.iter().filter(|b| b.of != me && b.at.distance(here) < AHEAD + nose).collect();
+        let near: Vec<&Bar> = bars.iter().filter(|b| b.of != me && !(b.keeps && trip.is_none()) && b.at.distance(here) < AHEAD + nose).collect();
         let mut seen: Vec<(f32, f32, f32, Vec2)> = Vec::new();
         if !near.is_empty() {
             let back = nose + 1.0;
@@ -467,7 +668,7 @@ impl One {
         let somebody = clear < f32::MAX;
         for (k, other) in taken.iter().enumerate() {
             let gap = (other.along - self.along).rem_euclid(lane.long);
-            if k != me && other.lane == self.lane && gap < lane.long * 0.5 {
+            if k != me && trip.is_none() && other.lane == self.lane && gap < lane.long * 0.5 {
                 clear = clear.min((gap - other.half.z - nose).max(0.0));
             }
         }
@@ -476,11 +677,17 @@ impl One {
             let on = lane.at(along + 1.0) - lane.at(along - 1.0);
             on.x.atan2(on.y)
         };
-        let mut want = kind.speed.min(past);
+        let mut want = trip.map_or(kind.speed, |t| t.0).min(past);
+        // one that is sent somewhere hurries, and in the bends too
+        let sent = trip.is_some_and(|t| t.1);
+        let (bends, gains) = if sent { (BENDS * 1.6, GAINS * 2.0) } else { (BENDS, GAINS) };
+        if sent {
+            want = want.min((2.0 * BRAKES * (lane.long - self.along - 0.5).max(0.0)).sqrt());
+        }
         for k in 0..5 {
             let on = k as f32 * 3.0;
             let bend = turn(heading(self.along + on), heading(self.along + on + 3.0)).abs() / 3.0;
-            want = want.min(((BENDS * BENDS / bend.max(1e-3)) + 2.0 * BRAKES * on * 0.5).sqrt());
+            want = want.min(((bends * bends / bend.max(1e-3)) + 2.0 * BRAKES * on * 0.5).sqrt());
         }
         want = want.min((2.0 * BRAKES * (clear - SHORT).max(0.0)).sqrt());
         if want < 0.3 {
@@ -488,10 +695,10 @@ impl One {
         }
         let was = self.speed;
         let brakes = if clear < SHORT || late { HARDEST } else { BRAKES * 1.6 };
-        self.speed += (want - self.speed).clamp(-brakes * dt, GAINS * dt);
-        self.pull = ((self.speed - was) / (GAINS * dt)).clamp(0.0, 1.0);
+        self.speed += (want - self.speed).clamp(-brakes * dt, gains * dt);
+        self.pull = ((self.speed - was) / (gains * dt)).clamp(0.0, 1.0);
         self.waited = if somebody && self.speed < 0.2 { self.waited + dt } else { 0.0 };
-        self.along = (self.along + self.speed * dt).rem_euclid(lane.long);
+        self.along = lane.on(self.along + self.speed * dt);
         self.gone += self.speed * dt;
         // to the side only as fast as its wheels take it there
         let side = side.min(self.speed * 0.7);
@@ -606,7 +813,7 @@ impl One {
             let met = world.first_hit(self.at + Vec3::Y * 0.35, Vec3::new(way.x, 0.0, way.y), kind.half.z).is_some();
             let kept = if met { 0.0 } else { (1.0 - SCRAPES * DT / fast).max(0.0) };
             (self.speed, self.drift) = (self.speed * kept, self.drift * kept);
-            self.along = (self.along + self.speed * DT).rem_euclid(lane.long);
+            self.along = lane.on(self.along + self.speed * DT);
             self.aside += self.drift * DT;
             down.spun += down.side * fast * 0.12 * DT;
         }
@@ -709,7 +916,7 @@ impl One {
                 world.physics.bodies[thing.body].set_position(now, false);
                 continue;
             }
-            thing.hidden = k > 0 && far > RIDERS;
+            thing.hidden = k > 0 && far > RIDERS || k >= first && self.empty;
             if let Some(afoot) = afoot.as_ref().filter(|_| k >= first) {
                 let Some((at, bones)) = afoot else { continue };
                 (thing.bones, thing.local) = (bones.clone(), Mat4::from_quat(riders[kind.riders[k - first].0].turn));
@@ -764,6 +971,7 @@ impl One {
     fn leave(&mut self, world: &mut World, kind: &Vehicle) {
         self.soft(world);
         (self.speed, self.waited, self.aside, self.drift, self.round) = (0.0, 0.0, 0.0, 0.0, false);
+        (self.trip, self.empty) = (None, false);
         if self.down.take().is_some() {
             self.seated(world, 1 + usize::from(kind.glass.is_some()));
         }
@@ -889,6 +1097,69 @@ mod tests {
             last = (now, at(&world, "vehicle0"));
         }
         assert!(solid > 60.0 && gone > 5.0 && (turned * 0.35 - gone).abs() < gone * 0.01, "{turned} for {gone} metres");
+    }
+
+    #[test]
+    fn one_that_is_sent_goes_by_the_lanes_to_a_place_and_back_to_its_round() {
+        let (mut world, kind) = car(Vec3::new(0.0, 0.0, -30.0));
+        // a side street, that comes within a few metres of the far side of its round
+        let far: Vec<Vec2> = round().into_iter().map(|p| p + Vec2::Y * 35.0).collect();
+        let mut convoy = Convoy::new(&mut world, vec![kind], Vec::new(), vec![round()], 2);
+        convoy.byways(vec![far]);
+        [150.0, 60.0].into_iter().for_each(|along| convoy.add(&mut world, 0, 0, along));
+        let convoy = std::rc::Rc::new(std::cell::RefCell::new(convoy));
+        let mine = convoy.clone();
+        world.on_step(move |w| mine.borrow_mut().step(w, []));
+        (0..60).for_each(|_| world.step(&Input::default()));
+        // by the side street, which is the only way there
+        let to = Vec3::new(20.0, 0.0, 67.0);
+        assert!(convoy.borrow_mut().send(0, to, 13.0));
+        // (far off they are moved every other step only, twice as far)
+        let (mut last, mut before, mut fastest) = (at(&world, "vehicle0"), at(&world, "vehicle0"), 0.0f32);
+        for _ in 0..3600 {
+            world.step(&Input::default());
+            let now = at(&world, "vehicle0");
+            fastest = fastest.max(now.distance(before) / DT / 2.0);
+            (before, last) = (last, now);
+            if convoy.borrow().waits(0) {
+                break;
+            }
+        }
+        assert!(last.distance(to) < 5.0 && convoy.borrow().waits(0), "it waits there: {last}");
+        // told to stop on the way somewhere, it does
+        assert!(!convoy.borrow_mut().halt(1), "that one is on its round");
+        assert!(convoy.borrow_mut().send(0, Vec3::new(-20.0, 0.0, 67.0), 13.0));
+        (0..150).for_each(|_| world.step(&Input::default()));
+        assert!(convoy.borrow().ones[0].speed > 5.0 && convoy.borrow_mut().halt(0));
+        let here = at(&world, "vehicle0");
+        (0..240).for_each(|_| world.step(&Input::default()));
+        last = at(&world, "vehicle0");
+        assert!(last.distance(here) < 22.0 && convoy.borrow().waits(0), "{here} {last}");
+        assert!((10.0..13.5).contains(&fastest), "sooner than it goes its round, and without a jump: {fastest}");
+        convoy.borrow_mut().recall(0);
+        let mut home = false;
+        for _ in 0..3000 {
+            world.step(&Input::default());
+            let now = at(&world, "vehicle0");
+            assert!(now.distance(last) < 27.0 * DT, "a jump at {now}");
+            last = now;
+            home |= now.z.abs() < 0.1 && now.x.abs() < 50.0;
+        }
+        assert!(home && !convoy.borrow().waits(0), "on its own round again: {last}");
+        // brought nearer only while nobody is looking
+        let near = |world: &World| at(world, "vehicle0").distance(Vec3::ZERO);
+        let goes_far = |world: &mut World| (0..3000).find(|k| {
+            world.step(&Input::default());
+            *k > 120 && near(world) > 50.0
+        });
+        goes_far(&mut world).expect("the far end of its round");
+        assert!(!convoy.borrow_mut().bring(&world, 0, Vec3::ZERO, 30.0), "in view");
+        world.camera.yaw = std::f32::consts::PI;
+        goes_far(&mut world).expect("the far end of its round again");
+        assert!(convoy.borrow_mut().bring(&world, 0, Vec3::ZERO, 30.0));
+        (0..4).for_each(|_| world.step(&Input::default()));
+        assert!((29.0..45.0).contains(&near(&world)), "{}", near(&world));
+        assert!(!convoy.borrow_mut().bring(&world, 0, Vec3::ZERO, 45.0), "near enough");
     }
 
     #[test]

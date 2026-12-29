@@ -1055,6 +1055,8 @@ pub struct World {
     pub(crate) fires: crate::fire::Fires,
     pub(crate) cables: cable::Cables,
     pub(crate) terrain: Option<Terrain>,
+    /// What stands raised on the ground for the crowd to walk on, by half-metre squares.
+    footing: HashMap<(i32, i32), f32>,
     pub(crate) water: Option<crate::water::Water>,
     walkers: Vec<Walker>,
     pub camera: Camera,
@@ -1889,6 +1891,18 @@ impl World {
 
     pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
         self.terrain.as_ref().map(|t| t.height_at(x, z))
+    }
+
+    /// Paving that stands `by` over the ground about a point, a footpath or a deck: the crowd walks on it.
+    /// ponytail: one height to each half-metre square, and only the crowd asks; decks over decks need more.
+    pub fn raise_footing(&mut self, at: Vec2, by: f32) {
+        self.footing.insert(((at.x * 2.0).floor() as i32, (at.y * 2.0).floor() as i32), by);
+    }
+
+    /// The height one on foot stands at: the ground's, and whatever paving is raised on it there.
+    pub fn footing_at(&self, x: f32, z: f32) -> Option<f32> {
+        let by = self.footing.get(&((x * 2.0).floor() as i32, (z * 2.0).floor() as i32));
+        self.height_at(x, z).map(|h| h + by.copied().unwrap_or(0.0))
     }
 
     /// The height of the ground here as it is drawn from near by: steep ground is as broken there as it
@@ -3848,6 +3862,14 @@ mod tests {
             world.step(&Input::default());
         }
         assert_eq!(strengths(&world), Vec::<f32>::new(), "still swinging");
+    }
+
+    #[test]
+    fn paving_raises_the_footing_where_it_lies_and_nowhere_else() {
+        let mut world = flat();
+        world.raise_footing(Vec2::new(1.2, 1.2), 0.15);
+        assert_eq!(world.footing_at(1.4, 1.4), world.height_at(1.4, 1.4).map(|h| h + 0.15));
+        assert_eq!(world.footing_at(3.0, 3.0), world.height_at(3.0, 3.0));
     }
 
     fn flat() -> World {

@@ -648,7 +648,7 @@ impl One {
 
     /// The height of its origin there: on the ground, or afloat where the water is over its depth.
     fn stands(&mut self, world: &World, build: &Passer, p: Vec2) -> f32 {
-        let ground = world.height_at(p.x, p.y).unwrap_or(self.at.y);
+        let ground = world.footing_at(p.x, p.y).unwrap_or(self.at.y);
         let afloat = build.swim.and_then(|(_, _, deep)| world.water_at(p.x, p.y).map(|top| top - deep)).filter(|&y| y > ground);
         self.swims = afloat.is_some();
         afloat.unwrap_or(ground)
@@ -675,7 +675,7 @@ impl One {
             let step = self.pushed * (6.0 * dt).min(1.0);
             self.pushed -= step;
             let now = flat(self.at) + step;
-            self.at = Vec3::new(now.x, world.height_at(now.x, now.y).map_or(self.at.y, |h| if self.swims { self.at.y } else { h }), now.y);
+            self.at = Vec3::new(now.x, world.footing_at(now.x, now.y).map_or(self.at.y, |h| if self.swims { self.at.y } else { h }), now.y);
             (self.tip, self.back_home) = (Quat::IDENTITY, true);
         }
         let Some((round, left, face)) = self.acting else { return pushed };
@@ -838,7 +838,7 @@ impl One {
         let turn = (facing - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
         self.yaw += turn * (6.0 * dt).min(1.0);
         // where the feet are put down it is as high as the ground; further off, as no foot is in a slope
-        let high = |p: Vec2| world.height_at(p.x, p.y).unwrap_or(self.at.y);
+        let high = |p: Vec2| world.footing_at(p.x, p.y).unwrap_or(self.at.y);
         let middle = high(now);
         let feet = [on * 0.4 + left * 0.1, on * 0.4 - left * 0.1, left * 0.1 - on * 0.4, on * -0.4 - left * 0.1];
         let most = feet.iter().map(|&f| high(now + f)).fold(middle, f32::max);

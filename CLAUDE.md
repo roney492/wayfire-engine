@@ -37,6 +37,7 @@ text script with no window and answers in text.
 - `src/sound.rs` sounds by name: written down for scripts, played by the window
 - `src/sound/` what plays by itself: `steps.rs`, `around.rs` (beds, voices, music), `cues.rs`, `mix.rs` (volumes, weather)
 - `src/assets.rs` glTF models and lighter copies
+- `src/facade.rs` what buildings are put together from: walls with openings that go in, arches, mouldings, columns, shades, awnings, tiled roofs with eaves
 - `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
 - `src/blend.rs` clips and poses that cross-fade, poses taken apart and mixed, a clip of another file made a model's own

@@ -414,6 +414,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `held_by("rod", Some("anna"))`, `worn_by("pack", Some("anna"))`, `keep_clear(&["rod"], at, "anna", grip, None)` | say what a game puts in somebody's hands or on their back, and where it can be without being in anything: bodies and hair, walls, furniture, trees, cars, the ground. The engine's own hand tools are looked after, and a scripted run warns `held` when something is in something |
 | `skin_mesh.lies_on(strap, at, &keep)` | a strap or a belt of your own made to bend as the body under it does |
 | `Mesh::lathe(outline, color)`, `mesh.with(other, at)` | a turned shape (pot, plate, cup) and one mesh fixed to another: household things without a model file |
+| `facade::pierced`, `arch`, `moulding`, `column`, `balustrade`, `hood`, `awning`, `roof`, ... | what fronts and roofs of buildings are put together from, to any size: walls whose openings go in, cornices, shades over windows, roofs of tiles with eaves. Many of one are a batch |
 | `Mesh::turned(&rings, square, color)`, `Mesh::sculpted(&clay, blend, cell, color)`, `mesh.part(keep)` | a tub or basin, oval to nearly rectangular; a soft body round a skeleton with its pulls for `Skin::new`; a skinned character's head or hands on their own |
 | `add_spray("shower", mesh, look, spray)`, `set_spray("shower", true)` | drops or puffs let go from one place over and over: a shower, a tap, a kettle's steam |
 | `lock("door", true)` | a shut door that is neither pushed nor swung until it is unlocked |

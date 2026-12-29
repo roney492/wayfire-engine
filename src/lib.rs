@@ -20,6 +20,7 @@ mod flight;
 mod fog;
 mod day;
 mod dyed;
+pub mod facade;
 mod footing;
 mod front;
 mod garment;

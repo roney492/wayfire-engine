@@ -446,6 +446,50 @@ mod tests {
         assert!(deep < 0.01 && off < 0.02, "{off} off, {:?}", world.skins_in("anna", "ben"));
     }
 
+    #[test]
+    fn the_arm_of_one_who_is_carried_comes_out_of_their_own_thigh_and_a_hand_that_has_hold_stays() {
+        use crate::world::ragdoll::tests::{person_with_hands, stood};
+        let mut world = World::new();
+        let skin = person_with_hands(&mut world);
+        world.add_static("anna", skin.mesh, Mat4::IDENTITY, None);
+        let bone = |name: &str| skin.bones.iter().position(|b| b.name.ends_with(name)).expect("a bone");
+        let stands = stood(&skin);
+        let thigh = skin.joint(&stands, bone("LeftUpLeg")).lerp(skin.joint(&stands, bone("LeftLeg")), 0.4);
+        let mut pose = stands.clone();
+        skin.bend_arm(0, &mut pose, thigh + Vec3::new(0.03, 0.0, 0.04), Vec3::new(1.0, 0.0, -0.5));
+        // (the other of the two is far off)
+        let other = skin.felt(&stands, Mat4::from_translation(Vec3::Z * 5.0), |_| false);
+        let mut deep = |moves: Vec<Mat4>| {
+            world.set_bones("anna", moves);
+            world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth)
+        };
+        let posed = deep(pose.clone());
+        let mut given = Given::default();
+        for _ in 0..60 {
+            let mut moves = pose.clone();
+            skin.free_arm(0, Mat4::IDENTITY, &mut moves, &other, false, 0.003, &mut given);
+            let left = deep(moves);
+            assert!(posed > 0.03 && left < 0.012, "{posed} as it is posed, {left} left");
+        }
+        // one whose elbow alone is in the other gives way with that, and its hand stays
+        let mut reach = stands.clone();
+        let wrist = skin.joint(&stands, bone("LeftArm")) + Vec3::new(-0.05, -0.25, 0.3);
+        skin.bend_arm(0, &mut reach, wrist, Vec3::new(1.0, -0.4, 0.0));
+        let elbow = skin.joint(&reach, bone("LeftForeArm"));
+        let post = skin.felt(&stands, Mat4::from_translation(elbow + Vec3::new(0.1, 0.0, -0.02) - thigh), |b| !skin.bones[b].name.ends_with("LeftUpLeg"));
+        let gone = |on: bool| {
+            let mut given = Given::default();
+            let mut moves = reach.clone();
+            for _ in 0..60 {
+                moves.clone_from(&reach);
+                skin.free_arm(0, Mat4::IDENTITY, &mut moves, &post, on, 0.003, &mut given);
+            }
+            (skin.joint(&moves, bone("LeftHand")).distance(wrist), skin.joint(&moves, bone("LeftForeArm")).distance(elbow))
+        };
+        let ((held, bent), (free, _)) = (gone(true), gone(false));
+        assert!(bent > 0.01 && held < 0.02 && held <= free + 0.001, "hand {held} and {free}, elbow {bent}");
+    }
+
     // (two real people who wrestle are put back by it for a step or two now and then, by up to 6 cm. Kept apart
     // after they are smoothed they are not, but are as deep in each other over the whole of it, for an arm
     // gives way no quicker, and then it is seen to snap: a forearm by 93 degrees in a step)

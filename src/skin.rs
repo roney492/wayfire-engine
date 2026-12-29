@@ -338,7 +338,7 @@ impl Skin {
 
     /// No joint past what it does, no head or trunk in a wall they are stood by, and no arm in the rest of
     /// them, of moves as the card has them of one who is drawn `at` a place.
-    fn hold_joints(&self, world: &mut World, name: &str, at: Option<Mat4>, moves: &mut [Mat4], before: bool) {
+    pub(crate) fn hold_joints(&self, world: &mut World, name: &str, at: Option<Mat4>, moves: &mut [Mat4], before: bool) {
         if at.is_some_and(|at| world.far_off(at.w_axis.truncate())) {
             return;
         }

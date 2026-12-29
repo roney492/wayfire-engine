@@ -55,16 +55,22 @@ impl Passer {
     }
 
     /// Work out a round of moves, as `Skin::bend` takes them, and give its number: it takes `seconds`, and
-    /// goes `far` metres over the ground in that time. The limits a person's joints have hold for it too.
+    /// goes `far` metres over the ground in that time. The limits a person's joints have hold for it too, and
+    /// their arms are kept out of the rest of them: here, once, for these are not looked at again as they are
+    /// drawn, wherever the camera is while they are made.
     pub fn round(&mut self, world: &mut World, skin: &Skin, moves: &[Vec<Mat4>], seconds: f32, far: f32) -> usize {
         const MODEL: &str = "throng model";
         if world.things.iter().all(|t| t.name != MODEL) {
             world.add_static(MODEL, self.mesh, Mat4::from_scale(Vec3::ZERO), None);
         }
+        let mut moves = moves.to_vec();
+        skin.keep_round_off_itself(&mut moves);
         let frames = moves
-            .iter()
+            .into_iter()
             .map(|moves| {
-                skin.bend(world, MODEL, moves);
+                let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * skin.by).collect();
+                skin.hold_joints(world, MODEL, None, &mut moves, false);
+                world.set_bones(MODEL, moves);
                 world.things.iter().find(|t| t.name == MODEL).map(|t| t.bones.clone()).unwrap_or_default()
             })
             .collect();
@@ -449,6 +455,44 @@ mod tests {
 
     fn at(world: &World, name: &str) -> Vec3 {
         world.thing_pose(name).unwrap().translation
+    }
+
+    #[test]
+    fn nobody_among_them_has_a_hand_in_their_own_thigh_wherever_they_were_made() {
+        use crate::world::ragdoll::tests::{person_with_hands, stood};
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(400, 2.0, |_, _| 0.0));
+        // (they are made at the middle of the map, further from the player than is looked at)
+        world.add_player(Vec3::new(300.0, 0.0, 0.0), 0.0);
+        let skin = person_with_hands(&mut world);
+        let bone = |name: &str| skin.bones.iter().position(|b| b.name.ends_with(name)).expect("a bone");
+        let stands = stood(&skin);
+        let thigh = skin.joint(&stands, bone("LeftUpLeg")).lerp(skin.joint(&stands, bone("LeftLeg")), 0.4);
+        let mut pose = |out: f32| {
+            let mut pose = stands.clone();
+            skin.bend_arm(0, &mut pose, thigh + Vec3::new(out, 0.0, 0.04), Vec3::new(1.0, 0.0, -0.5));
+            pose
+        };
+        // in it all the while, and in and out of it by turns
+        let swings: Vec<Vec<Mat4>> = (0..24).map(|k| pose(0.15 + 0.12 * (k as f32 / 24.0 * std::f32::consts::TAU).cos())).collect();
+        let mut build = Passer::new(skin.mesh, Quat::IDENTITY);
+        build.round(&mut world, &skin, &[pose(0.03)], 1.0, 0.0);
+        build.round(&mut world, &skin, &swings, 1.0, 1.4);
+        world.add_static("anna", skin.mesh, Mat4::from_translation(Vec3::new(300.0, 0.0, 3.0)), None);
+        let mut deep = |bones: Vec<Mat4>| {
+            world.set_bones("anna", bones);
+            world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth)
+        };
+        assert!(deep(pose(0.03)) > 0.03, "this pose is in it");
+        for frame in build.rounds.iter().flat_map(|r| &r.frames) {
+            let deep = deep(frame.clone());
+            assert!(deep < 0.015, "{deep}");
+        }
+        // and what goes round has no jump in it, its end to its beginning neither
+        let round = &build.rounds[1].frames;
+        let hand = |k: usize| skin.joint(&round[k % 24], bone("LeftHand"));
+        let quickest = (0..24).map(|k| hand(k).distance(hand(k + 1))).fold(0.0, f32::max);
+        assert!(quickest < 0.08, "{quickest} m from one frame to the next");
     }
 
     #[test]

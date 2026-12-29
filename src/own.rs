@@ -122,7 +122,7 @@ impl Beside<'_> {
 }
 
 impl Skin {
-    fn beside(&self, side: usize, moves: &[Mat4]) -> Option<Beside<'_>> {
+    pub(crate) fn beside(&self, side: usize, moves: &[Mat4]) -> Option<Beside<'_>> {
         let own = self.own.get_or_init(|| Own::of(self)).as_ref()?;
         let middle = self.joint(moves, self.hand_bones(side)?.hand);
         let (mut bones, mut about) = (Vec::<(usize, Mat4, Mat4)>::new(), Vec::<(usize, Vec3)>::new());
@@ -142,6 +142,36 @@ impl Skin {
             near[i] = about.iter().filter(|a| a.1.distance_squared(at) < ABOUT * ABOUT).fold(0, |near, a| near | 1 << a.0.min(63));
         }
         Some(Beside { own, bones, near })
+    }
+
+    /// The same for a round of moves that is worked out once and gone round and round, or for one pose: as
+    /// it is once the arms have come to be out of the rest of it, for it is not looked at again.
+    pub(crate) fn keep_round_off_itself(&self, round: &mut [Vec<Mat4>]) {
+        // (enough for an arm to come from right through the trunk, and to follow what it goes along)
+        let turns = (120 / round.len().max(1)).max(12) as u64;
+        let mut given = <[Given; 2]>::default();
+        let mut frame = 0;
+        // the second time round its end is come to as its beginning was
+        for last in [false, true] {
+            for moves in round.iter_mut() {
+                let mut now = moves.clone();
+                for turn in 0..turns {
+                    now.clone_from(moves);
+                    self.keep_off_itself(&mut now, &mut given, Some(frame), false);
+                    frame += 1;
+                    // (each arm has been looked at all over)
+                    if turn >= 5 && given.iter().all(Given::is_none) {
+                        break;
+                    }
+                }
+                if last {
+                    *moves = now;
+                }
+            }
+            if !last && given.iter().all(Given::is_none) && round.len() == 1 {
+                return;
+            }
+        }
     }
 
     /// Its forearms and hands out of the rest of it, as `moves` have it, no faster than arms go: from how

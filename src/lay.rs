@@ -498,6 +498,25 @@ impl Skin {
         self.lay_arm_round(side, at, moves, other, None, give, lies, QUICK, given);
     }
 
+    /// The same for an arm of one who is carried, or held some other way that `World::has_hold` tells of: bent out
+    /// of `other` and of the rest of its own body as well, which nobody else sees to for those.
+    /// With its hand `on` something, the elbow gives way before that does.
+    #[allow(clippy::too_many_arguments)]
+    pub fn free_arm(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, on: bool, give: f32, given: &mut Given) {
+        let Some(beside) = self.beside(side, moves) else { return self.lay_arm(side, at, moves, other, give, 0.0, given) };
+        let back = at.inverse();
+        let deep = |dot: &Dot, p: Vec3| {
+            let own = beside.deep(dot, back.transform_point3(p)).map(|(deep, way)| (deep, at.transform_vector3(way)));
+            [other.deep(p), own].into_iter().flatten().max_by(|a, b| a.0.total_cmp(&b.0))
+        };
+        self.give_way(side, moves, QUICK, 0.0, given, |moves| {
+            if on {
+                self.keep_arm_off(side, at, moves, &deep, give, true, false);
+            }
+            self.keep_arm_off(side, at, moves, &deep, give, false, !on)
+        });
+    }
+
     /// The same for an arm that hangs limp and lies on nobody: it is pushed aside, gathering speed, not struck.
     pub fn push_arm(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, given: &mut Given) {
         self.lay_arm_round(side, at, moves, other, None, give, 0.0, GATHERS, given);

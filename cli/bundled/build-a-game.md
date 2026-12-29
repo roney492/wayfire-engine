@@ -373,6 +373,11 @@ Draw in `on_step`, every step: what is not drawn again is gone.
 - A rigged glTF character: `Skin::load(&mut world, path)`, then `skin.pose(&mut world, moves)` each frame.
   `examples/valley/hiker.rs` shows the whole of it. Each walker needs a `Skin` of its own:
   `set_walker_model(name, skin.mesh)` and `place_walker_model(name, transform)`.
+- Clips and poses do not follow one another: they fade. Keep one `Fade` for each body, say in each step what is to be
+  seen, `fade.play(&skin, Play::of(clip), 0.3)`, and end with `fade.bend(&skin, world, name)`. Never mix the matrices of
+  `skin.moves`: limbs shrink. For weights of your own mix `skin.stance(clip, t)` and `skin.show` it
+  (`examples/valley/rogue.rs`). A body posed afresh in each step by code goes from one pose maker to the next with
+  `Handover`. A script reads `anna.fading` (1 when it is there) and `anna.clip`.
 
 ## Rules
 

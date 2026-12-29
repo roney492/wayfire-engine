@@ -414,14 +414,32 @@ impl Terrain {
     /// how far from its middle (8 m for all of it), blue gravel, and what is laid of sand in alpha. One square of
     /// nothing with neither.
     pub(crate) fn road_picture(&self) -> RgbaImage {
-        let side = if self.sand.is_empty() { self.roads.side.max(1) } else { self.map_side() } as u32;
+        let side = if self.sand.is_empty() && self.worn.is_empty() { self.roads.side.max(1) } else { self.map_side() } as u32;
         RgbaImage::from_fn(side, side, |x, z| {
             let k = (z * side + x) as usize;
             let sand = self.sand.get(k).copied().unwrap_or(255);
-            let Some(&edge) = self.roads.edge.get(k) else { return image::Rgba([0, 255, 0, sand]) };
+            // (blue up to 0.45 is how far it is worn bare, and over it chippings)
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k] / 8.0), if self.roads.gravel[k] { 255 } else { 0 }, sand])
+            let worn = self.worn_square(k);
+            let Some(&edge) = self.roads.edge.get(k) else { return image::Rgba([0, 255, byte(worn * 0.45), sand]) };
+            let chippings = self.roads.gravel[k] && (edge < 1.5 || self.worn.is_empty());
+            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k] / 8.0), if chippings { 255 } else { byte(worn * 0.45) }, sand])
         })
+    }
+
+    /// How far a square of the map is worn bare, 0 to 1: by what a game says, and on the shoulders of roads, where any was
+    /// said.
+    fn worn_square(&self, k: usize) -> f32 {
+        let Some(&worn) = self.worn.get(k) else { return 0.0 };
+        let shoulder = self.roads.edge.get(k).map_or(0.0, |edge| 1.0 - (edge - 0.2) / 1.8);
+        (worn as f32 / 255.0).max(shoulder.clamp(0.0, 1.0))
+    }
+
+    /// The same of a place.
+    pub(crate) fn worn_at(&self, x: f32, z: f32) -> f32 {
+        let side = self.map_side();
+        let [i, j] = [x, z].map(|v| (v + side as f32 * 0.5).clamp(0.0, side as f32 - 1.0) as usize);
+        self.worn_square(j * side + i)
     }
 
     /// A way for a road from `from` to `to` that keeps to gentle ground, crosses as little water

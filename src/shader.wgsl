@@ -49,6 +49,9 @@ struct Frame {
     rim: vec4f,           // its light on edges
     caustic: vec4f,       // light dancing as under water: how strong, one over a patch's size, how fast, under what height
     gaze: vec4f,          // the way the camera looks; w is 1 when it has no perspective
+    cover: vec4f,         // what grows over a place's own ground (cover.wgsl): its colour, and how much there is
+    parch: vec4f,         // that where it is dry, and metres that its picture covers
+    tufts: vec4f,         // how far off the last of the grass stands
 }
 
 struct Limb {
@@ -249,7 +252,7 @@ fn placed(in: In) -> vec3f {
     let look = in.thing.y & 15u;
     if look == 3u {  // grass leans with the wind, more at the tip
         let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
-        world += vec3f(sway, 0.0, sway * 0.6);
+        world = tufted(world + vec3f(sway, 0.0, sway * 0.6), in.m3.xyz, in.wave.x);
     }
     if look == 7u {  // weed goes with the water: a wave runs up it
         let t = frame.sun.w * 0.8 + in.m3.x * 0.5 + in.m3.z * 0.35;
@@ -389,6 +392,9 @@ fn vs(in: In) -> Out {
     let look = in.thing.y & 15u;
     if look == 3u || look == 7u {
         out.thrown = bounced(out.pos, vec3f(0.0, 1.0, 0.0), normalize(frame.eye.xyz - out.pos));
+        if look == 3u && frame.cover.w > 0.0 {
+            out.color *= growth(in.m3.xz);
+        }
     } else if look == 4u {
         out.thrown = bounced(out.pos, normalize(out.normal), normalize(frame.eye.xyz - out.pos));
     }
@@ -1048,8 +1054,11 @@ fn fs_ground(in: Out) -> Targets {
     moss *= frame.moss_tint.rgb;
     // (a place's own pictures are of closer by)
     let grain = select(1.0, frame.across.y / 7.0, own);
+    var lies = vec3f(0.5, 0.5, 1.0);
     if own && !covered {
-        moss = earth(top);
+        let earthy = soil(top, worn_by(map.b));
+        moss = earthy.color;
+        lies = earthy.tilt;
     }
     // the picture from above is the one most stretched on a face, so it gives way first
     var w = pow(max(abs(base) - vec3f(0.0, 0.25, 0.0), vec3f(0.0)), vec3f(8.0));
@@ -1140,7 +1149,10 @@ fn fs_ground(in: Out) -> Targets {
     // moss, sand and snow lie on what is level enough, and are tilted from above
     var tilt = vec3f(0.5, 0.5, 1.0);
     if rocky < 1.0 && !covered {
-        tilt = bump(top, select(6.0, frame.across.x, own), 0);
+        tilt = lies;
+        if !own {
+            tilt = bump(top, 6.0, 0);
+        }
     }
     if rocky > 0.0 && !covered {
         tilt = mix(tilt, bump(top, 11.0 * grain, 1), rocky);

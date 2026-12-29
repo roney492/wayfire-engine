@@ -269,7 +269,10 @@ fn fs_cut_ground(in: CutOut) {
         textureSampleLevel(ground_color, smp, p / 8.0, 3, 8.0).rgb,
     );
     let broad = noise(p * 0.017);
-    let moss = frame.moss_tint.rgb * worn[0] * mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+    var moss = frame.moss_tint.rgb * worn[0] * mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
+    if frame.cover.w > 0.0 {
+        moss = mix(frame.moss_tint.rgb * worn[0], growth(p), grown(p, worn_by(map.b)));
+    }
     let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
     let sandy = select(1.0 - smoothstep(0.6, 1.8, in.pos.y + (noise(p * 0.07) - 0.5) * 1.8), map.a, frame.sand_tint.w > 0.5);
     var color = mix(mix(moss, worn[1] * 0.72 * frame.rock_tint.rgb, rocky), worn[2] * 0.72 * frame.sand_tint.rgb, sandy);

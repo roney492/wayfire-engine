@@ -478,6 +478,8 @@ pub enum Look {
     /// Drawn as nothing, but the water behind it is not either: laid over a boat's open top, it keeps the
     /// river out of what is lower than the river. For a batch. It casts no shadow, and `look` sees past it.
     Lid = 14,
+    /// The ground's own colours and relief, ragged towards where `uv.x` is 1: what [`World::add_verge`] makes.
+    Verge = 15,
 }
 
 impl Look {
@@ -518,7 +520,8 @@ pub struct Grass {
     /// Side of a square patch in metres, and how many patches out from the player are kept.
     pub cell: f32,
     pub radius: i32,
-    /// Where the tufts of one patch stand. Must give the same answer every time.
+    /// Where the tufts of one patch stand, in no order of where in it they do: from some way off only the first
+    /// of them are drawn. Must give the same answer every time.
     pub place: Box<dyn Fn(&World, i32, i32) -> Vec<Mat4>>,
     pub(crate) patches: BTreeMap<(i32, i32), Vec<Mat4>>,
 }
@@ -526,6 +529,12 @@ pub struct Grass {
 impl Grass {
     pub fn new(mesh: usize, cell: f32, radius: i32, place: impl Fn(&World, i32, i32) -> Vec<Mat4> + 'static) -> Grass {
         Grass { mesh, cell, radius, place: Box::new(place), patches: BTreeMap::new() }
+    }
+
+    /// How far off the last tufts stand: they are fewer from a third of that on. A little less than is grown, as the eye
+    /// is some way from the player.
+    pub(crate) fn reach(&self) -> f32 {
+        self.cell * self.radius as f32 - 3.0
     }
 }
 
@@ -542,6 +551,8 @@ pub struct Terrain {
     paint: Vec<[f32; 3]>,
     /// How much of each square metre is sand that was laid (shore.rs); none lets it lie by the water.
     pub(crate) sand: Vec<u8>,
+    /// How far each square metre is worn bare (cover.rs).
+    pub(crate) worn: Vec<u8>,
 }
 
 impl Terrain {
@@ -553,7 +564,7 @@ impl Terrain {
                 heights.push(height(i as f32 * cell - half, j as f32 * cell - half));
             }
         }
-        let mut terrain = Terrain { cells, cell, heights, steep: Vec::new(), roads: Default::default(), paint: Vec::new(), sand: Vec::new() };
+        let mut terrain = Terrain { cells, cell, heights, steep: Vec::new(), roads: Default::default(), paint: Vec::new(), sand: Vec::new(), worn: Vec::new() };
         terrain.weigh();
         terrain
     }
@@ -1111,6 +1122,10 @@ pub struct World {
     /// Counts the changes to what casts the far shadow.
     pub(crate) still: u64,
     pub grass: Option<Grass>,
+    /// What else grows in patches round the player, as the grass does: weeds, reeds, whatever has a mesh of its own.
+    pub undergrowth: Vec<Grass>,
+    /// What grows over the ground, where its pictures are of the place's own. None leaves it bare in the engine's own patches.
+    pub cover: Option<crate::Cover>,
     animators: Vec<Animator>,
     /// Moss, rock, sand and snow colour pictures for the ground, and their normal maps.
     pub textures: Option<[PathBuf; 4]>,
@@ -2812,7 +2827,9 @@ impl World {
             self.wade();
             self.look_about();
         }
-        self.grow_grass();
+        let grass = self.grass.take().map(|grass| self.grown(grass));
+        self.grass = grass;
+        self.undergrowth = std::mem::take(&mut self.undergrowth).into_iter().map(|grass| self.grown(grass)).collect();
         let mut animators = std::mem::take(&mut self.animators);
         for animate in &mut animators {
             animate(self);
@@ -2899,9 +2916,9 @@ impl World {
         self.pressed = pressed;
     }
 
-    fn grow_grass(&mut self) {
-        let Some(at) = self.player_motion().map(|m| m.feet) else { return };
-        let Some(mut grass) = self.grass.take() else { return };
+    /// Grass with the patches it is to have where the player is now.
+    fn grown(&self, mut grass: Grass) -> Grass {
+        let Some(at) = self.player_motion().map(|m| m.feet) else { return grass };
         let (cx, cz) = ((at.x / grass.cell).floor() as i32, (at.z / grass.cell).floor() as i32);
         let r = grass.radius;
         grass.patches.retain(|&(x, z), _| (x - cx).abs() <= r && (z - cz).abs() <= r);
@@ -2914,7 +2931,7 @@ impl World {
                 }
             }
         }
-        self.grass = Some(grass);
+        grass
     }
 
     fn walk(&mut self, input: &Input) {

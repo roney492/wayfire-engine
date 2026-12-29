@@ -65,7 +65,7 @@ fn hash(x: f32, y: f32) -> f32 {
     (x ^ y).wrapping_mul(1_597_334_673) as f32 / 4_294_967_295.0
 }
 
-fn noise(p: Vec2) -> f32 {
+pub(crate) fn noise(p: Vec2) -> f32 {
     let i = p.floor();
     let f = p - i;
     let f = f * f * (3.0 - 2.0 * f);

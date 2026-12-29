@@ -7,6 +7,8 @@ mod again;
 mod alight;
 mod shore;
 pub use shore::Shore;
+mod cover;
+pub use cover::Cover;
 mod android;
 mod assets;
 mod bench;

@@ -1,0 +1,120 @@
+// ---- what grows over a place's own ground (cover.rs, which has some of the same sums in Rust: change both) ----
+// Nothing of it shows where `frame.cover.w` is 0.
+
+struct Soil {
+    color: vec3f,
+    tilt: vec3f,
+}
+
+// How much of the ground at `p` is grown over, 0 to 1, where it is worn bare so far.
+fn grown(p: vec2f, worn: f32) -> f32 {
+    let lie = noise(p * 0.037 + 40.0) * 0.5 + noise(p * 0.16) * 0.3 + noise(p * 0.9) * 0.2;
+    return clamp((lie - 0.5) * 2.6 + frame.cover.w * 2.0 - 0.5 - worn * 1.5, 0.0, 1.0);
+}
+
+// How dry what grows there is, 0 to 1.
+fn parched(p: vec2f) -> f32 {
+    return smoothstep(0.4, 0.78, noise(p * 0.0113 + 9.0) * 0.5 + noise(p * 0.071 + 3.0) * 0.35 + noise(p * 0.43) * 0.15);
+}
+
+// The colour of what grows there: some of it is deeper than the rest.
+fn growth(p: vec2f) -> vec3f {
+    let deep = noise(p * 0.027 + 71.0) * 0.6 + noise(p * 0.23 + 5.0) * 0.4;
+    return mix(frame.cover.rgb, frame.parch.rgb, parched(p)) * mix(vec3f(1.22, 1.14, 1.2), vec3f(0.72, 0.8, 0.74), smoothstep(0.25, 0.75, deep));
+}
+
+// Earth with turf over it. Where the two meet it is the higher that shows: stones stand out of thin turf, and
+// blades lie over the earth.
+fn overgrown(s: Spot, worn: f32) -> Soil {
+    let k = patch_of(s.at);
+    let much = grown(s.at, worn);
+    let flat = vec3f(0.5, 0.5, 1.0);
+    var bare = Soil(vec3f(0.0), flat);
+    var turf = Soil(vec3f(0.0), flat);
+    if much < 0.99 {
+        bare = Soil(patched(s, k, frame.across.x, 0), patched_bump(s, k, frame.across.x, 0));
+    }
+    if much > 0.01 {
+        turf = Soil(patched(s, k, frame.parch.w, 4) * 4.0, patched_bump(s, k, frame.parch.w, 4));
+    }
+    let heights = dot(turf.color, vec3f(0.33)) - 1.0 - (dot(bare.color, vec3f(0.33)) / 0.068 - 1.0) * 0.6;
+    let over = (much - 0.5) * 2.4 + clamp(heights, -0.9, 0.9);
+    let turfed = smoothstep(-0.22, 0.22, over);
+    // red and damp in places, and trodden to a pale dust in others
+    let dusty = clamp(noise(s.at * 0.13 + 23.0) * 0.8 + worn * 0.45 - 0.25, 0.0, 1.0);
+    var earth = bare.color * frame.moss_tint.rgb * mix(0.8, 1.12, noise(s.at * 0.37 + 3.0));
+    earth = mix(earth, vec3f(dot(earth, vec3f(0.6, 0.3, 0.1))) * vec3f(1.5, 0.98, 0.62) * 1.12, dusty * 0.55);
+    // in the shade of what stands beside it
+    earth *= 1.0 - 0.45 * smoothstep(-0.9, 0.1, over);
+    // tufts too far off to be drawn are lighter and darker still
+    let clumps = 0.7 + 0.6 * (noise(s.at * 0.62 + 11.0) * 0.55 + noise(s.at * 1.9) * 0.45);
+    return Soil(mix(earth, turf.color * growth(s.at) * clumps, turfed), mix(bare.tilt, turf.tilt, turfed));
+}
+
+// The ground of wherever this is, as it lies on what is level.
+fn soil(s: Spot, worn: f32) -> Soil {
+    if frame.cover.w > 0.0 {
+        return overgrown(s, worn);
+    }
+    if frame.across.x > 0.0 {
+        return Soil(earth(s), bump(s, frame.across.x, 0));
+    }
+    let broad = smoothstep(0.25, 0.75, noise(s.at * 0.017));
+    return Soil(mix(layer(s, 6.0, 0), layer(s, 37.0, 0), 0.45) * mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), broad) * frame.moss_tint.rgb, bump(s, 6.0, 0));
+}
+
+// How far the ground is worn bare, of what the map has in blue: over half of it is a road of chippings.
+fn worn_by(blue: f32) -> f32 {
+    return saturate(blue / 0.45);
+}
+
+// ---- tufts ----
+
+// The share of the tufts that stand so far from the eye.
+fn tufts_left(far: f32) -> f32 {
+    let reach = frame.tufts.x;
+    return (1.0 - 0.55 * smoothstep(0.3, 0.8, far / reach)) * (1.0 - smoothstep(0.8, 1.0, far / reach));
+}
+
+// A blade's corner of a tuft that stands at `root`: `own` is which of the tufts it is, 0 to 1. Those that are left out
+// from there on go into the ground, and the rest are the wider for it.
+fn tufted(corner: vec3f, root: vec3f, own: f32) -> vec3f {
+    if frame.tufts.x <= 0.0 {
+        return corner;
+    }
+    let left = tufts_left(distance(root.xz, frame.eye.xz));
+    let stands = smoothstep(0.0, 0.12, left - own);
+    let off = corner - root;
+    return root + vec3f(off.x, off.y, off.z) * stands * vec3f(1.0 + 0.7 * (1.0 - left), 1.0, 1.0 + 0.7 * (1.0 - left));
+}
+
+// ---- the ragged edge of the ground over what lies on it ----
+
+// A strip of `World::add_verge`: `uv.x` is 0 where all of it is ground and 1 where none is.
+@fragment
+fn fs_verge(in: Out) -> Targets {
+    let up = normalize(in.normal);
+    let p = in.pos.xz + in.pos.y * vec2f(1.3, -0.8) * (1.0 - up.y);
+    let ragged = noise(p * 0.8 + 3.0) * 0.4 + noise(p * 3.1) * 0.35 + noise(p * 13.0) * 0.25;
+    let much = 1.0 - in.uv.x * 1.35 + (ragged - 0.5) * 1.5 + (noise(p * 47.0) - 0.5) * 0.35;
+    let cover = clamp((much - 0.5) / max(fwidth(much), 0.0001) + 0.5, 0.0, 1.0);
+    let map = textureSample(ground_map, smp, in.pos.xz / vec2f(textureDimensions(ground_map)) + 0.5);
+    let top = Spot(p, dpdx(p), dpdy(p));
+    if cover <= 0.0 {
+        discard;
+    }
+    let lies = soil(top, max(worn_by(map.b), 0.55));
+    let tilt = lies.tilt * 2.0 - 1.0;
+    let tangent = normalize(vec3f(1.0, 0.0, 0.0) - up * up.x + vec3f(0.0, 0.0, 0.0001));
+    let normal = normalize(tangent * tilt.x + cross(tangent, up) * tilt.y + up * max(tilt.z, 0.2));
+    // thinner towards its end, where what it lies on shows through as dust does
+    var albedo = lies.color * in.color.r * mix(1.0, 1.25, in.uv.x);
+    let open = open_above(in.pos, up);
+    let wet = frame.weather.y * open;
+    albedo = mix(albedo * (1.0 - 0.4 * wet), SNOW, settled(frame.haze.w, p, up.y) * open * step(0.001, frame.haze.w));
+    let shown = toned(lit(albedo, normal, in.pos, 0.0, vec3f(0.0), MATTE));
+    var out: Targets;
+    out.color = vec4f(hazed(drowned(shown, in.pos), in.pos), cover);
+    out.id = in.thing.x;
+    return out;
+}

@@ -146,6 +146,8 @@ struct Uniforms {
     rim: [f32; 4],
     caustic: [f32; 4],
     gaze: [f32; 4],
+    /// What grows over the ground, as `World::cover_told` gives it.
+    cover: [[f32; 4]; 3],
 }
 
 const PER_VERTEX: [wgpu::VertexAttribute; 5] =
@@ -168,7 +170,7 @@ fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 
 /// The shader of a scene, for so many samples to a pixel.
 fn scene_code(samples: u32) -> String {
-    let mut code = concat!(include_str!("shader.wgsl"), include_str!("strands.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("render/bounce.wgsl")).to_string();
+    let mut code = concat!(include_str!("shader.wgsl"), include_str!("strands.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("cover.wgsl"), include_str!("render/bounce.wgsl")).to_string();
     if samples == 1 {
         // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
         code = code.replace("if cover <= 0.0 ", "if cover < 0.5 ");
@@ -245,6 +247,7 @@ pub(crate) struct Sampled {
     /// What they are built of: it is another for one sample (`scene_shader`).
     shader: wgpu::ShaderModule,
     ground: wgpu::RenderPipeline,
+    verge: wgpu::RenderPipeline,
     mesh: wgpu::RenderPipeline,
     sky: wgpu::RenderPipeline,
     solid: wgpu::RenderPipeline,
@@ -349,6 +352,7 @@ impl Forge<'_> {
         Sampled {
             shader: self.shader.clone(),
             ground: scene("vs", "fs_ground", buffers, colour, true, less, false),
+            verge: scene("vs", "fs_verge", buffers, colour, true, less, true),
             mesh: scene("vs", "fs_mesh", buffers, colour, true, less, true),
             sky: scene("vs_sky", "fs_sky", &[], colour, false, always, false),
             solid: scene("vs", "fs_solid", buffers, colour, true, less, false),
@@ -566,6 +570,8 @@ struct Run {
     sheer: Option<f32>,
     /// No light falls on it.
     unlit: bool,
+    /// The ragged edge of the ground.
+    verge: bool,
     /// Nothing of it is grass, worn or bent out of a way: by a game's own light, `fs_own` draws it.
     lean: bool,
 }
@@ -714,6 +720,7 @@ pub struct Renderer {
     pub(crate) queue: wgpu::Queue,
     pub(crate) format: wgpu::TextureFormat,
     ground_pipeline: wgpu::RenderPipeline,
+    verge_pipeline: wgpu::RenderPipeline,
     mesh_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
     smoke_pipeline: wgpu::RenderPipeline,
@@ -1326,6 +1333,7 @@ impl Renderer {
         let Sampled {
             shader,
             ground: ground_pipeline,
+            verge: verge_pipeline,
             mesh: mesh_pipeline,
             sky: sky_pipeline,
             solid,
@@ -1405,6 +1413,7 @@ impl Renderer {
             queue,
             format,
             ground_pipeline,
+            verge_pipeline,
             mesh_pipeline,
             glass_pipeline,
             smoke_pipeline,
@@ -1536,8 +1545,12 @@ impl Renderer {
             pack::Kind::Colour,
             self.blocks,
         );
+        let turf = world.cover.map(|_| crate::cover::turf_packed(world.textures.is_some(), self.blocks));
+        let [turf, turfs_relief] = turf.map_or([None, None], |t| t.map(Some));
+        let colours: Vec<Packed> = colours.into_iter().chain(turf).collect();
         let colours = texture(&self.device, &self.queue, &colours, true, array);
         let normals = ground_pictures(world.normals.as_ref(), [[128, 128, 255]; 4], pack::Kind::Relief, self.blocks);
+        let normals: Vec<Packed> = normals.into_iter().chain(turfs_relief).collect();
         let normals = texture(&self.device, &self.queue, &normals, false, array);
         let (sky, daylight) = sky_picture(world.sky.as_deref());
         let sky = match self.blocks {
@@ -1770,7 +1783,7 @@ impl Renderer {
         };
         let lone = world.light.is_some();
         let run = |mesh: usize, ground: bool, from: u32, to: usize, bends: bool, lean: bool| Run {
-            mesh, from, to: to as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, lean,
+            mesh, from, to: to as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, verge: false, lean,
         };
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
@@ -2012,6 +2025,7 @@ impl Renderer {
                 push(&mut visible, mesh, false, found);
                 visible.last_mut().expect("just pushed").sheer = batch.look.sheer().then_some(far_off);
                 visible.last_mut().expect("just pushed").unlit = batch.look == Look::Unlit;
+                visible.last_mut().expect("just pushed").verge = batch.look == Look::Verge;
                 visible.last_mut().expect("just pushed").glass = batch.look.clear() && batch.look != Look::Lid;
                 visible.last_mut().expect("just pushed").lid = batch.look == Look::Lid;
                 visible.last_mut().expect("just pushed").water = batch.look == Look::Water;
@@ -2026,25 +2040,33 @@ impl Renderer {
                 push(square, batch.levels[level].0, false, found);
             }
         }
-        if let Some(grass) = &world.grass {
+        let mut opens = Vec::new();
+        for grass in world.grass.iter().chain(&world.undergrowth) {
             let id = world.things.len() + 1 + world.batches.len();
             // (the few tufts by somebody are drawn apart: the rest keep the quick way of what bends
             // for nobody. Low, grass stands still.)
             let (mut found, mut beside, mut open) = (Vec::new(), Vec::new(), Vec::new());
             let bends = !low && world.gives_way("grass", Look::Grass);
+            let reach = grass.reach();
             for (&(x, z), tufts) in &grass.patches {
                 let (x, z) = ((x as f32 + 0.5) * grass.cell, (z as f32 + 0.5) * grass.cell);
                 let middle = Vec3::new(x, world.height_at(x, z).unwrap_or(0.0), z);
                 if seen(&frustum, middle, grass.cell * 1.5) {
+                    // (what of it is left at its nearest corner; which one each is of them all is told, so that the
+                    // card takes the rest away little by little)
+                    let nearest = (middle.with_y(0.0).distance(eye.with_y(0.0)) - grass.cell * 0.71).max(0.0);
+                    let (count, tufts) = (tufts.len() as f32, &tufts[..(crate::cover::left(nearest, reach) * tufts.len() as f32).ceil() as usize]);
                     // (most of it is by nobody, and is not asked about tuft by tuft)
                     if !bends || !beside_people(bodies, middle, grass.cell * 1.5 + 0.6) {
-                        open.push(tufts);
+                        open.push((count, tufts));
                         continue;
                     }
                     let near = |m: Mat4| beside_people(bodies, m.w_axis.truncate(), 0.6);
-                    for &m in tufts {
+                    for (k, &m) in tufts.iter().enumerate() {
                         let near = near(m);
-                        if near { &mut beside } else { &mut found }.push(instance(m, id, Look::Grass, near));
+                        let mut one = instance(m, id, Look::Grass, near);
+                        one.wave[0] = k as f32 / count;
+                        if near { &mut beside } else { &mut found }.push(one);
                     }
                 }
             }
@@ -2056,11 +2078,16 @@ impl Renderer {
             if let Some(run) = visible.last_mut().filter(|_| any) {
                 run.bends = false;
             }
+            opens.push((grass.mesh, id, open));
+        }
+        for (mesh, id, open) in opens {
             // (and straight into the list: it is most of what there is)
             let from = all.len() as u32;
-            all.extend(open.into_iter().flatten().map(|&m| instance(m, id, Look::Grass, false)));
+            for (count, tufts) in open {
+                all.extend(tufts.iter().enumerate().map(|(k, &m)| Instance { wave: [k as f32 / count, 0.0, 0.0, 0.0], ..instance(m, id, Look::Grass, false) }));
+            }
             if all.len() as u32 > from {
-                visible.push(run(grass.mesh, false, from, all.len(), false, lone && !matches!(Look::Grass as u32, 3 | 7)));
+                visible.push(run(mesh, false, from, all.len(), false, lone && !matches!(Look::Grass as u32, 3 | 7)));
             }
         }
         (all, visible, casters, bones, shown)
@@ -2245,6 +2272,7 @@ impl Renderer {
             rim: lights(|l| l.rim),
             caustic: own.map_or([0.0; 4], |l| [l.caustics.max(0.0), 1.0 / l.caustics_size.max(1e-6), l.caustics_speed, l.caustics_below]),
             gaze: (target - eye).normalize_or(Vec3::Z).extend(f32::from(u8::from(world.camera.ortho.is_some()))).to_array(),
+            cover: world.cover_told(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
@@ -2409,6 +2437,7 @@ impl Renderer {
             };
             for run in solid(false).chain(solid(true)) {
                 pass.set_pipeline(match (lean(run), run.ground, run.skinned) {
+                    _ if run.verge => &self.verge_pipeline,
                     (_, true, _) => &self.ground_pipeline,
                     (Some(own), ..) => own,
                     (_, false, true) => &self.skinned_pipelines[0],
@@ -2559,6 +2588,7 @@ impl Renderer {
     /// game's text and pictures, the shadows. So nothing is read and sent to the card again.
     pub(crate) fn resample(&mut self, made: Sampled, samples: u32) {
         self.ground_pipeline = made.ground;
+        self.verge_pipeline = made.verge;
         self.mesh_pipeline = made.mesh;
         self.sky_pipeline = made.sky;
         self.solid_pipelines[0] = made.solid;
@@ -2935,7 +2965,7 @@ mod tests {
             let entry = |name: &str| &module.entry_points.iter().find(|e| e.name == name).expect(name).function;
             let from = |vs: &'static str, all: &[&'static str]| all.iter().map(|&fs| (vs, fs)).collect::<Vec<_>>();
             let pairs = [
-                from("vs", &["fs_ground", "fs_mesh", "fs_solid", "fs_glass", "fs_unlit", "fs_unlit_solid", "fs_own", "fs_own_solid"]),
+                from("vs", &["fs_ground", "fs_verge", "fs_mesh", "fs_solid", "fs_glass", "fs_unlit", "fs_unlit_solid", "fs_own", "fs_own_solid"]),
                 from("vs_skinned", &["fs_skinned", "fs_own", "fs_own_solid"]),
                 from("vs_strand", &["fs_strand"]),
                 from("vs_water", &["fs_water"]),

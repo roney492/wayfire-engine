@@ -212,6 +212,9 @@ pub struct Throng {
     /// How many of them there are on high graphics, and what share of those on low.
     pub most: usize,
     pub low: f32,
+    /// Past so many metres from the camera none of them is there at all: for those who are only seen indoors.
+    pub within: f32,
+    name: String,
     told: Told,
     pastimes: Vec<Pastime>,
     /// Which of those is somebody's.
@@ -251,12 +254,27 @@ impl Throng {
     /// Lighter copies are made here of every mesh that is given.
     pub fn new(world: &mut World, builds: Vec<Passer>, most: usize) -> Throng {
         builds.iter().for_each(|b| world.thin_far_off(b.mesh));
-        Throng { builds, ones: Vec::new(), most, low: 0.4, told: Told::default(), pastimes: Vec::new(), taken: Vec::new(), met: Vec::new(), seed: 1 }
+        Throng { builds, ones: Vec::new(), most, low: 0.4, within: f32::MAX, name: "passer".into(), told: Told::default(), pastimes: Vec::new(), taken: Vec::new(), met: Vec::new(), seed: 1 }
+    }
+
+    /// What they are called, with a number after it, where a world has more than one throng. Say it before the first.
+    pub fn called(mut self, name: &str) -> Throng {
+        self.name = name.into();
+        self
+    }
+
+    /// One who stays turns to `yaw` and does `doing` from now on: to somebody who speaks to them, and back.
+    pub fn attend(&mut self, who: usize, yaw: f32, doing: usize) {
+        let Some(one) = self.ones.get_mut(who).filter(|o| matches!(o.errand, Errand::Stay { .. })) else { return };
+        one.yaw = yaw;
+        if one.doing != doing && self.builds[one.build].rounds.len() > doing {
+            (one.doing, one.come) = (doing, 0.0);
+        }
     }
 
     /// One more of them. Those added first are the ones there are when there are few.
     pub fn add(&mut self, world: &mut World, build: usize, errand: Errand) {
-        let name = format!("passer{}", self.ones.len());
+        let name = format!("{}{}", self.name, self.ones.len());
         let (mut miles, mut along) = (Vec::new(), 0.0);
         let doing;
         let (mut at, mut yaw) = (Vec3::ZERO, 0.0);
@@ -501,6 +519,10 @@ impl Throng {
             }
             let off = one.at - eye;
             let far = off.length();
+            if far > self.within {
+                one.leave(world);
+                continue;
+            }
             // (their shadows may be seen when they are not)
             let seen = far < PACES[0].0 || off.dot(look) > far * 0.3;
             let every = if seen { PACES.iter().find(|p| far < p.0).map_or(1, |p| p.1) } else { UNSEEN };
@@ -548,7 +570,8 @@ impl Throng {
         self.told.shown = wanted;
         self.told.solid = self.ones.iter().filter(|o| o.body.is_some()).count();
         for (what, much) in [("shown", self.told.shown), ("solid", self.told.solid), ("posed", self.told.posed)] {
-            world.report(&format!("throng.{what}"), much as f32);
+            let of = if self.name == "passer" { "throng" } else { &self.name };
+            world.report(&format!("{of}.{what}"), much as f32);
         }
     }
 }
@@ -854,7 +877,7 @@ impl One {
     /// Not there any more, for now.
     fn leave(&mut self, world: &mut World) {
         self.give_way(world);
-        if let Some(i) = self.find(world) {
+        if let Some(i) = self.find(world).filter(|&i| !world.things[i].hidden) {
             (world.things[i].hidden, world.things[i].moved) = (true, true);
         }
     }

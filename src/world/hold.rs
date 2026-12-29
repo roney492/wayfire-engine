@@ -15,6 +15,8 @@ const ARM: f32 = 1.0;
 /// has to be clear of their own capsule.
 const NEAR: f32 = 0.25;
 const AWAY: f32 = 0.37;
+/// And of what they push on its wheels, at the length of their arms.
+const PUSHED: f32 = 0.4;
 /// Seconds to lift a thing, to set it down, and to swing back and let fly.
 const LIFT: f32 = 0.45;
 const LOWER: f32 = 0.45;
@@ -44,6 +46,8 @@ pub(crate) struct Hands {
     /// The one-handed tools, by name, and the dents they have left.
     pub(super) tools: BTreeMap<String, wield::Grip>,
     pub(super) dents: Vec<(Option<RigidBodyHandle>, Pose)>,
+    /// What stands on wheels, and where two hands go on it.
+    wheeled: BTreeMap<String, [(Vec3, Vec3); 2]>,
 }
 
 impl Hands {
@@ -103,6 +107,8 @@ pub(super) struct Held {
     turn: f32,
     grips: [(Vec3, Vec3); 2],
     mass: f32,
+    /// It is pushed along the ground.
+    rolls: bool,
     /// The way the holder faced when the load was last clear.
     face: f32,
 }
@@ -150,13 +156,16 @@ impl Held {
 
     /// How high over the holder's feet its middle is carried: at the waist, under the chin.
     fn high(&self) -> f32 {
+        if self.rolls {
+            return self.half.y + 0.012;
+        }
         1.05f32.min(1.5 - self.half.y).max(0.5 + self.half.y)
     }
 
     /// Where it is carried by one at `feet` facing `face`.
     fn carried(&self, feet: Vec3, face: f32) -> Pose {
         match self.kind {
-            Kind::Both => self.at(feet, face, NEAR, self.high()),
+            Kind::Both => self.at(feet, face, if self.rolls { PUSHED } else { NEAR }, self.high()),
             Kind::Hand(grip) => grip.at_rest(feet, face),
             Kind::Ladder(long) => ladder::carried(long, feet, face),
         }
@@ -225,6 +234,14 @@ impl World {
     /// more than 1.6 m across.
     pub fn can_pick_up(&mut self, name: &str) {
         self.hands.takes.insert(name.into());
+    }
+
+    /// Let the thing of this name be pushed along: picked up it stays on the ground, as a trolley or a pram does,
+    /// ahead of whoever has it. In its own frame it goes to +Z, and `handle` is where the left and the right hand go
+    /// on it, each a point and the way out of it there. It is not thrown.
+    pub fn can_push(&mut self, name: &str, handle: [(Vec3, Vec3); 2]) {
+        self.hands.wheeled.insert(name.into(), handle);
+        self.can_pick_up(name);
     }
 
     /// The name of what `who` holds, from the moment they take hold of it until they let go.
@@ -342,8 +359,10 @@ impl World {
         let nose = from.rotation * Vec3::Z;
         let nose = if nose.y.abs() < 0.9 { nose } else { from.rotation * Vec3::X };
         let quarter = std::f32::consts::FRAC_PI_2;
-        let turn = ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter;
-        let grips = grips_on(&self.meshes[mesh], local, middle, half, turn);
+        let wheeled = self.hands.wheeled.get(name).copied();
+        // (what has a handle is held by that)
+        let turn = if wheeled.is_some() { 0.0 } else { ((nose.x.atan2(nose.z) - face) / quarter).round() * quarter };
+        let grips = wheeled.unwrap_or_else(|| grips_on(&self.meshes[mesh], local, middle, half, turn));
         let mass = self.physics.bodies[body].mass();
         let kind = match (self.ladders.long.get(name), self.hands.tools.get(name)) {
             (Some(&long), _) => Kind::Ladder(long),
@@ -374,7 +393,7 @@ impl World {
             self.walkers[i].facing = facing + turn;
         }
         let face = self.walker(who).map_or(face, |w| w.facing);
-        let held = Held { who: who.into(), name: name.into(), body, doing, kind, from, middle, half, turn, grips, mass, face };
+        let held = Held { who: who.into(), name: name.into(), body, doing, kind, from, middle, half, turn, grips, mass, rolls: wheeled.is_some(), face };
         self.hands.held.push(held);
         true
     }
@@ -509,7 +528,7 @@ impl World {
     /// hands are not ready.
     pub fn throw_held(&mut self, who: &str) -> bool {
         let (yaw, pitch, energy) = (self.camera.yaw, self.camera.pitch, self.throw_energy);
-        let ready = |h: &&mut Held| h.who == who && matches!(h.doing, Doing::Carry) && !matches!(h.kind, Kind::Ladder(_));
+        let ready = |h: &&mut Held| h.who == who && matches!(h.doing, Doing::Carry) && !matches!(h.kind, Kind::Ladder(_)) && !h.rolls;
         let Some(h) = self.hands.held.iter_mut().find(ready) else {
             return false;
         };
@@ -897,6 +916,21 @@ mod tests {
             forward 120\nexpect z > 1.5\nexpect crate.z > 2\nturn 90\nforward 60\nwait 5\nKeyF 1\nwait 90\n\
             expect holding 0\nexpect crate.y < 0.3\nexpect crate.tilt < 3\nexpect crate.x < -1.2\nexpect warnings 0";
         assert_eq!(run_script(yard(), script), 0);
+    }
+
+    #[test]
+    fn a_thing_on_wheels_is_pushed_along_the_ground_and_stops_at_a_wall() {
+        let mut world = yard();
+        world.remove_thing("crate");
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(0.3, 0.5, 0.5), [0.5; 3]));
+        world.add_prop("trolley", mesh, Vec3::new(0.0, 0.5, 1.0), ColliderBuilder::cuboid(0.3, 0.5, 0.5).mass(18.0));
+        let hand = |x: f32| (Vec3::new(x, 0.45, -0.5), Vec3::NEG_Z);
+        world.can_push("trolley", [hand(0.2), hand(-0.2)]);
+        world.add_solid("wall", SharedShape::cuboid(4.0, 1.5, 0.1), Pose::from_translation(Vec3::new(0.0, 1.5, 6.0)));
+        let script = "wait 60\nKeyF 1\nwait 45\nexpect holding 1\nexpect trolley.y < 0.53\nexpect trolley.y > 0.49\n\
+            forward 90\nexpect trolley.z > 2\nexpect trolley.y < 0.53\nexpect trolley.tilt < 1\nMouseLeft 1\nwait 40\nexpect holding 1\n\
+            forward 400\nexpect trolley.z < 5.45\nexpect trolley.z > 5\nexpect clips 0\nKeyF 1\nwait 90\nexpect holding 0\nexpect trolley.y < 0.56";
+        assert_eq!(run_script(world, script), 0);
     }
 
     #[test]

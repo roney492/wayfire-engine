@@ -360,6 +360,7 @@ const WATCHED: [(KeyCode, i32); 12] = [
 unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
     fn keybd_event(key: u8, scan: u8, flags: u32, extra: usize);
+    fn DisableProcessWindowsGhosting();
 }
 
 /// A keyboard that drops off the machine never says its keys came up, and Windows goes on having
@@ -716,7 +717,11 @@ impl App {
             let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
             window.set_window_icon(icon(32));
             #[cfg(windows)]
-            winit::platform::windows::WindowExtWindows::set_taskbar_icon(&*window, icon(48));
+            {
+                winit::platform::windows::WindowExtWindows::set_taskbar_icon(&*window, icon(48));
+                // the icons just replaced are destroyed, and the class still had them
+                class_icons(&window);
+            }
             // what the window became while the splash had it
             let now = window.inner_size();
             if (now.width, now.height) != size && now.width > 0 && now.height > 0 {
@@ -804,6 +809,8 @@ impl ApplicationHandler for App {
         #[cfg(windows)]
         let attributes = winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon(48));
         let window = Arc::new(events.create_window(attributes).expect("cannot open a window"));
+        #[cfg(windows)]
+        class_icons(&window);
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).expect("cannot draw to the window");
         let card = Card::open(&instance, Some(&surface)).unwrap_or_else(|e| {
@@ -1007,6 +1014,16 @@ impl ApplicationHandler for App {
 }
 
 pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
+    // The world is made on the window's own thread, which answers nothing meanwhile: without this,
+    // Windows whites the splash out after 5 s and calls the game "Not Responding", though the splash
+    // is moving on a thread of its own.
+    // ponytail: the window still takes no clicks until it has loaded; making the world on another
+    // thread would give it those, and needs `World` to be `Send`
+    // SAFETY: takes nothing and returns nothing
+    #[cfg(windows)]
+    unsafe {
+        DisableProcessWindowsGhosting()
+    };
     #[allow(unused_mut)]
     let mut events = EventLoop::builder();
     // Alt and a letter would ring the system's bell: no window of ours has a menu to take it
@@ -1083,6 +1100,33 @@ fn unseen(front: Front, build: Box<dyn FnOnce() -> World>, frames: u32) -> Resul
     app.splash_up(None, Target::Unseen(unseen), card, config);
     app.begin(build);
     Ok(app)
+}
+
+/// Give the window's class the window's own icons. While the world is being made the window answers
+/// nobody, so a taskbar that asks it for its icon takes the class's, and one that has none gets the
+/// system's blank.
+#[cfg(windows)]
+fn class_icons(window: &Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn SendMessageW(window: isize, message: u32, w: usize, l: isize) -> isize;
+        fn SetClassLongPtrW(window: isize, place: i32, value: isize) -> usize;
+    }
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+    let window = handle.hwnd.get();
+    // WM_GETICON's small and big, and where the class keeps each
+    for (size, place) in [(0, -34), (1, -14)] {
+        // SAFETY: a window of ours, asked on its own thread; its icon lives as long as the window
+        // holds it, and this is called again when the window is given another
+        unsafe {
+            let icon = SendMessageW(window, 0x7F, size, 0);
+            if icon != 0 {
+                SetClassLongPtrW(window, place, icon);
+            }
+        }
+    }
 }
 
 /// Give the game a taskbar button of its own, which shows its window's icon: by the program's path

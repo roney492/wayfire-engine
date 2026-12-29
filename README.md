@@ -472,6 +472,8 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `damage_car("car", at, speed)`, `repair_car("car")` | dent it where it is struck, and mend it |
 | `terrain.lay_road(&Road::dirt(points), water)`, `Road::gravel(points)` | before `set_terrain`: a road levelled into the ground so a car runs smoothly, painted as ruts or gravel, bridged over water, free of grass; a car grips it better |
 | `terrain.lay_roads(&streets, water)` | the same for the streets of a town, all at once: where they meet, cross or run side by side the ground they share is at one height, and each comes to it bit by bit |
+| `world.cover = Some(Cover { much: 0.8, ..Cover::default() })`, `world.wear(corners, how_much)`, `world.grown_at(x, z)` | turf over a place's own earth (`Shore::across`), blended by which of the two is higher, its colour changing over metres and over fields; worn bare in yards and on paths as a function says, and asked of when something is planted. Tufts of `world.grass` and `world.undergrowth` take its colour and thin out with distance |
+| `world.add_verge(&strips, reach)` | the ground's own ragged edge over paving and against the foot of walls |
 | `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `set_hidden`, `room_at` | hold a loose thing, let things through one, move only what is drawn, stop drawing one that keeps its pose, ask if someone fits |

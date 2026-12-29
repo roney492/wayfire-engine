@@ -1414,6 +1414,9 @@ impl World {
             ));
             mesh.material = None;
         }
+        // (one made a corner at a time has room for as many again, and is kept as long as the world is)
+        mesh.vertices.shrink_to_fit();
+        mesh.indices.shrink_to_fit();
         self.meshes.push(mesh);
         self.meshes.len() - 1
     }
@@ -1815,7 +1818,8 @@ impl World {
     }
 
     /// Gives the batch's number, by which `set_instance` changes a copy in it.
-    pub fn add_batch(&mut self, batch: Batch) -> usize {
+    pub fn add_batch(&mut self, mut batch: Batch) -> usize {
+        batch.instances.shrink_to_fit();
         self.batches.push(batch);
         self.still += 1;
         self.batches.len() - 1

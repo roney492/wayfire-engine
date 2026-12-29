@@ -95,7 +95,7 @@ fn tufted(corner: vec3f, root: vec3f, own: f32) -> vec3f {
 @fragment
 fn fs_verge(in: Out) -> Targets {
     let up = normalize(in.normal);
-    let p = in.pos.xz + in.pos.y * vec2f(1.3, -0.8) * (1.0 - up.y);
+    let p = in.pos.xz;
     let ragged = noise(p * 0.8 + 3.0) * 0.4 + noise(p * 3.1) * 0.35 + noise(p * 13.0) * 0.25;
     let much = 1.0 - in.uv.x * 1.35 + (ragged - 0.5) * 1.5 + (noise(p * 47.0) - 0.5) * 0.35;
     let cover = clamp((much - 0.5) / max(fwidth(much), 0.0001) + 0.5, 0.0, 1.0);
@@ -119,6 +119,15 @@ fn fs_verge(in: Out) -> Targets {
     out.color = vec4f(hazed(drowned(shown, in.pos), in.pos), cover);
     out.id = in.thing.x;
     return out;
+}
+
+// The sand of a beach where the map has so much of it: over turf it runs out in drifts among the tufts.
+fn drifted(p: vec2f, much: f32) -> f32 {
+    if frame.cover.w <= 0.0 {
+        return smoothstep(0.25, 0.75, much);
+    }
+    let ragged = (noise(p * 0.8 + 13.0) - 0.5) * 0.35 + (noise(p * 3.7) - 0.5) * 0.3 + (noise(p * 17.0) - 0.5) * 0.25;
+    return smoothstep(0.4, 0.62, much + ragged * smoothstep(0.02, 0.2, much) * smoothstep(0.02, 0.2, 1.0 - much));
 }
 
 // How far up the ground faces, for what lies on it: sand and turf on what is level enough, and rock elsewhere. `up` is

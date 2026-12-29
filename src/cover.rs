@@ -76,15 +76,23 @@ impl World {
     /// the edge, it is whole; from there it is ragged, and gone at the third. On a slope it is bare earth. They are
     /// drawn up to `reach` metres off, and are nothing to walk into.
     pub fn add_verge(&mut self, strips: &[[Vec<Vec3>; 3]], reach: f32) {
-        // by squares of ground, so that those out of sight are left out
-        const SIDE: f32 = 64.0;
+        // by squares of ground, so that those out of sight are left out, and not so many that asking costs more
+        const SIDE: f32 = 160.0;
         let mut tiles = std::collections::BTreeMap::<(i32, i32), Mesh>::new();
         for strip in strips {
             let (mut from, mut last) = (0, None);
             while from + 1 < strip[0].len() {
-                // as far on as the points between lie on a straight line: most streets need few
-                let lies = |to: usize, i: usize| strip.iter().all(|line| line[i].distance(line[from].lerp(line[to], (i - from) as f32 / (to - from) as f32)) < 0.02);
-                let to = (from + 2..strip[0].len().min(from + 13)).take_while(|&to| (from + 1..to).all(|i| lies(to, i))).last().unwrap_or(from + 1);
+                // as far on as the points between lie on a straight line: most streets need few. (To the side what is
+                // ragged may be further off it than up or down, and the foot is in the ground.)
+                let lies = |to: usize, i: usize| {
+                    strip.iter().zip([0.1, 0.035, 0.035]).all(|(line, high)| {
+                        let (off, along) = (line[i] - line[from], line[to] - line[from]);
+                        let share = off.with_y(0.0).dot(along) / along.with_y(0.0).length_squared().max(1e-6);
+                        let off = off - along * share;
+                        off.y.abs() < high && off.with_y(0.0).length() < 0.12
+                    })
+                };
+                let to = (from + 2..strip[0].len().min(from + 25)).take_while(|&to| (from + 1..to).all(|i| lies(to, i))).last().unwrap_or(from + 1);
                 let key = [strip[0][from].x, strip[0][from].z].map(|v| (v / SIDE).floor() as i32);
                 let mesh = tiles.entry((key[0], key[1])).or_insert_with(|| Mesh::new(Vec::new(), Vec::new(), None));
                 let corner = Vec3::new((key[0] as f32 + 0.5) * SIDE, 0.0, (key[1] as f32 + 0.5) * SIDE);
@@ -108,12 +116,10 @@ impl World {
                 (from, last) = (to, Some((key, b)));
             }
         }
-        for (key, mut mesh) in tiles {
-            mesh.vertices.shrink_to_fit();
-            mesh.indices.shrink_to_fit();
+        for (key, mesh) in tiles {
             let mesh = self.add_mesh(mesh);
             let at = Vec3::new((key.0 as f32 + 0.5) * SIDE, 0.0, (key.1 as f32 + 0.5) * SIDE);
-            self.add_batch(Batch { name: "verge".into(), levels: vec![(mesh, reach)], instances: vec![Mat4::from_translation(at)], look: Look::Verge, shadows: false });
+            self.add_batch(Batch { name: "verge".into(), levels: vec![(mesh, reach + SIDE * 0.71)], instances: vec![Mat4::from_translation(at)], look: Look::Verge, shadows: false });
         }
     }
 

@@ -1043,7 +1043,7 @@ fn fs_ground(in: Out) -> Targets {
     let reach = (noise(p * 0.07) - 0.5) * 1.8 + (noise(p * 0.9) - 0.5) * 0.35;
     var sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4 + reach);
     if frame.sand_tint.w > 0.5 {
-        sandy = smoothstep(0.25, 0.75, map.a + reach * 0.12) * smoothstep(0.62, 0.8, level);
+        sandy = drifted(p, map.a + reach * 0.12) * smoothstep(0.62, 0.8, level);
     }
     let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y) * (1.0 - frame.moss_tint.w);
     // each picture is only read where some of it shows

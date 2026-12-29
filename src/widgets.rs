@@ -1,4 +1,4 @@
-//! Buttons, toggles and sliders for menus, said again each step as all that is drawn is, and worked by
+//! Buttons, picture cards, toggles and sliders for menus, said again each step as all that is drawn is, and worked by
 //! the pointer or, while the pointer is free, by a pad or the arrow keys. There is no layout: a game
 //! says where each one goes.
 
@@ -11,12 +11,45 @@ const LIT: [f32; 4] = [1.0, 0.7, 0.3, 1.0];
 const OFF: [f32; 4] = [0.35, 0.35, 0.4, 1.0];
 const WHITE: [f32; 4] = [1.0; 4];
 
+/// How a picture card is drawn (`World::draw_card`): a game with a look of its own gives its own.
+#[derive(Clone, Copy, Debug)]
+pub struct CardLook {
+    pub back: [f32; 4],
+    /// Its edge and how wide that is: none at 0.
+    pub edge: [f32; 4],
+    pub width: f32,
+    /// How round its corners are, and how far the picture is from its edges.
+    pub radius: f32,
+    pub inset: f32,
+    /// What multiplies the picture, to fade it.
+    pub tint: [f32; 4],
+    /// The colour and the size of its name, and how high the strip under the picture is that it is in.
+    pub words: [f32; 4],
+    pub letters: f32,
+    pub strip: f32,
+}
+
+impl Default for CardLook {
+    fn default() -> CardLook {
+        CardLook { back: BACK, edge: LIT, width: 0.0, radius: 8.0, inset: 5.0, tint: WHITE, words: WHITE, letters: 18.0, strip: 32.0 }
+    }
+}
+
+/// The part of a picture of this size, from where and how much of it, that fills a box without being pulled out
+/// of shape: its middle.
+fn filling(picture: Vec2, size: Vec2) -> (Vec2, Vec2) {
+    let share = (size / picture) / (size / picture).max_element().max(1e-6);
+    ((Vec2::ONE - share) * 0.5, share)
+}
+
 #[derive(Default)]
 pub(crate) struct Widgets {
     /// The one a pad works, by its place in the order they are drawn.
     picked: usize,
     /// How many have been drawn since the last step.
     drawn: usize,
+    /// Whether that is a card, among which left and right go as up and down do.
+    card: bool,
     /// The slider the pointer is dragging.
     dragged: Option<usize>,
     /// Where the pointer was at the last step, and whether it has moved since.
@@ -38,7 +71,7 @@ impl World {
         widgets.stick = stick;
         widgets.moved = widgets.pointer != self.mouse;
         widgets.pointer = self.mouse;
-        let (count, pushed) = (std::mem::take(&mut widgets.drawn), widgets.pushed[1]);
+        let (count, pushed, card) = (std::mem::take(&mut widgets.drawn), widgets.pushed, std::mem::take(&mut widgets.card));
         if !held || count == 0 {
             widgets.dragged = None;
         }
@@ -47,8 +80,10 @@ impl World {
             self.widgets.picked = 0;
             return;
         }
-        let down = self.pressed("PadDPadDown") || self.pressed("ArrowDown") || pushed < 0;
-        let up = self.pressed("PadDPadUp") || self.pressed("ArrowUp") || pushed > 0;
+        let on = card && (self.pressed("PadDPadRight") || self.pressed("ArrowRight") || pushed[0] > 0);
+        let back = card && (self.pressed("PadDPadLeft") || self.pressed("ArrowLeft") || pushed[0] < 0);
+        let down = self.pressed("PadDPadDown") || self.pressed("ArrowDown") || pushed[1] < 0 || on;
+        let up = self.pressed("PadDPadUp") || self.pressed("ArrowUp") || pushed[1] > 0 || back;
         let by = down as usize + if up { count - 1 } else { 0 };
         self.widgets.picked = (self.widgets.picked + by) % count;
     }
@@ -103,6 +138,36 @@ impl World {
         let middle = at + (size - self.text_size(label, em)) * 0.5;
         self.draw_text(label, middle, em, WHITE);
         self.chosen(clicked, picked)
+    }
+
+    /// A card for this step, worked as a `button` is: the named picture (`add_image`), as much of its middle as
+    /// fills the card, and `label` under it. While one is picked left and right move the pick too, for cards
+    /// are laid out in rows.
+    pub fn card(&mut self, picture: &str, label: &str, at: Vec2, size: Vec2) -> bool {
+        let (index, clicked, picked) = self.widget(at, size);
+        self.widgets.card |= self.widgets.picked == index;
+        self.draw_card(picture, label, at, size, &CardLook { back: [0.0; 4], ..CardLook::default() });
+        self.chosen(clicked, picked)
+    }
+
+    /// Only the look of a card, for a game that has a menu of its own to work it: a picture that fills its upper
+    /// part and its name under that, smaller if it is too long. With no such picture that part is left plain.
+    pub fn draw_card(&mut self, picture: &str, label: &str, at: Vec2, size: Vec2, look: &CardLook) {
+        let round = (look.radius - look.inset * 0.5).max(0.0);
+        let (from, room) = (at + look.inset, (size - 2.0 * look.inset - Vec2::Y * (look.strip - look.inset)).max(Vec2::ONE));
+        self.draw_round_rect(at, size, look.radius, look.back);
+        match self.image_size(picture) {
+            Some(whole) => self.draw_image_part(picture, filling(whole, room), from, room, round, look.tint),
+            None => self.draw_round_rect(from, room, round, [OFF[0], OFF[1], OFF[2], look.tint[3] * 0.5]),
+        }
+        let wide = self.text_size(label, look.letters).x;
+        let letters = look.letters * ((size.x - 4.0 * look.inset) / wide.max(1.0)).min(1.0);
+        let words = self.text_size(label, letters);
+        let middle = at.y + size.y - look.strip * 0.5;
+        self.draw_text(label, Vec2::new(at.x + (size.x - words.x) * 0.5, middle - words.y * 0.5), letters, look.words);
+        if look.width > 0.0 {
+            self.draw_border(at, size, look.radius, look.width, look.edge);
+        }
     }
 
     /// A switch with its name, worked as a `button` is: choosing it turns `on` round, and it is
@@ -189,6 +254,49 @@ mod tests {
             w.report("level", level);
         });
         world
+    }
+
+    #[test]
+    fn a_card_shows_its_picture_unstretched_with_its_name_and_is_chosen_among_others() {
+        use super::filling;
+        // a wide picture in a square and a tall one in a wide box: the middle of each, in its own shape
+        assert_eq!(filling(Vec2::new(200.0, 100.0), Vec2::splat(50.0)), (Vec2::new(0.25, 0.0), Vec2::new(0.5, 1.0)));
+        assert_eq!(filling(Vec2::new(100.0, 100.0), Vec2::new(100.0, 50.0)), (Vec2::new(0.0, 0.25), Vec2::new(1.0, 0.5)));
+        assert_eq!(filling(Vec2::new(160.0, 90.0), Vec2::new(320.0, 180.0)), (Vec2::ZERO, Vec2::ONE));
+        let cards = || {
+            let mut world = World::new();
+            world.set_terrain(Terrain::from_fn(16, 2.0, |_, _| 0.0));
+            world.add_player(Vec3::ZERO, 0.0);
+            world.free_mouse = true;
+            world.add_image_pixels("coast", 4, 2, [40, 90, 200, 255].repeat(8));
+            let mut chosen = 0;
+            world.on_step(move |w| {
+                let size = Vec2::new(240.0, 170.0);
+                let names = ["Coast", "Hill", "A place with a very long name that does not fit under it"];
+                for (i, name) in names.into_iter().enumerate() {
+                    // (the second has no picture, which is no mistake)
+                    let picture = if i == 1 { "none" } else { "coast" };
+                    if w.card(picture, name, Vec2::new(100.0 + 260.0 * i as f32, 200.0), size) {
+                        chosen = i + 1;
+                    }
+                }
+                if w.button("Back", Vec2::new(100.0, 500.0), Vec2::new(200.0, 48.0)) {
+                    chosen = 9;
+                }
+                let wide = w.texts().map(|(_, size, text)| w.text_size(text, size).x).fold(0.0, f32::max);
+                w.report("wide", wide);
+                w.report("chosen", chosen as f32);
+            });
+            world
+        };
+        let seen = "wait 2\nexpect image \"coast\"\nexpect no image \"none\"\nexpect text \"Hill\"\nexpect wide < 240\nexpect warnings 0\n";
+        // along the row by pad and by keys, and on down to what is under it, round to the first again
+        let keys = "PadDPadRight 1\nPadSouth 1\nexpect chosen 2\nwait 1\nArrowRight 1\nEnter 1\nexpect chosen 3\nwait 1\n\
+                    ArrowLeft 1\nwait 1\nArrowLeft 1\nEnter 1\nexpect chosen 1\nwait 1\nArrowUp 1\nEnter 1\nexpect chosen 9\nwait 1\n\
+                    ArrowLeft 1\nEnter 1\nexpect chosen 9";
+        assert_eq!(run_script(cards(), &format!("{seen}{keys}")), 0);
+        let pointer = "mouse 700 300\nMouseLeft 1\nexpect chosen 3\nwait 1\nmouse 350 300\nMouseLeft 1\nexpect chosen 3";
+        assert_eq!(run_script(cards(), &format!("{seen}{pointer}")), 0);
     }
 
     #[test]

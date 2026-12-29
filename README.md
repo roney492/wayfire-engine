@@ -43,7 +43,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |
 | 🔊 **Sound** | Sounds by name, placed left or right of the camera; steps by surface as each foot comes down, wind, birds and music that play by themselves, and a volume for each group |
 | 🎮 **Controls** | Keyboard, mouse and gamepad; a game can read every key, button, stick, the pointer and the wheel, remap or turn off the built-in controls, and set the camera and walking speeds |
-| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; buttons, toggles and sliders for mouse and gamepad; a paused world behind a menu; a script reads what is on screen |
+| 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; buttons, picture cards, toggles and sliders for mouse and gamepad; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, light that comes off what it falls on (into a room by its door and windows, off its floor and walls, up under a porch), glass, ambient occlusion, haze, anti-aliasing |
 | 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
@@ -482,6 +482,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
 | `repaint(&mut patch, colour, relief, shine)` | the same for a patch cut from a mesh (`garment`), with only the pieces of the pictures that it shows, so it takes little memory: a face with its eyes shut |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
+| `card("coast", "The coast", at, size)`; `draw_card(.., &CardLook)` | a picture with its name under it, chosen as a button is; and only its look, for a menu of your own |
 | `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |
 | `controls.look_speed = 2.0`, `controls.invert_stick_y = true` | how fast the mouse and right stick turn the camera, and which way the stick looks |
@@ -520,7 +521,7 @@ its left top corner, and as wide as the window's shape makes it (`screen()`, 128
 holds at any window size. Colours are red, green, blue and how solid, 0 to 1. Later calls draw on top. A text's
 `size` is its em, as on the web; `\n` starts a new line, and nothing wraps on its own.
 
-There are three widgets: a button, a toggle and a slider (from 0 to 1). Call them in each step, as you draw, and say
+There are four widgets: a button, a picture card, a toggle and a slider (from 0 to 1). Call them in each step, as you draw, and say
 where each goes: there is no layout. A click or a tap works them. While `free_mouse` is true a gamepad does too: the
 d-pad or left stick moves the pick in the order they are drawn, `PadSouth` chooses, and left and right move a slider
 (the arrow keys and `Enter` do the same). The press that chose one is not held afterwards, so closing a menu with

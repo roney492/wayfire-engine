@@ -100,6 +100,7 @@ pub use struggle::{Struggle, Throes};
 pub use touch::{Limb, Tops, reach_round, rest_on};
 pub use treads::{Build, Tread, Treads};
 pub use water::Splash;
+pub use widgets::CardLook;
 pub use world::shot::{Matter, Struck};
 pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;

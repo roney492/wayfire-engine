@@ -909,6 +909,14 @@ fn depth_of(pair: &ContactPair) -> f32 {
     pair.manifolds().iter().flat_map(|m| m.points.iter()).map(|p| -p.dist).fold(0.0, f32::max)
 }
 
+/// Have it hold no more room than it fills. (Made smaller where it is, as `shrink_to_fit` does it, a list keeps much
+/// of its room from the rest of the program: Windows does not take back the end of a block.)
+pub(crate) fn fit<T: Copy>(list: &mut Vec<T>) {
+    if list.capacity() > list.len() {
+        *list = list.to_vec();
+    }
+}
+
 /// A yaw as degrees from -180 to 180.
 fn degrees(yaw: f32) -> f32 {
     (yaw.to_degrees() + 180.0).rem_euclid(360.0) - 180.0
@@ -1245,7 +1253,18 @@ impl World {
     }
 
     pub fn add_material(&mut self, picture: RgbaImage) -> usize {
-        self.add_material_later(Picture::new(move || Some(picture.clone())))
+        use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+        // it is asked for once, when it is first drawn, and held for as long as there is a game: a large one as a
+        // file would have it, which for what is painted by a game is a small part of it
+        let mut packed = Vec::new();
+        let (width, height) = picture.dimensions();
+        let kind = image::ExtendedColorType::Rgba8;
+        let encoder = PngEncoder::new_with_quality(&mut packed, CompressionType::Fast, FilterType::Sub);
+        if picture.len() < 1 << 20 || image::ImageEncoder::write_image(encoder, &picture, width, height, kind).is_err() {
+            return self.add_material_later(Picture::new(move || Some(picture.clone())));
+        }
+        fit(&mut packed);
+        self.add_material_later(Picture::new(move || Some(image::load_from_memory(&packed).ok()?.to_rgba8())))
     }
 
     /// A material whose picture is read from `file` when it is first drawn.
@@ -2706,9 +2725,9 @@ impl World {
         self.frame += 1;
         // (built up a piece at a time, a mesh has room for up to twice what is in it)
         for mesh in &mut self.meshes[self.trimmed..] {
-            mesh.vertices.shrink_to_fit();
-            mesh.indices.shrink_to_fit();
-            mesh.pulled.shrink_to_fit();
+            fit(&mut mesh.vertices);
+            fit(&mut mesh.indices);
+            fit(&mut mesh.pulled);
         }
         self.trimmed = self.meshes.len();
         self.watch_shapes();

@@ -327,6 +327,10 @@ impl Throng {
         let one = self.ones.get_mut(i).filter(|o| !o.gone && !o.lent)?;
         one.release(&mut self.taken);
         one.leave(world);
+        // (and its body is nowhere to be met: whoever it has become stands there)
+        if let Some(t) = one.find(world) {
+            world.things[t].bones.clear();
+        }
         one.lent = true;
         Some((one.at, one.yaw, self.builds[one.build].mesh))
     }

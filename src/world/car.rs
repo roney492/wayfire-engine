@@ -1475,7 +1475,8 @@ impl World {
             if told || w.tumble.is_some() && !lies || !(reaches(round.0, round.1) || self.cars.brushed.contains(&w.name)) || self.riding(&w.name).is_some() {
                 continue;
             }
-            let speed = closing(middle, w.velocity);
+            // (into one that stands it is they who run)
+            let speed = if velocity.length() < 0.5 { 0.0 } else { closing(middle, w.velocity) };
             if speed > 1.0 {
                 let throw = thrown(middle, speed, super::tumble::WEIGHT).unwrap_or_default();
                 spent += super::tumble::WEIGHT / mass;
@@ -2041,6 +2042,20 @@ mod tests {
             }
         }
         assert!(met && get(&world, "anna.x") > 0.8);
+    }
+
+    #[test]
+    fn a_car_that_stands_strikes_nobody_who_runs_into_it() {
+        let mut world = road(0.0);
+        world.move_thing("player", Pose::from_parts(Vec3::new(0.2, 0.0, 9.0), Quat::from_rotation_y(PI)));
+        world.camera.yaw = PI;
+        let mut fastest = 0.0_f32;
+        for _ in 0..150 {
+            world.step(&Input { run: true, ..GO });
+            fastest = fastest.max(world.player_motion().unwrap().speed);
+            assert!(world.car_hits().is_empty());
+        }
+        assert!(fastest > 3.5 && get(&world, "player.z") < 4.0, "{fastest} {}", get(&world, "player.z"));
     }
 
     #[test]

@@ -210,7 +210,7 @@ pub(crate) fn on_screen(screen: Vec2, size: (u32, u32), pixel: Vec2) -> Vec2 {
     (pixel - corner) / scale
 }
 
-fn font() -> FontRef<'static> {
+pub(crate) fn font() -> FontRef<'static> {
     FontRef::try_from_slice(FONT).expect("the built-in font")
 }
 

@@ -3658,7 +3658,8 @@ impl World {
             "tail" => return found.filter(|&i| self.meshes[self.things[i].mesh].tail.is_some()).map(|i| self.things[i].sway.tail()),
             "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
             "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
-            "pressed" => return found.map(|i| self.yields.deepest(i)),
+            // only with a name before it: a bare `pressed` is left for a game to report
+            "pressed" if name.contains('.') => return found.map(|i| self.yields.deepest(i)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}

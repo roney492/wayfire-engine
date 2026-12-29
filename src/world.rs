@@ -1043,6 +1043,8 @@ pub struct World {
     pub(crate) highlit: BTreeSet<String>,
     /// Showers, taps and the like: spray.rs.
     pub(crate) sprays: Vec<crate::spray::Spraying>,
+    /// What blurs into a disc as it spins: spin.rs.
+    pub(crate) spins: Vec<crate::spin::Spin>,
     /// What is burning and what was hit: fire.rs.
     pub(crate) fires: crate::fire::Fires,
     pub(crate) cables: cable::Cables,

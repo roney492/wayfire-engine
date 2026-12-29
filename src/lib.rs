@@ -52,6 +52,7 @@ mod slit;
 mod soak;
 mod soft;
 mod sound;
+mod spin;
 mod spray;
 mod strands;
 mod fire;

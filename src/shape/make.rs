@@ -226,6 +226,53 @@ pub fn loft(sections: &[Section], steps: usize) -> Result<Solid, String> {
     skin(&rings, false)
 }
 
+/// The chordwise places of a foil's corners, closest at its two edges where it curves most.
+const ALONG: usize = 14;
+
+/// A blade, a wing or a vane: sections of an aerofoil one after another out along x. Each is how far out,
+/// its chord, how thick as a share of the chord, how many degrees its nose is turned up, and how high its
+/// quarter chord is, which lies on the line z = 0. The nose looks to -z, so that one laid along +x and
+/// turned the positive way about +y, as a rotor is, leads with it. `nose` paints that share of the chord
+/// from the front, and `end` all that is further out than so far.
+pub fn foil(sections: &[[f64; 5]], nose: Option<(f64, u16)>, end: Option<(f64, u16)>) -> Result<Solid, String> {
+    let mut along: Vec<f64> = (0..=ALONG).map(|i| 0.5 - 0.5 * (std::f64::consts::PI * i as f64 / ALONG as f64).cos()).collect();
+    if let Some((share, _)) = nose {
+        // a corner where the paint stops, in place of the one nearest to it
+        let near = (1..ALONG).min_by(|&a, &b| (along[a] - share).abs().total_cmp(&(along[b] - share).abs())).expect("some");
+        along[near] = share.clamp(0.005, 0.995);
+        along.sort_by(f64::total_cmp);
+    }
+    let ring = |&[x, chord, thick, twist, rise]: &[f64; 5]| {
+        let (sin, cos) = twist.to_radians().sin_cos();
+        let point = |s: f64, side: f64| {
+            // the four-digit NACA thickness, left a few millimetres blunt behind, on a mean line bowed by 2%
+            let half = 5.0 * thick * chord * (0.2969 * s.sqrt() - s * (0.1260 + s * (0.3516 - s * (0.2843 - s * 0.1015)))) + 0.002 * s;
+            let (y, z) = (0.08 * chord * s * (1.0 - s) + side * half, (s - 0.25) * chord);
+            DVec3::new(x, rise + y * cos - z * sin, z * cos + y * sin)
+        };
+        let upper = along.iter().rev().map(|&s| point(s, 1.0));
+        upper.chain(along.iter().skip(1).map(|&s| point(s, -1.0))).collect::<Ring>()
+    };
+    if sections.iter().any(|s| s[1] <= 0.0 || s[2] <= 0.0) {
+        return Err("a chord and a thickness of more than nothing are wanted".into());
+    }
+    let mut solid = skin(&sections.iter().map(ring).collect::<Vec<_>>(), false)?;
+    let chord_at = |x: f64| {
+        let k = sections.partition_point(|s| s[0] < x).clamp(1, sections.len() - 1);
+        let (a, b) = (sections[k - 1], sections[k]);
+        a[1] + (b[1] - a[1]) * ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0)
+    };
+    for face in &mut solid.0 {
+        let middle = face.points.iter().sum::<DVec3>() / face.points.len() as f64;
+        match (end, nose) {
+            (Some((from, paint)), _) if middle.x > from => face.paint = paint,
+            (_, Some((share, paint))) if middle.z / chord_at(middle.x) + 0.25 < share => face.paint = paint,
+            _ => {}
+        }
+    }
+    Ok(solid)
+}
+
 /// A smooth curve through the points, with `steps` from each to the next.
 pub fn smooth<const N: usize>(points: &[[f64; N]], steps: usize) -> Vec<[f64; N]> {
     let last = points.len() - 1;

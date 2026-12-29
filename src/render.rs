@@ -568,6 +568,8 @@ struct Run {
     bends: bool,
     /// Mixed over what is behind it, after all else: how deep in the view it is, 0 at the eye.
     sheer: Option<f32>,
+    /// Of something that spins (spin.rs): its shadow is as faint as it is seen.
+    faint: bool,
     /// No light falls on it.
     unlit: bool,
     /// The ragged edge of the ground.
@@ -1783,7 +1785,7 @@ impl Renderer {
         };
         let lone = world.light.is_some();
         let run = |mesh: usize, ground: bool, from: u32, to: usize, bends: bool, lean: bool| Run {
-            mesh, from, to: to as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, unlit: false, verge: false, lean,
+            mesh, from, to: to as u32, ground, glass: false, lid: false, water: false, smoke: false, part: None, crag: None, skinned: false, bends, sheer: None, faint: false, unlit: false, verge: false, lean,
         };
         let mut push = |runs: &mut Vec<Run>, mesh: usize, ground: bool, found: Vec<Instance>| {
             if !found.is_empty() {
@@ -1894,10 +1896,11 @@ impl Renderer {
                 };
                 // panes and water are drawn in their turn, and the ground as ground
                 let apart = (thing.look.clear() || sheer || matches!(thing.look, Look::Water | Look::Ground | Look::Unlit)).then_some(i);
+                let faint = sheer && world.spun(&thing.name);
                 let mut keep = |list: usize, pixels: f32| {
                     sorted.add(Kind { list, mesh: world.as_light_as(thing.mesh, pixels), bends, apart }, one);
                 };
-                if thing.look != Look::Water && !thing.look.clear() && !sheer && thing.look != Look::Unlit {
+                if thing.look != Look::Water && !thing.look.clear() && (!sheer || faint) && thing.look != Look::Unlit {
                     // ponytail: what can move casts no shadow beyond the close square
                     let stays = world.physics.bodies[thing.body].is_fixed() && !thing.moved;
                     for (k, side) in lit.iter().enumerate() {
@@ -1967,6 +1970,7 @@ impl Renderer {
             (run.glass, run.water) = (look.clear(), look == Look::Water);
             let sheer = apart.filter(|&i| list == 0 && (world.things[i].look.sheer() || world.things[i].tint[3] < 1.0));
             run.sheer = sheer.map(|i| deep(model_of(world, i).w_axis.truncate()));
+            run.faint = apart.is_some_and(|i| world.spun(&world.things[i].name));
             run.unlit = look == Look::Unlit;
         }
         for (b, batch) in world.batches.iter().enumerate() {
@@ -2364,7 +2368,7 @@ impl Renderer {
             for run in casting {
                 pass.set_pipeline(match run.skinned {
                     true => &self.skinned_pipelines[1],
-                    false if solid_run(run) => &self.solid_pipelines[1],
+                    false if solid_run(run) && !run.faint => &self.solid_pipelines[1],
                     false => &self.shadow_pipeline,
                 });
                 draw(&mut pass, run);

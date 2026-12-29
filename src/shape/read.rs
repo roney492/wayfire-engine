@@ -14,9 +14,9 @@ use crate::sculpt::Clay;
 
 /// The most faces one model may have: past it something is repeated that was not meant to be.
 const MOST: usize = 120_000;
-const SHAPES: [&str; 9] = ["box", "cylinder", "ball", "hoop", "turned", "outline", "pipe", "loft", "clay"];
+const SHAPES: [&str; 10] = ["box", "cylinder", "ball", "hoop", "turned", "outline", "pipe", "loft", "foil", "clay"];
 /// What may follow a shape's numbers: how it is made, and what is then done with it, in the order written.
-const HOW: [&str; 5] = ["bevel", "steps", "sides", "to", "smooth"];
+const HOW: [&str; 7] = ["bevel", "steps", "sides", "to", "smooth", "leading", "tipped"];
 const THEN: [&str; 7] = ["at", "turn", "scale", "mirror", "row", "around", "paint"];
 const BLOCKS: [&str; 10] = ["part", "define", "group", "repeat", "let", "paint", "sides", "crease", "cut", "keep"];
 
@@ -366,6 +366,7 @@ impl<'a> Reader<'a> {
     fn plain(&mut self, word: &str, words: &mut Words) -> Result<Solid, String> {
         let mut flat: Vec<f64> = Vec::new();
         let (mut outline, mut path, mut sections) = (Vec::new(), Vec::<[f64; 3]>::new(), Vec::<[f64; 6]>::new());
+        let (mut foils, mut nose, mut end) = (Vec::<[f64; 5]>::new(), None, None);
         let mut deep = 0.0;
         match word {
             "box" => flat = words.some::<3>("how wide, how tall and how deep")?.into(),
@@ -386,6 +387,7 @@ impl<'a> Reader<'a> {
                 flat = vec![above(sum(words.word().unwrap_or_default(), words.names)?, "its radius")?];
                 path = words.points::<3>(3, 2, "each is x, y and z")?;
             }
+            "foil" => foils = words.points::<5>(3, 2, "each is how far out, its chord, how thick as a share of it, and if wanted how many degrees its nose is up and how high it is")?,
             _ => sections = words.points::<6>(3, 2, "each is a height, how wide, how deep, and if wanted how round, and how far its middle is moved along x and z")?,
         }
         if ["box", "cylinder", "hoop", "ball"].contains(&word) {
@@ -398,7 +400,8 @@ impl<'a> Reader<'a> {
                 "bevel" => ["box", "cylinder", "outline"].contains(&word),
                 "sides" => ["cylinder", "ball", "hoop", "turned", "pipe"].contains(&word),
                 "to" => ["cylinder", "pipe"].contains(&word),
-                "smooth" => ["turned", "pipe", "loft"].contains(&word),
+                "smooth" => ["turned", "pipe", "loft", "foil"].contains(&word),
+                "leading" | "tipped" => word == "foil",
                 _ => true,
             };
             if !fits {
@@ -409,6 +412,12 @@ impl<'a> Reader<'a> {
                 "steps" => steps = whole(words.some::<1>(how)?[0], 1, 32, how)?,
                 "sides" => sides = whole(words.some::<1>(how)?[0], 3, 256, how)?,
                 "to" => to = Some(words.some::<1>("the radius it ends with")?[0]).filter(|v| *v >= 0.0),
+                // (a paint's name is no number, so each is read by itself)
+                "leading" | "tipped" => {
+                    let from = sum(words.word().unwrap_or_default(), words.names)?;
+                    let paint = self.paint(words.word())?;
+                    *if how == "leading" { &mut nose } else { &mut end } = Some((from, paint));
+                }
                 _ => smooth = true,
             }
         }
@@ -439,6 +448,12 @@ impl<'a> Reader<'a> {
             "pipe" => {
                 let path = if smooth { make::smooth(&path, 6) } else { path };
                 make::pipe(&path.into_iter().map(DVec3::from).collect::<Vec<_>>(), flat[0], to.unwrap_or(flat[0]), sides)?
+            }
+            "foil" => {
+                if let Some(k) = foils.windows(2).position(|w| w[1][0] <= w[0][0]) {
+                    return Err(format!("section {} is not further out than section {}", k + 2, k + 1));
+                }
+                make::foil(&if smooth { make::smooth(&foils, 4) } else { foils }, nose, end)?
             }
             _ => {
                 if let Some(k) = sections.windows(2).position(|w| w[1][0] <= w[0][0]) {

@@ -56,6 +56,7 @@ They stand on y = 0, in the middle of x and z, but where the table says otherwis
 | `outline T  X Y, X Y, ..` | a board T thick, cut to an outline in x and y, its middle at z = 0. A third number rounds a corner. `bevel R`. Laid flat with `turn 90 0 0`, its y goes to +z |
 | `pipe R  X Y Z, X Y Z, ..` | a rod bent through the points, of 12 sides at most if it does not say. `to R2` thins it to its end. `smooth` |
 | `loft Y W D, Y W D, ..` | sections one over another, each a height, a width and a depth, and if wanted how round its corners are, and how far its middle is moved along x and z: a boat, a stock, a car's body. `smooth` |
+| `foil X C T A Y, X C T A Y, ..` | a blade, a wing or a vane: aerofoil sections out along x, each how far out, its chord, how thick as a share of it, and if wanted how many degrees its nose is up and how high it is. The quarter chord lies on z = 0 and the nose looks to -z: along +x and turned the positive way about +y it leads. `leading SHARE PAINT` paints that much of the chord from the front, `tipped X PAINT` what is further out. `smooth` |
 | `clay BLEND CELL` | a soft form with no edges: a saddle, a cushion, a grip. Set in under it are lines of `strand X Y Z R, X Y Z R, ..`, a string through the points, each with how thick it is there. Strands nearer than BLEND run together; CELL is how fine the skin is, about a tenth of its size (half as large makes four times the triangles) |
 | `group` | what is set in under it, as one |
 | `repeat i N` | what is set in under it, N times over, with `i` from 0 |

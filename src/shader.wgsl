@@ -518,12 +518,14 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
 struct ShadowOut {
     @builtin(position) clip: vec4f,
     @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) solid: f32,  // under 1 for what spins, seen through (spin.rs)
 }
 
 fn cast_from(in: In) -> ShadowOut {
     var out: ShadowOut;
     out.clip = frame.light * vec4f(placed(in), 1.0);
     out.uv = in.uv;
+    out.solid = in.tint.a;
     return out;
 }
 
@@ -539,8 +541,18 @@ fn vs_shadow_skinned(in: In, pull: Pull) -> ShadowOut {
 
 @fragment
 fn fs_shadow(in: ShadowOut) {
-    if textureSample(picture, smp, in.uv).a < 0.4 {
-        discard;
+    let cover = textureSample(picture, smp, in.uv).a;
+    if in.solid >= 1.0 {
+        if cover < 0.4 {
+            discard;
+        }
+    } else {
+        // as many of each three by three texels as it is solid: the nine samples that soften a shadow
+        // (`compared`) then give just that share of it
+        let at = vec2u(in.clip.xy) % 3u;
+        if cover * in.solid * 9.0 <= f32(at.x + 3u * at.y) + 0.5 {
+            discard;
+        }
     }
 }
 

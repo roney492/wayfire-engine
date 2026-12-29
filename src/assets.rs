@@ -337,11 +337,29 @@ pub fn load_model(world: &mut World, path: &Path) -> Result<Vec<usize>, Box<dyn 
 /// A copy with about `ratio` of the triangles, for drawing far away. A skinned mesh stays skinned:
 /// draw the copy in place of the whole one and the same bones bend it.
 pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
+    thinned(mesh, ratio, 0.0)
+}
+
+/// The same for what is seen from close by, of flat panels and sharp edges, like a car: the light on it is kept as
+/// well as its outline, where `simplified` leaves its panels looking dented.
+pub fn simplified_smooth(mesh: &Mesh, ratio: f32) -> Mesh {
+    thinned(mesh, ratio, 0.5)
+}
+
+/// `light`: how much the way a face is lit counts beside its place.
+fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
     let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
     let shape = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0).expect("positions come first");
     let target = ((mesh.indices.len() as f32 * ratio) as usize / 3 * 3).max(12);
-    let mut indices =
-        meshopt::simplify(&mesh.indices, &shape, target, 0.08, meshopt::SimplifyOptions::empty(), None);
+    let plain = meshopt::SimplifyOptions::empty();
+    let mut indices = if light > 0.0 {
+        // (the normals come next after the places, a whole vertex apart)
+        let normals: &[f32] = &bytemuck::cast_slice(bytes)[3..];
+        let free = vec![false; mesh.vertices.len()];
+        meshopt::simplify_with_attributes_and_locks(&mesh.indices, &shape, normals, &[light; 3], size_of::<Vertex>(), &free, target, 1.0, plain, None)
+    } else {
+        meshopt::simplify(&mesh.indices, &shape, target, 0.08, plain, None)
+    };
     // seams in the picture can stop the careful method early; the rough one does not care about them
     if indices.len() > target * 2 {
         indices = meshopt::simplify_sloppy(&mesh.indices, &shape, target, 0.2, None);
@@ -369,6 +387,28 @@ pub fn simplified(mesh: &Mesh, ratio: f32) -> Mesh {
 mod tests {
     use super::*;
     use crate::Skin;
+
+    #[test]
+    fn a_panel_thinned_smoothly_is_lit_as_it_was() {
+        // a flat sheet with a crease of light across its middle, as a panel's edge is drawn on a model
+        let lit = |x: f32| Vec3::new(((x - 10.0) * 1.5).clamp(-1.0, 1.0), 1.0, 0.0).normalize();
+        let at = |i: usize| Vec3::new((i % 21) as f32, 0.0, (i / 21) as f32);
+        let vertices = (0..441).map(|i| Vertex { pos: at(i).to_array(), normal: lit(at(i).x).to_array(), color: [1.0; 3], uv: [0.0; 2] });
+        let corners = (0..400u32).map(|q| q + q / 20).flat_map(|a| [a, a + 21, a + 1, a + 1, a + 21, a + 22]);
+        let sheet = Mesh::new(vertices.collect(), corners.collect(), None);
+        // how far the light in the middle of each triangle is from what it was there
+        let off = |m: &Mesh| {
+            let one = |t: &[u32]| {
+                let v = [0, 1, 2].map(|k| m.vertices[t[k] as usize]);
+                let middle = v.iter().map(|v| Vec3::from_array(v.pos)).sum::<Vec3>() / 3.0;
+                v.iter().map(|v| Vec3::from_array(v.normal)).sum::<Vec3>().normalize().distance(lit(middle.x))
+            };
+            m.indices.chunks_exact(3).map(one).fold(0.0, f32::max)
+        };
+        let (rough, smooth) = (simplified(&sheet, 0.1), simplified_smooth(&sheet, 0.1));
+        assert!(smooth.indices.len() * 5 <= sheet.indices.len(), "{} of {}", smooth.indices.len(), sheet.indices.len());
+        assert!(off(&smooth) < off(&rough) * 0.5, "{} against {}", off(&smooth), off(&rough));
+    }
 
     #[test]
     fn a_picture_is_kept_to_the_side_asked() {

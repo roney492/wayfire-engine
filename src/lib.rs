@@ -71,7 +71,7 @@ mod wrists;
 #[cfg(target_os = "android")]
 pub use android::{AndroidApp, run_android, run_android_with};
 pub use alight::{Alighting, OUT_OF_SEAT, WayOut};
-pub use assets::{Part, limit_textures, load_model, load_parts, simplified};
+pub use assets::{Part, limit_textures, load_model, load_parts, simplified, simplified_smooth};
 pub use footing::Footing;
 pub use front::{Front, Loading, icon_from, logo, use_terminal};
 pub use hand_pose::HandPose;

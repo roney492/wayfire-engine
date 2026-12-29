@@ -3548,10 +3548,13 @@ impl World {
 
     /// The same as the game has it, whatever a script has placed.
     fn games_camera(&self) -> (Vec3, Vec3) {
+        self.camera.fixed.unwrap_or_else(|| self.following())
+    }
+
+    /// Where the camera is and what it looks at as it follows the player, whatever `camera.fixed` says: for a game
+    /// that takes the camera over to bring it from there, and back, with no jump.
+    pub fn following(&self) -> (Vec3, Vec3) {
         let camera = self.camera;
-        if let Some(fixed) = camera.fixed {
-            return fixed;
-        }
         let Some(target) = self.camera_target() else {
             return (Vec3::new(0.0, 4.0, -8.0), Vec3::ZERO);
         };

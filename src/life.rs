@@ -208,10 +208,10 @@ impl Life {
             self.till -= dt;
             let looking = self.looks && !lying && !close && self.speed < 2.5;
             if self.till <= 0.0 {
-                self.till = 1.2 + 4.5 * self.roll() * (0.5 + self.of(5));
+                self.till = 1.0 + 3.5 * self.roll() * (0.5 + self.of(5));
                 let pick = self.roll();
                 (self.on, self.to) = (None, [0.0; 2]);
-                if pick < 0.45 {
+                if pick < 0.4 {
                     let seen: Vec<Vec3> = around.iter().copied().filter(|&p| {
                         let way = p - here;
                         let flat = way.x.hypot(way.z);
@@ -219,8 +219,10 @@ impl Life {
                     }).collect();
                     let which = (self.roll() * seen.len() as f32) as usize;
                     self.on = seen.get(which.min(seen.len().saturating_sub(1))).copied();
-                } else if pick < 0.75 {
-                    self.to = [(self.roll() - 0.5) * 0.9, (self.roll() - 0.6) * 0.3];
+                }
+                // (and where there is nothing to see, anywhere will do)
+                if self.on.is_none() && pick < 0.85 {
+                    self.to = [(self.roll() - 0.5) * 1.2, (self.roll() - 0.6) * 0.3];
                 }
             }
             if let Some(at) = self.on {
@@ -375,6 +377,8 @@ mod tests {
             let far = a.iter().map(|p| p[i].distance(stick()[i].rest)).fold(0.0, f32::max);
             assert!(far < 0.006, "a foot moved {far}");
         }
+        // left to themselves they look about
+        assert!(lived(1, 3600, &[]).1.iter().any(|y| y.abs() > 0.3));
         // two are not in step
         assert!(a.iter().zip(&b).any(|(a, b)| a[4].distance(b[4]) > 0.01));
     }

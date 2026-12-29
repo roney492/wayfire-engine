@@ -127,6 +127,8 @@ pub struct Life {
     turning: f32,
     /// How much it stands, 0..1, eased.
     standing: f32,
+    /// How much of it all shows, eased.
+    shows: Option<f32>,
     /// The head's turn to the left and tip up from the pose, now and wanted, and a place it looks at.
     gaze: [f32; 2],
     to: [f32; 2],
@@ -138,7 +140,7 @@ impl Life {
     /// One of its own number: its time, its manner and what it takes an interest in go by that.
     pub fn new(own: u32) -> Life {
         let own = own.wrapping_mul(0x9e37_79b1) ^ (own >> 7) | 1;
-        let mut life = Life { stoop: 0.0, chin: 0.0, looks: true, own, dice: own, t: 0.0, frame: None, was: None, speed: 0.0, accel: 0.0, turning: 0.0, standing: 0.0, gaze: [0.0; 2], to: [0.0; 2], on: None, till: 0.0 };
+        let mut life = Life { stoop: 0.0, chin: 0.0, looks: true, own, dice: own, t: 0.0, frame: None, was: None, speed: 0.0, accel: 0.0, turning: 0.0, standing: 0.0, shows: None, gaze: [0.0; 2], to: [0.0; 2], on: None, till: 0.0 };
         life.stoop = life.of(1) * 0.05 - 0.01;
         life.chin = life.of(2) * 0.08 - 0.04;
         life.till = 0.5 + 3.0 * life.of(3);
@@ -160,7 +162,7 @@ impl Life {
 
     /// Lay this frame's life over `moves`, those of a body with `rig` drawn at `place`. `around` are places
     /// in the world worth a look, and near ones keep it still; `much` is how much of it shows, 0 for one
-    /// who is past it.
+    /// who is past it: a change of that is come to over half a second.
     pub fn lay(&mut self, rig: &Rig, moves: &mut [Mat4], place: Mat4, frame: u64, around: &[Vec3], much: f32) {
         let out = place.inverse().transform_vector3(Vec3::Y).normalize_or(rig.upright);
         let feet = (rig.at(moves, rig.feet[0]) + rig.at(moves, rig.feet[1])) * 0.5;
@@ -180,6 +182,7 @@ impl Life {
         // ---- time passes once a frame, however often it is posed in it
         let dt = self.frame.map_or(0.0, |last| (frame.saturating_sub(last)).min(12) as f32 * DT);
         self.frame = Some(frame);
+        let much = *self.shows.insert(self.shows.map_or(much, |was| was + (much - was).clamp(-2.0 * dt, 2.0 * dt)));
         if self.was.is_none() {
             self.t = self.of(4) * 100.0;
             self.standing = if rise > 0.82 * tall { 1.0 } else { 0.0 };

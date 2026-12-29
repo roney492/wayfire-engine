@@ -1002,11 +1002,14 @@ pub struct Surface {
     /// Light it gives off of its own, linear red, green and blue. It lights nothing round it: for
     /// that add a `Lamp` there.
     pub glow: [f32; 3],
+    /// How much of the ground about it lies on it, 0 to 1, where the world has a `cover`: stains, earth in its joints
+    /// and over its edges, and grass in them. For paving: where that is, `World::wear` says, under it as well.
+    pub soiled: f32,
 }
 
 impl Default for Surface {
     fn default() -> Surface {
-        Surface { rough: 1.0, metal: 0.0, glow: [0.0; 3] }
+        Surface { rough: 1.0, metal: 0.0, glow: [0.0; 3], soiled: 0.0 }
     }
 }
 

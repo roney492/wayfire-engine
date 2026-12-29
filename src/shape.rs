@@ -159,7 +159,7 @@ impl World {
         if let Some(&id) = self.shapes.materials.get(&paint.stuff()) {
             return Some(id);
         }
-        let surface = Surface { rough: paint.rough, metal: paint.metal, glow: paint.glow };
+        let surface = Surface { rough: paint.rough, metal: paint.metal, glow: paint.glow, soiled: 0.0 };
         let id = match &paint.picture {
             Some(file) => self.add_material_file(file),
             None => self.add_surface(surface),

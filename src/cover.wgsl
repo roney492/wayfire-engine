@@ -9,7 +9,9 @@ struct Soil {
 // How much of the ground at `p` is grown over, 0 to 1, where it is worn bare so far.
 fn grown(p: vec2f, worn: f32) -> f32 {
     let lie = noise(p * 0.037 + 40.0) * 0.5 + noise(p * 0.16) * 0.3 + noise(p * 0.9) * 0.2;
-    return clamp((lie - 0.5) * 2.6 + frame.cover.w * 2.0 - 0.5 - worn * 1.5, 0.0, 1.0);
+    // (wider here and narrower there: no yard or shoulder ends along a line)
+    let trod = worn * mix(0.45, 1.7, smoothstep(0.2, 0.8, noise(p * 0.21 + 57.0) * 0.65 + noise(p * 0.73 + 8.0) * 0.35));
+    return clamp((lie - 0.5) * 2.6 + frame.cover.w * 2.0 - 0.5 - trod * 1.5, 0.0, 1.0);
 }
 
 // How dry what grows there is, 0 to 1.
@@ -66,6 +68,32 @@ fn soil(s: Spot, worn: f32) -> Soil {
 // How far the ground is worn bare, of what the map has in blue: over half of it is a road of chippings.
 fn worn_by(blue: f32) -> f32 {
     return saturate(blue / 0.45);
+}
+
+// ---- what is paved out in the open ----
+
+// The colour of paving with the ground about it on it: `own` is what it was laid with, and `high` how light its picture
+// is here to what it is all round, which is less in its joints. The map says how near open ground is.
+fn soiled(own: vec3f, high: f32, s: Spot) -> vec3f {
+    let p = s.at;
+    let map = textureSampleLevel(ground_map, smp, p / vec2f(textureDimensions(ground_map)) + 0.5, 0.0);
+    // (on a street by how near its side is, and elsewhere by how far the ground under it is said to be worn)
+    let near = min(worn_by(map.b), saturate((1.0 - map.r) * 2.0)) * surface.shine.z;
+    let broad = noise(p * 0.13 + 31.0) * 0.6 + noise(p * 0.47 + 7.0) * 0.4;
+    let fine = noise(p * 2.3 + 2.0) * 0.6 + noise(p * 9.0) * 0.4;
+    let joint = 1.0 - smoothstep(0.6, 0.95, high);
+    // feet and rain leave it darker here and paler there, and something was spilt on it
+    let spilt = smoothstep(0.6, 0.78, noise(p * 0.83 + 50.0) * 0.7 + fine * 0.3);
+    var color = own * mix(1.0, mix(0.72, 1.16, smoothstep(0.2, 0.8, broad)) * (1.0 - 0.28 * spilt) * (0.9 + 0.2 * fine), surface.shine.z);
+    // earth fills its joints first, blows over the rest as dust, and hides it at its edge
+    let earth = layer(s, frame.across.x, 0) * frame.moss_tint.rgb * mix(vec3f(1.0), vec3f(1.3, 1.45, 1.6), 0.5 * fine);
+    let deep = near * 1.25 + ((broad - 0.5) * 0.9 + (fine - 0.5) * 0.5) * (0.4 + 0.6 * near);
+    color = mix(color, earth, max(smoothstep(0.55, 1.15, deep), max(0.4 * smoothstep(0.1, 0.8, deep), joint * smoothstep(0.0, 0.5, deep) * 0.85)));
+    // and grass comes up in them, and over the edge in tongues
+    let lush = near * 1.2 + (noise(p * 0.37 + 19.0) - 0.5) * 1.8 + (fine - 0.5) * 1.1;
+    let turf = layer(s, frame.parch.w, 4) * 4.0;
+    let green = max(joint * smoothstep(0.35, 0.8, lush), smoothstep(-0.15, 0.25, lush - 1.35 + (dot(turf, vec3f(0.33)) - 1.0) * 0.7));
+    return mix(color, turf * growth(p), green * 0.85);
 }
 
 // ---- tufts ----

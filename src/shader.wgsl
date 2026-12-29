@@ -78,7 +78,7 @@ struct Limb {
 
 struct Surface {
     glow: vec4f,   // w is 1 when the material says how it shines
-    shine: vec4f,  // x is its roughness, y its metalness
+    shine: vec4f,  // x is its roughness, y its metalness, z how much of the ground lies on it (cover.wgsl)
     skin: vec4f,   // the colour of the face that is painted on it; w is 1 when there is one
     hair: vec4f,   // and of its hair
     eyes: array<vec4f, 2>,  // for each eye of it, what takes a way on the picture to how far across the eye and up
@@ -1153,6 +1153,9 @@ fn fs_ground(in: Out) -> Targets {
             let stones = mix(0.17, dot(layer(top, 1.1, 1), vec3f(0.33)), 0.45);
             let pebble = noise(p * 11.0);
             bed = stones * vec3f(1.1, 1.0, 0.86) * (0.8 + smoothstep(0.55, 0.85, pebble) * 0.6) * (1.0 - 0.2 * rut);
+            if frame.cover.w > 0.0 {  // it lies under what is paved: none of it shows beside that
+                bed = mix(moss, bed, smoothstep(0.8, 1.0, map.r));
+            }
         }
         middle = (1.0 - gravel) * (1.0 - smoothstep(0.12, 0.45, out)) * smoothstep(0.4, 0.62, noise(p * 2.6));
         color = mix(color, mix(bed, moss * 0.9, middle), road);
@@ -1341,7 +1344,12 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
         }
         film *= 1.0 - white;
-        var own = mix(texel * in.color * (1.0 - 0.45 * film), SNOW, white);
+        var laid = texel * in.color;
+        if surface.shine.z > 0.0 && frame.cover.w > 0.0 && in.normal.y > 0.5 {
+            let even = textureSampleLevel(picture, smp, in.uv, 6.0).rgb;
+            laid = soiled(laid, dot(texel, vec3f(1.0)) / max(dot(even, vec3f(1.0)), 0.001), Spot(in.pos.xz, dp1.xz, dp2.xz));
+        }
+        var own = mix(laid * (1.0 - 0.45 * film), SNOW, white);
         var rough = MATTE;
         var metal = 0.0;
         if surface.glow.w > 0.5 && white <= 0.5 {  // snow hides what shines

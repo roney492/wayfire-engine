@@ -68,7 +68,11 @@ impl World {
         let (Some(cover), Some(terrain)) = (&self.cover, &self.terrain) else { return 1.0 };
         let p = Vec2::new(x, z);
         let lie = noise(p * 0.037 + 40.0) * 0.5 + noise(p * 0.16) * 0.3 + noise(p * 0.9) * 0.2;
-        ((lie - 0.5) * 2.6 + cover.much * 2.0 - 0.5 - terrain.worn_at(x, z) * 1.5).clamp(0.0, 1.0)
+        let trod = {
+            let t = ((noise(p * 0.21 + 57.0) * 0.65 + noise(p * 0.73 + 8.0) * 0.35 - 0.2) / 0.6).clamp(0.0, 1.0);
+            terrain.worn_at(x, z) * (0.45 + 1.25 * t * t * (3.0 - 2.0 * t))
+        };
+        ((lie - 0.5) * 2.6 + cover.much * 2.0 - 0.5 - trod * 1.5).clamp(0.0, 1.0)
     }
 
     /// The ground's own edge over what is laid on it, as earth and grass creep over paving and rain throws soil up the
@@ -269,7 +273,8 @@ mod tests {
         world.cover = Some(Cover { much: 0.9, ..Cover::default() });
         let before = world.grown_at(20.0, 5.0);
         world.wear([Vec2::splat(-6.0), Vec2::splat(6.0)], |p| 2.0 - p.length() / 3.0);
-        assert!(world.grown_at(0.0, 0.0) < 0.35 && world.grown_at(20.0, 5.0) == before && before > 0.5);
+        let trodden = (-2..=2).map(|x| world.grown_at(x as f32, 0.0)).sum::<f32>() / 5.0;
+        assert!(trodden < 0.45 && world.grown_at(20.0, 5.0) == before && before > 0.5);
         // off its end nobody falls over it
         world.wear([Vec2::splat(-600.0), Vec2::splat(-50.0)], |_| 1.0);
         world.grown_at(500.0, 500.0);

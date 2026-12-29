@@ -275,7 +275,7 @@ fn lean_scene(relief: bool) -> World {
     let mut materials = vec![world.add_material(picture.clone())];
     picture.put_pixel(3, 3, image::Rgba([0, 0, 0, 0]));
     materials.push(world.add_material(picture));
-    materials.push(world.add_surface(crate::Surface { rough: 0.3, metal: 0.5, glow: [0.0, 0.1, 0.0] }));
+    materials.push(world.add_surface(crate::Surface { rough: 0.3, metal: 0.5, glow: [0.0, 0.1, 0.0], soiled: 0.0 }));
     if relief {
         // a relief that is flat, which the long way reads and the short one never has to
         for &m in &materials {

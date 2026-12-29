@@ -214,7 +214,7 @@ fn surface_of(material: &gltf::Material, mapped: bool) -> Option<Surface> {
     let pbr = material.pbr_metallic_roughness();
     let (rough, metal, glow) = (pbr.roughness_factor(), pbr.metallic_factor(), material.emissive_factor());
     let shines = mapped || (rough, metal) != (1.0, 1.0);
-    let surface = if shines { Surface { rough, metal, glow } } else { Surface { glow, ..Surface::default() } };
+    let surface = if shines { Surface { rough, metal, glow, soiled: 0.0 } } else { Surface { glow, ..Surface::default() } };
     (shines || glow != [0.0; 3]).then_some(surface)
 }
 
@@ -485,10 +485,10 @@ mod tests {
             );
         let said = load(&mut world, "said", &said);
         let painted = &world.materials[said[0].expect("no picture, but it shines")];
-        assert_eq!(painted.surface, Some(Surface { rough: 0.3, metal: 0.0, glow: [0.0; 3] }));
+        assert_eq!(painted.surface, Some(Surface { rough: 0.3, ..Surface::default() }));
         assert!((painted.color)().is_none() && painted.shine_map.is_none(), "white, its colour in the vertices");
         let mapped = &world.materials[said[1].expect("a picture of its shine")];
-        assert_eq!(mapped.surface, Some(Surface { rough: 1.0, metal: 1.0, glow: [1.0, 0.0, 0.0] }));
+        assert_eq!(mapped.surface, Some(Surface { metal: 1.0, glow: [1.0, 0.0, 0.0], ..Surface::default() }));
         assert!(mapped.shine_map.is_some() && said[2].is_none());
     }
 

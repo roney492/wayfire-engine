@@ -1520,7 +1520,7 @@ impl Renderer {
         // (as it is painted, not as light is counted)
         let [skin, hair] = material.and_then(|m| m.tints).map_or([[0.0; 4]; 2], |t| t.map(|c| c.powf(2.2).extend(1.0).to_array()));
         let eyes = material.and_then(|m| m.eyes).unwrap_or([[0.0; 4], [0.0; 4], [-1.0; 4]]);
-        let told = [[r, g, b, surface.is_some() as u8 as f32], [said.rough, said.metal, 0.0, 0.0], skin, hair, eyes[0], eyes[1], eyes[2]];
+        let told = [[r, g, b, surface.is_some() as u8 as f32], [said.rough, said.metal, said.soiled, 0.0], skin, hair, eyes[0], eyes[1], eyes[2]];
         let told = filled(&self.device, &self.queue, bytemuck::cast_slice(&told), wgpu::BufferUsages::UNIFORM);
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {

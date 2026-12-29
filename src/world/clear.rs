@@ -163,18 +163,25 @@ impl Flesh {
             })
             .collect();
         let strongest = |w: &[f32; 4]| (1..4).fold(0, |best, k| if w[k] > w[best] { k } else { best });
-        // one point for each few centimetres of the skin of each bone, a hand's closer together
-        let mut seen = std::collections::BTreeSet::new();
-        let mut few: Vec<(usize, Point)> = Vec::new();
+        let foot: Vec<bool> = (0..skin.bones.len()).map(|b| limbs.iter().zip(&parts).any(|(l, part)| part[b] == 3 && parent(l[0]).is_none_or(|b| !over[b][0]))).collect();
+        let mut middle = vec![(Vec3::ZERO, 0.0f32); skin.bones.len()];
+        for (v, (by, w)) in skin.rest.iter().zip(&skin.pulls) {
+            let middle = &mut middle[by[strongest(w)]];
+            *middle = (middle.0 + Vec3::from_array(v.pos), middle.1 + 1.0);
+        }
+        // one point for each few centimetres of the skin of each bone, a hand's closer together: of a foot the
+        // one that stands out the most, or the heel that goes into the ground first may be none of them
+        let mut few: std::collections::BTreeMap<(usize, [i32; 3]), (f32, Point)> = Default::default();
         for (v, &(by, w)) in skin.rest.iter().zip(&skin.pulls) {
             let (p, bone) = (Vec3::from_array(v.pos), by[strongest(&w)]);
             let apart = if parts.iter().any(|part| part[bone] == 3) { 0.012 } else { 0.024 };
             let cell = (p / apart).floor().to_array().map(|c| c as i32);
-            if seen.insert((bone, cell)) {
-                few.push((bone, (p, by, w)));
+            let out = if foot[bone] { p.distance(middle[bone].0 / middle[bone].1) } else { 0.0 };
+            if few.get(&(bone, cell)).is_none_or(|(far, _)| out > *far) {
+                few.insert((bone, cell), (out, (p, by, w)));
             }
         }
-        let of = |own: &dyn Fn(usize) -> bool| few.iter().filter(|(b, _)| own(*b)).map(|(_, p)| *p).collect::<Vec<Point>>();
+        let of = |own: &dyn Fn(usize) -> bool| few.iter().filter(|((b, _), _)| own(*b)).map(|(_, (_, p))| *p).collect::<Vec<Point>>();
         let bare = |b: usize| parts.iter().all(|part| part[b] == 0);
         let rest = |b: usize| skin.bones[b].rest;
         Flesh {

@@ -915,6 +915,8 @@ fn play_noting(
             Step::PutBy { line, name, by, round, far } => {
                 let lies = world.tumbling(by).map(|t| (t.at.translation, t.at.rotation * Vec3::Y));
                 let there = lies.or_else(|| world.walker_motion(by).map(|m| (m.feet, Quat::from_rotation_y(m.facing) * Vec3::Z)));
+                // or by a thing that is no walker, as one of a throng is
+                let there = there.or_else(|| world.thing_pose(by).map(|p| (p.translation, p.rotation * Vec3::Z)));
                 let Some((middle, ahead)) = there else {
                     complain!("line {line}: nobody named {by} to put {name} by");
                     return 2;

@@ -2,6 +2,10 @@
 //! stay where they are and do one thing, and are seen, gone round and stopped for, and no more: whoever is
 //! to be talked with, struck or remembered is a walker (`World::add_walker`).
 //!
+//! One may also be free to choose among the pastimes that are offered (`Throng::offer`): it goes there, does
+//! that a while and chooses again. The game may have any of them react (`act`, `push`), go somewhere (`send`)
+//! and come back (`recall`), and hears of the player coming up to one or walking into one (`met`).
+//!
 //! What they do is worked out once, before the game starts, as rounds of poses, so that a step costs each
 //! of them a place on a line and a look into a table. The further from the camera, the more seldom even
 //! that; out of its sight more seldom again; and only those about the player are solid. Their meshes are
@@ -27,6 +31,13 @@ const AHEAD: f32 = 1.5;
 const SIDE: f32 = 0.55;
 /// Seconds to go from one round to another.
 const EASE: f32 = 0.3;
+/// Metres at which the player has come up to one, and past which they have gone from it again.
+const CAME: [f32; 2] = [2.6, 5.0];
+/// Metres, middle to middle, at which one is walked into, and seconds before it is told again.
+const BUMPED: f32 = 0.72;
+const AGAIN: f32 = 3.0;
+/// Metres a second from which one who has a running round runs.
+const RUNS: f32 = 2.2;
 
 /// One way of moving, or of being still, that goes round and round.
 pub struct Cycle {
@@ -45,13 +56,20 @@ pub struct Passer {
     pub rounds: Vec<Cycle>,
     /// Its legs, for the soles of those near the camera to be put on what is under them.
     pub legs: Vec<Leg>,
+    /// The rounds one walks and stands by when its errand gives none and it is sent somewhere.
+    pub gait: (usize, usize),
+    /// The round it runs by, for one sent somewhere in a hurry.
+    pub run: Option<usize>,
+    /// The rounds it swims and treads water by, and how deep the water may be before it does: its origin is
+    /// then held that far under the top of the water.
+    pub swim: Option<(usize, usize, f32)>,
     /// From the skin as its bones have it to the skin as it was loaded (`Skin::transform`).
     off: Mat4,
 }
 
 impl Passer {
     pub fn new(mesh: usize, turn: Quat) -> Passer {
-        Passer { mesh, turn, rounds: Vec::new(), legs: Vec::new(), off: Mat4::IDENTITY }
+        Passer { mesh, turn, rounds: Vec::new(), legs: Vec::new(), gait: (0, 0), run: None, swim: None, off: Mat4::IDENTITY }
     }
 
     /// Work out a round of moves, as `Skin::bend` takes them, and give its number: it takes `seconds`, and
@@ -93,6 +111,49 @@ pub enum Errand {
     Stay { at: Vec3, yaw: f32, tip: Quat, doing: usize, solid: Option<(SharedShape, Pose)> },
     /// To go along a line on the ground, from its start again if it is a ring and otherwise back.
     Go { way: Vec<Vec2>, ring: bool, along: f32, speed: f32, walk: usize, stand: usize },
+    /// From `at`, to go to one pastime after another of those offered, by its own choice.
+    Free { at: Vec3, speed: f32, walk: usize, stand: usize },
+}
+
+/// Something to be done at a place, by one at a time of those who are free to choose.
+pub struct Pastime {
+    /// Where the mesh's origin is as it is done, which way they face and how they are laid down from standing.
+    pub at: Vec3,
+    pub yaw: f32,
+    pub tip: Quat,
+    /// The round gone through there, of every build that is free, and for how many seconds at least and most.
+    pub doing: usize,
+    pub seconds: [f32; 2],
+    /// How much it is chosen over the others.
+    pub liking: f32,
+    /// Which builds may choose it, a bit for each by its number (`!0`: any).
+    pub who: u64,
+}
+
+/// What the player did to one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Met {
+    /// Came up to it.
+    Came,
+    /// Walked into it.
+    Bumped,
+}
+
+/// Somewhere one is going that is not what it is there for.
+#[derive(Clone, Copy)]
+struct Trip {
+    to: Vec3,
+    speed: f32,
+    then: Then,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// Stay there until called back, or be gone from sight.
+    Wait,
+    Leave,
+    /// Back to what it is there for.
+    Resume,
 }
 
 struct One {
@@ -120,6 +181,28 @@ struct One {
     /// Whether it is posed at only some of the steps.
     seldom: bool,
     body: Option<ColliderHandle>,
+    /// How it is laid from standing just now.
+    tip: Quat,
+    /// The pastime it goes to or is at, and the seconds left of it once there (0: not there yet).
+    chosen: Option<usize>,
+    left: f32,
+    trip: Option<Trip>,
+    gone: bool,
+    /// A round it is made to go through, for so many seconds more, facing this.
+    acting: Option<(usize, f32, Option<Vec2>)>,
+    /// Metres it is still to be moved by a push.
+    pushed: Vec2,
+    /// Whether the player has come up to it and not left, and seconds before being walked into is told again.
+    near: bool,
+    bumped: f32,
+    /// Whether it is afloat.
+    swims: bool,
+    /// It has been called back from being sent: a standing one is put as it was.
+    back_home: bool,
+    /// The game has taken it out of the crowd for now.
+    lent: bool,
+    /// To be posed at the next step, whenever its turn is.
+    stale: bool,
 }
 
 /// All of them. The game keeps it, and steps it once a step.
@@ -130,6 +213,11 @@ pub struct Throng {
     pub most: usize,
     pub low: f32,
     told: Told,
+    pastimes: Vec<Pastime>,
+    /// Which of those is somebody's.
+    taken: Vec<bool>,
+    met: Vec<(usize, Met)>,
+    seed: u64,
 }
 
 /// What the last step took, for scripts to check.
@@ -163,7 +251,7 @@ impl Throng {
     /// Lighter copies are made here of every mesh that is given.
     pub fn new(world: &mut World, builds: Vec<Passer>, most: usize) -> Throng {
         builds.iter().for_each(|b| world.thin_far_off(b.mesh));
-        Throng { builds, ones: Vec::new(), most, low: 0.4, told: Told::default() }
+        Throng { builds, ones: Vec::new(), most, low: 0.4, told: Told::default(), pastimes: Vec::new(), taken: Vec::new(), met: Vec::new(), seed: 1 }
     }
 
     /// One more of them. Those added first are the ones there are when there are few.
@@ -186,19 +274,142 @@ impl Throng {
                 }
                 (along, doing) = (from.rem_euclid(far), *stand);
             }
+            Errand::Free { at: there, stand, .. } => (at, doing) = (*there, *stand),
         }
+        let tip = if let Errand::Stay { tip, .. } = &errand { *tip } else { Quat::IDENTITY };
         if self.builds.get(build).is_none_or(|b| doing >= b.rounds.len()) {
             return world.mistake(format!("Throng::add: there is no build {build} with a round {doing}"));
         }
         world.add_static(&name, self.builds[build].mesh, Mat4::from_scale(Vec3::ZERO), None);
         let phase = (self.ones.len() as f32 * 0.618).fract();
         let thing = world.things.len() - 1;
-        let one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), seldom: false, body: None };
+        let one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), seldom: false, body: None, tip, chosen: None, left: 0.0, trip: None, gone: false, acting: None, pushed: Vec2::ZERO, near: false, bumped: 0.0, swims: false, back_home: false, lent: false, stale: false };
         self.ones.push(one);
     }
 
     pub fn told(&self) -> Told {
         self.told
+    }
+
+    /// One more thing that those who are free may choose to do.
+    pub fn offer(&mut self, pastime: Pastime) {
+        self.pastimes.push(pastime);
+        self.taken.push(false);
+    }
+
+    /// Those who are there and in sight: their number, where they are and which way they face.
+    pub fn there(&self) -> impl Iterator<Item = (usize, Vec3, f32)> + '_ {
+        self.ones[..self.told.shown].iter().enumerate().filter(|(_, o)| !o.gone && !o.lent).map(|(i, o)| (i, o.at, o.yaw))
+    }
+
+    /// Take one out of the crowd, as for the game to make somebody more of them for a while, a walker with a
+    /// mind of its own: it is hidden, lets everything by and stays as it is until `give_back`. Where its feet
+    /// are, which way it faces, and its mesh. None for one who is not there, or is taken already.
+    pub fn lend(&mut self, world: &mut World, i: usize) -> Option<(Vec3, f32, usize)> {
+        let one = self.ones.get_mut(i).filter(|o| !o.gone && !o.lent)?;
+        one.release(&mut self.taken);
+        one.leave(world);
+        one.lent = true;
+        Some((one.at, one.yaw, self.builds[one.build].mesh))
+    }
+
+    /// Where whoever has been lent has got to, so that the traffic still stops for them.
+    pub fn follow(&mut self, i: usize, at: Vec3) {
+        if let Some(one) = self.ones.get_mut(i).filter(|o| o.lent) {
+            one.at = at;
+        }
+    }
+
+    /// Back into the crowd where the game has left them: from there they walk back to what they were there
+    /// for. One that is never given back is gone for good.
+    pub fn give_back(&mut self, i: usize, at: Vec3, yaw: f32) {
+        let Some(one) = self.ones.get_mut(i).filter(|o| o.lent) else { return };
+        (one.lent, one.at, one.yaw, one.tip) = (false, at, yaw, Quat::IDENTITY);
+        // (it has just been with the player: that is no coming up to it)
+        (one.near, one.back_home, one.acting, one.pushed) = (true, true, None, Vec2::ZERO);
+        // posed at the next step, as it stands, not from as it was
+        (one.was, one.come, one.stale) = (Vec::new(), 1.0, true);
+        if let Errand::Go { way, .. } = &one.errand
+            && let Some(on) = one.on_line(way).filter(|on| on.distance(flat(at)) > 0.5)
+        {
+            one.trip = Some(Trip { to: Vec3::new(on.x, at.y, on.y), speed: 1.1, then: Then::Resume });
+        }
+    }
+
+    /// The thing that one is, for where its parts are.
+    pub fn name(&self, i: usize) -> Option<&str> {
+        self.ones.get(i).map(|o| o.name.as_str())
+    }
+
+    pub fn build_of(&self, i: usize) -> Option<usize> {
+        self.ones.get(i).map(|o| o.build)
+    }
+
+    /// The nearest to a point of those in sight, no further than `reach` over the ground.
+    pub fn nearest(&self, point: Vec3, reach: f32) -> Option<usize> {
+        let far = |at: Vec3| flat(at).distance(flat(point));
+        self.there().filter(|&(_, at, _)| far(at) <= reach && (at.y - point.y).abs() < 1.8).min_by(|a, b| far(a.1).total_cmp(&far(b.1))).map(|o| o.0)
+    }
+
+    /// What the player has done to them since this was last asked.
+    pub fn met(&mut self) -> Vec<(usize, Met)> {
+        std::mem::take(&mut self.met)
+    }
+
+    /// Stop, go through this round for so long, facing `face`, and then carry on.
+    pub fn act(&mut self, i: usize, round: usize, seconds: f32, face: Option<Vec3>) {
+        if let Some(one) = self.ones.get_mut(i)
+            && self.builds[one.build].rounds.get(round).is_some()
+        {
+            one.acting = Some((round, seconds, face.map(flat)));
+        }
+    }
+
+    /// The round it is going through.
+    pub fn doing(&self, i: usize) -> Option<usize> {
+        self.ones.get(i).map(|o| o.doing)
+    }
+
+    /// Whether it is laid down from standing.
+    pub fn lying(&self, i: usize) -> bool {
+        self.ones.get(i).is_some_and(|o| o.tip != Quat::IDENTITY)
+    }
+
+    /// Whether it is still at what `act` gave it.
+    pub fn acting(&self, i: usize) -> bool {
+        self.ones.get(i).is_some_and(|o| o.acting.is_some())
+    }
+
+    /// Knocked back so many metres from a point.
+    /// One lying down stays where it is.
+    pub fn push(&mut self, i: usize, from: Vec3, metres: f32) {
+        if let Some(one) = self.ones.get_mut(i)
+            && one.tip == Quat::IDENTITY
+        {
+            one.pushed = (flat(one.at) - flat(from)).normalize_or(Vec2::X) * metres;
+        }
+    }
+
+    /// Go there at so many metres a second, and then wait, or with `leave` be gone from sight.
+    pub fn send(&mut self, i: usize, to: Vec3, speed: f32, leave: bool) {
+        if let Some(one) = self.ones.get_mut(i) {
+            one.release(&mut self.taken);
+            one.trip = Some(Trip { to, speed, then: if leave { Then::Leave } else { Then::Wait } });
+            one.tip = Quat::IDENTITY;
+        }
+    }
+
+    /// Back to what it was there for, from wherever it was sent.
+    pub fn recall(&mut self, i: usize) {
+        let Some(one) = self.ones.get_mut(i) else { return };
+        let speed = 1.2;
+        let back = match &one.errand {
+            Errand::Stay { at, .. } => Some(*at),
+            Errand::Go { way, .. } => one.on_line(way).map(|p| Vec3::new(p.x, one.at.y, p.y)),
+            Errand::Free { .. } => None,
+        };
+        one.gone = false;
+        one.trip = back.map(|to| Trip { to, speed, then: Then::Resume });
     }
 
     /// How many there are to be with the graphics as they are.
@@ -239,6 +450,32 @@ impl Throng {
                 }
                 continue;
             }
+            if one.lent {
+                continue;
+            }
+            if one.gone {
+                if one.find(world).is_some_and(|t| !world.things[t].hidden) {
+                    one.leave(world);
+                }
+                continue;
+            }
+            // what the player does is noticed at every step
+            if let Some(m) = world.player_motion() {
+                let off = flat(one.at) - flat(m.feet);
+                let apart = off.length();
+                let level = (one.at.y - m.feet.y).abs() < 1.2;
+                if !one.near && apart < CAME[0] && level {
+                    one.near = true;
+                    self.met.push((i, Met::Came));
+                } else if apart > CAME[1] {
+                    one.near = false;
+                }
+                one.bumped = (one.bumped - DT).max(0.0);
+                if one.bumped == 0.0 && apart < BUMPED && level && flat(m.velocity).dot(off.normalize_or_zero()) > 0.3 {
+                    one.bumped = AGAIN;
+                    self.met.push((i, Met::Bumped));
+                }
+            }
             let off = one.at - eye;
             let far = off.length();
             // (their shadows may be seen when they are not)
@@ -249,8 +486,32 @@ impl Throng {
                 if one.seldom { world.allow("gait", &one.name) } else { world.disallow("gait", &one.name) }
             }
             let fresh = i >= self.told.shown;
-            if fresh || (frame + i as u64).is_multiple_of(every) {
-                one.go(world, DT * every as f32, &bars, others + i, &cars, fresh, far);
+            if fresh || std::mem::take(&mut one.stale) || (frame + i as u64).is_multiple_of(every) {
+                let dt = DT * every as f32;
+                if !one.react(world, dt) && !one.travel(world, build, dt, &bars, others + i) {
+                    match one.errand {
+                        Errand::Go { .. } => one.go(world, build, dt, &bars, others + i, &cars, fresh, far),
+                        Errand::Free { .. } => one.choose(world, build, dt, &bars, others + i, &self.pastimes, &mut self.taken, &mut self.seed),
+                        Errand::Stay { at, yaw, tip, doing, .. } => {
+                            // one who was moved walks back, and is then as it was
+                            if one.back_home {
+                                if flat(one.at).distance(flat(at)) > 0.3 {
+                                    (one.trip, one.back_home) = (Some(Trip { to: at, speed: 1.1, then: Then::Resume }), false);
+                                } else {
+                                    (one.at, one.tip) = (at, tip);
+                                    one.turn_to(yaw, dt);
+                                    if Vec2::from_angle(yaw - one.yaw).x > 0.999 {
+                                        (one.yaw, one.back_home) = (yaw, false);
+                                        one.give_way(world);
+                                    }
+                                }
+                            }
+                            if one.trip.is_none() {
+                                one.into(doing);
+                            }
+                        }
+                    }
+                }
                 one.pose(world, build, DT * every as f32, far);
                 self.told.posed += 1;
             }
@@ -278,8 +539,165 @@ impl One {
         Some(self.thing)
     }
 
-    fn go(&mut self, world: &World, dt: f32, bars: &[Bar], me: usize, cars: &[(Vec2, f32, f32)], fresh: bool, far: f32) {
+    /// Take up a round, coming to it from the one before.
+    fn into(&mut self, doing: usize) {
+        if doing != self.doing {
+            self.doing = doing;
+            self.come = 0.0;
+        }
+    }
+
+    /// Give up the pastime that was chosen.
+    fn release(&mut self, taken: &mut [bool]) {
+        if let Some(k) = self.chosen.take() {
+            taken[k] = false;
+        }
+        self.left = 0.0;
+    }
+
+    /// Where along its line it is.
+    fn on_line(&self, way: &[Vec2]) -> Option<Vec2> {
+        let i = self.miles.partition_point(|&m| m <= self.along).clamp(1, self.miles.len().checked_sub(1)?);
+        let t = (self.along - self.miles[i - 1]) / (self.miles[i] - self.miles[i - 1]).max(1e-4);
+        Some(way[i - 1].lerp(way[i % way.len()], t.clamp(0.0, 1.0)))
+    }
+
+    /// The height of its origin there: on the ground, or afloat where the water is over its depth.
+    fn stands(&mut self, world: &World, build: &Passer, p: Vec2) -> f32 {
+        let ground = world.height_at(p.x, p.y).unwrap_or(self.at.y);
+        let afloat = build.swim.and_then(|(_, _, deep)| world.water_at(p.x, p.y).map(|top| top - deep)).filter(|&y| y > ground);
+        self.swims = afloat.is_some();
+        afloat.unwrap_or(ground)
+    }
+
+    /// The round to go by at this speed, and to be still in.
+    fn gait(&self, build: &Passer, walk: usize, stand: usize) -> usize {
+        match build.swim {
+            Some((swim, tread, _)) if self.swims => if self.speed > 0.25 { swim } else { tread },
+            _ if self.speed <= 0.25 => stand,
+            _ => build.run.filter(|_| self.speed > RUNS).unwrap_or(walk),
+        }
+    }
+
+    fn turn_to(&mut self, yaw: f32, dt: f32) {
+        let turn = (yaw - self.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.yaw += turn * (6.0 * dt).min(1.0);
+    }
+
+    /// Pushed, or made to act: whether it is, and so goes nowhere of its own just now.
+    fn react(&mut self, world: &World, dt: f32) -> bool {
+        let pushed = self.pushed.length() > 0.02;
+        if pushed {
+            let step = self.pushed * (6.0 * dt).min(1.0);
+            self.pushed -= step;
+            let now = flat(self.at) + step;
+            self.at = Vec3::new(now.x, world.height_at(now.x, now.y).map_or(self.at.y, |h| if self.swims { self.at.y } else { h }), now.y);
+            (self.tip, self.back_home) = (Quat::IDENTITY, true);
+        }
+        let Some((round, left, face)) = self.acting else { return pushed };
+        // (one lying down does not spin where it lies)
+        if let Some(face) = face.filter(|_| self.tip == Quat::IDENTITY) {
+            let to = face - flat(self.at);
+            if to.length() > 0.1 {
+                self.turn_to(to.x.atan2(to.y), dt);
+                self.back_home = true;
+            }
+        }
+        self.speed = 0.0;
+        self.into(round);
+        self.acting = (left > dt).then_some((round, left - dt, face));
+        true
+    }
+
+    /// Walk a step straight for `to`, round whoever is just ahead; whether it has come there.
+    fn stride(&mut self, world: &World, build: &Passer, to: Vec3, speed: f32, dt: f32, bars: &[Bar], me: usize) -> bool {
+        let here = flat(self.at);
+        let off = flat(to) - here;
+        let far = off.length();
+        if far < 0.15 {
+            self.speed = 0.0;
+            return true;
+        }
+        let mut way = off / far;
+        let blocked = bars.iter().enumerate().any(|(k, &(at, wide))| {
+            let gap = at - here;
+            let (on, across) = (gap.dot(way), gap.perp_dot(way).abs());
+            k != me && on > 0.0 && on < (AHEAD * 0.5 + wide).min(far) && across < wide + 0.3
+        });
+        if blocked {
+            way = Vec2::from_angle(1.0).rotate(way);
+        }
+        self.speed += (speed - self.speed).clamp(-5.0 * dt, 3.0 * dt);
+        let now = here + way * (self.speed * dt).min(far);
+        self.turn_to(way.x.atan2(way.y), dt);
+        let y = self.stands(world, build, now);
+        self.at = Vec3::new(now.x, y, now.y);
+        false
+    }
+
+    /// On the way to where it was sent: whether it is.
+    fn travel(&mut self, world: &World, build: &Passer, dt: f32, bars: &[Bar], me: usize) -> bool {
+        let Some(trip) = self.trip else { return false };
+        let (walk, stand) = match self.errand {
+            Errand::Go { walk, stand, .. } | Errand::Free { walk, stand, .. } => (walk, stand),
+            Errand::Stay { .. } => build.gait,
+        };
+        if self.stride(world, build, trip.to, trip.speed, dt, bars, me) {
+            match trip.then {
+                Then::Wait => {}
+                Then::Leave => (self.gone, self.trip) = (true, None),
+                Then::Resume => (self.trip, self.back_home) = (None, true),
+            }
+        }
+        let doing = self.gait(build, walk, stand);
+        self.into(doing);
+        true
+    }
+
+    /// One who is free: off to what it has chosen, at it, or choosing.
+    #[allow(clippy::too_many_arguments)]
+    fn choose(&mut self, world: &World, build: &Passer, dt: f32, bars: &[Bar], me: usize, pastimes: &[Pastime], taken: &mut [bool], seed: &mut u64) {
+        let Errand::Free { speed, walk, stand, .. } = self.errand else { return };
+        let mut chance = move || {
+            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (*seed >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let Some(k) = self.chosen else {
+            // the near before the far
+            let me = 1u64 << self.build.min(63);
+            let weight = |k: usize| if taken[k] || pastimes[k].who & me == 0 { 0.0 } else { pastimes[k].liking / (1.0 + (pastimes[k].at.distance(self.at) / 25.0).powi(2)) };
+            let all: f32 = (0..pastimes.len()).map(weight).sum();
+            let mut pick = chance() * all;
+            self.chosen = (all > 0.0).then(|| (0..pastimes.len()).find(|&k| { pick -= weight(k); pick <= 0.0 && weight(k) > 0.0 })).flatten();
+            if let Some(k) = self.chosen {
+                taken[k] = true;
+            }
+            self.into(stand);
+            return;
+        };
+        let p = &pastimes[k];
+        if self.left <= 0.0 {
+            if self.stride(world, build, p.at, speed, dt, bars, me) {
+                (self.at, self.tip) = (p.at, p.tip);
+                self.left = p.seconds[0] + (p.seconds[1] - p.seconds[0]) * chance();
+            }
+            let doing = self.gait(build, walk, stand);
+            self.into(doing);
+            return;
+        }
+        self.turn_to(p.yaw, dt);
+        self.into(p.doing);
+        self.left -= dt;
+        if self.left <= 0.0 {
+            self.release(taken);
+            self.tip = Quat::IDENTITY;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn go(&mut self, world: &World, build: &Passer, dt: f32, bars: &[Bar], me: usize, cars: &[(Vec2, f32, f32)], fresh: bool, far: f32) {
         let Errand::Go { way, ring, speed, walk, stand, .. } = &self.errand else { return };
+        let (walk, stand) = (*walk, *stand);
         let long = *self.miles.last().expect("a way has points");
         // where the line is, and which way it goes
         let i = self.miles.partition_point(|&m| m <= self.along).clamp(1, self.miles.len() - 1);
@@ -340,12 +758,11 @@ impl One {
         let feet = [on * 0.4 + left * 0.1, on * 0.4 - left * 0.1, left * 0.1 - on * 0.4, on * -0.4 - left * 0.1];
         let most = feet.iter().map(|&f| high(now + f)).fold(middle, f32::max);
         let lifted = ((far - FEET * 0.6) / (FEET * 0.4)).clamp(0.0, 1.0);
-        self.at = Vec3::new(now.x, middle + (most - middle) * lifted, now.y);
-        let doing = if self.speed > 0.25 { *walk } else { *stand };
-        if doing != self.doing {
-            self.doing = doing;
-            self.come = 0.0;
-        }
+        let y = middle + (most - middle) * lifted;
+        let afloat = self.stands(world, build, now);
+        self.at = Vec3::new(now.x, if self.swims { afloat } else { y }, now.y);
+        let doing = self.gait(build, walk, stand);
+        self.into(doing);
     }
 
     fn pose(&mut self, world: &mut World, build: &Passer, dt: f32, far: f32) {
@@ -366,9 +783,8 @@ impl One {
         if self.come >= 1.0 {
             self.was.clone_from(&bones);
         }
-        let tip = if let Errand::Stay { tip, .. } = self.errand { tip } else { Quat::IDENTITY };
-        let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * tip);
-        if far < FEET && !build.legs.is_empty() {
+        let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * self.tip);
+        if far < FEET && !build.legs.is_empty() && !self.swims && self.tip == Quat::IDENTITY {
             let drawn = stands.to_mat4() * Mat4::from_quat(build.turn);
             let by = build.off.inverse();
             bones.iter_mut().for_each(|m| *m *= build.off);
@@ -390,9 +806,11 @@ impl One {
     fn stand_in_the_way(&mut self, world: &mut World) {
         let Some(i) = self.find(world) else { return };
         let (shape, at) = match &self.errand {
-            Errand::Stay { solid: Some((shape, at)), .. } => (shape.clone(), *at),
-            Errand::Stay { solid: None, .. } => return,
-            Errand::Go { .. } => (SharedShape::capsule_y(0.6, 0.25), Pose::from_translation(Vec3::Y * 0.87)),
+            Errand::Stay { solid: Some((shape, at)), .. } if self.trip.is_none() => (shape.clone(), *at),
+            Errand::Stay { solid: None, .. } if self.trip.is_none() => return,
+            // (none while it lies, or swims)
+            _ if self.tip != Quat::IDENTITY || self.swims => return,
+            _ => (SharedShape::capsule_y(0.6, 0.25), Pose::from_translation(Vec3::Y * 0.87)),
         };
         let (id, body) = (world.name_id(&self.name), world.things[i].body);
         world.physics.bodies[body].set_body_type(RigidBodyType::KinematicPositionBased, false);
@@ -455,6 +873,93 @@ mod tests {
 
     fn at(world: &World, name: &str) -> Vec3 {
         world.thing_pose(name).unwrap().translation
+    }
+
+    /// One free to choose, with two things offered 4 m to either side.
+    fn idlers() -> (World, std::rc::Rc<std::cell::RefCell<Throng>>) {
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(200, 2.0, |_, _| 0.0));
+        world.add_player(Vec3::new(0.0, 0.0, -30.0), 0.0);
+        let bones = vec![Bone { name: "all".into(), parent: None, rest: Vec3::ZERO }];
+        let body = Mesh::capsule(0.6, 0.25, [0.5; 3]);
+        let pulls = vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); body.vertices.len()];
+        let skin = Skin::new(&mut world, bones, body, pulls);
+        let mut build = Passer::new(skin.mesh, Quat::IDENTITY);
+        for y in [0.0, 0.03, 0.1, 0.2] {
+            build.round(&mut world, &skin, &[vec![Mat4::from_translation(Vec3::Y * y)]], 1.0, if y == 0.03 { 1.4 } else { 0.0 });
+        }
+        let mut throng = Throng::new(&mut world, vec![build], 4);
+        throng.add(&mut world, 0, Errand::Free { at: Vec3::ZERO, speed: 1.3, walk: 1, stand: 0 });
+        for x in [-4.0, 4.0] {
+            throng.offer(Pastime { at: Vec3::new(x, 0.0, 0.0), yaw: 1.0, tip: Quat::IDENTITY, doing: 2, seconds: [1.0, 1.0], liking: 1.0, who: !0 });
+        }
+        let throng = std::rc::Rc::new(std::cell::RefCell::new(throng));
+        let step = throng.clone();
+        world.on_step(move |w| step.borrow_mut().step(w, &[]));
+        (world, throng)
+    }
+
+    #[test]
+    fn one_who_is_free_goes_to_one_thing_and_then_another() {
+        let (mut world, throng) = idlers();
+        let (mut at_left, mut at_right) = (false, false);
+        for _ in 0..60 * 60 {
+            world.step(&Input::default());
+            let x = at(&world, "passer0").x;
+            (at_left, at_right) = (at_left || x < -3.9, at_right || x > 3.9);
+        }
+        assert!(at_left && at_right, "{at_left} {at_right}");
+        assert!(throng.borrow().taken.iter().filter(|&&t| t).count() <= 1, "no more taken than there are takers");
+    }
+
+    #[test]
+    fn one_is_lent_to_the_game_and_taken_back_where_it_was_left() {
+        let (mut world, throng) = idlers();
+        world.step(&Input::default());
+        let mesh = throng.borrow().builds[0].mesh;
+        let (feet, _, lent) = throng.borrow_mut().lend(&mut world, 0).unwrap();
+        assert_eq!(lent, mesh);
+        assert!(throng.borrow_mut().lend(&mut world, 0).is_none(), "not twice");
+        for _ in 0..30 {
+            world.step(&Input::default());
+        }
+        assert!(world.things.iter().any(|t| t.name == "passer0" && t.hidden));
+        assert_eq!(throng.borrow().there().count(), 0);
+        throng.borrow_mut().give_back(0, feet + Vec3::X, 0.0);
+        world.step(&Input::default());
+        assert!(world.things.iter().any(|t| t.name == "passer0" && !t.hidden));
+        assert_eq!(throng.borrow().there().count(), 1);
+    }
+
+    #[test]
+    fn one_acts_as_told_is_pushed_sent_off_and_called_back() {
+        let (mut world, throng) = idlers();
+        world.step(&Input::default());
+        let run = |world: &mut World, frames: usize| (0..frames).for_each(|_| world.step(&Input::default()));
+        throng.borrow_mut().act(0, 3, 1.0, None);
+        run(&mut world, 5);
+        assert!(throng.borrow().acting(0) && throng.borrow().ones[0].doing == 3);
+        let was = at(&world, "passer0");
+        throng.borrow_mut().push(0, was - Vec3::X, 1.0);
+        run(&mut world, 120);
+        assert!(!throng.borrow().acting(0));
+        throng.borrow_mut().send(0, Vec3::new(0.0, 0.0, 3.0), 3.0, true);
+        run(&mut world, 60 * 6);
+        assert_eq!(throng.borrow().there().count(), 0, "gone from sight");
+        throng.borrow_mut().recall(0);
+        run(&mut world, 5);
+        assert_eq!(throng.borrow().there().count(), 1);
+    }
+
+    #[test]
+    fn the_player_coming_up_is_told_once() {
+        let (mut world, throng) = idlers();
+        world.step(&Input::default());
+        let here = at(&world, "passer0");
+        assert!(world.move_thing("player", Pose::from_translation(here + Vec3::new(0.0, 0.0, -1.5))));
+        (0..5).for_each(|_| world.step(&Input::default()));
+        assert_eq!(throng.borrow_mut().met(), [(0, Met::Came)]);
+        assert!(throng.borrow().nearest(here, 2.0) == Some(0));
     }
 
     #[test]

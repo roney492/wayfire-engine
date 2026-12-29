@@ -30,6 +30,7 @@ only when they say it is still their game without that.
 | `AnimationTree`, blending, IK, root motion, blend shapes | none |
 | Animals or people of other sizes that walk | walkers are 1.8 m people only: move others yourself (`move_thing`, `place_thing`) |
 | `GPUParticles3D`, `Decal`, `Label3D`, `SubViewport`, `SpotLight3D` | none. Particles: move a `Batch` of `Mesh::card`s yourself (`move_batch`, `tint_batch`) |
+| Adjustments, colour correction | `world.grade`: exposure, contrast, saturation, warmth and two tints |
 | Glow, reflections | none. Light does come off what it falls on, and `world.quality` sets MSAA, shadows, scale and that bounced light; frame rate on integrated graphics is untested |
 
 While Godot still runs, take references to check against:

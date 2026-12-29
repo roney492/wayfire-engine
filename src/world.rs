@@ -46,7 +46,7 @@ mod road;
 pub(crate) mod shot;
 pub(crate) mod stand;
 mod swim;
-pub use climb::{Climb, Grip};
+pub use climb::{BentLeg, Climb, ClimbLeg, Grip};
 pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
 pub use stand::Leg;
@@ -1169,6 +1169,8 @@ pub struct World {
     pub graphics: Graphics,
     /// Samples to a pixel, shadows and the size of the scene; see `Quality`.
     pub quality: crate::Quality,
+    /// How the finished scene is coloured, but not what the game draws over it; see `Grade`.
+    pub grade: crate::Grade,
     /// How far the rain has blown, and the snow.
     pub(crate) blown: [Vec2; 2],
     /// What a script's `tell` lines have said, until the game asks.
@@ -3542,6 +3544,12 @@ impl World {
         }
         if let Some(sound) = name.strip_prefix("pitch.") {
             return self.pitch(sound);
+        }
+        if let Some(setting) = name.strip_prefix("quality.") {
+            return crate::quality::of(self).value(setting);
+        }
+        if let Some(value) = name.strip_prefix("grade.").and_then(|setting| self.grade.value(setting)) {
+            return Some(value);
         }
         match name {
             "frame" => return Some(self.frame as f32),

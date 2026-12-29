@@ -105,7 +105,9 @@ struct Uniforms {
     /// horizon (w is how far into the night it is), the glow toward a low sun and where that is.
     zenith: [f32; 4],
     horizon: [f32; 4],
+    /// The w of `glow` is how much of the sun leaves let through (`Quality::leaf_glow`).
     glow: [f32; 4],
+    /// (its w: whether the picture is graded after)
     real_sun: [f32; 4],
     /// What leaves give way to: how many people, a ball round each, where each one's capsules are
     /// in the list (first and count), and the list: an end and the radius, then the other end.
@@ -605,9 +607,10 @@ pub struct Frame {
     pub ids: Vec<u32>,
 }
 
-/// The passes of a frame: near shadows, far ones, the scene, two that shade corners, and the light
-/// that is thrown back.
-const PASSES: usize = 6;
+/// The passes of a frame: near shadows, far ones, the scene, two that shade corners, the light
+/// that is thrown back, and the grading.
+const PASSES: usize = 7;
+const GRADE: usize = PASSES - 1;
 
 /// When each pass began and ended, as the card tells it.
 struct Clock {
@@ -794,6 +797,8 @@ pub struct Renderer {
     /// The game has a light of its own (`fit` sees it): nothing then reads the depth of a scene once it
     /// is drawn, and `depth_view` gives one that need not be kept.
     pub(crate) lone: bool,
+    /// What grades a scene, once one has been.
+    pub(crate) grader: Option<crate::grade::Grader>,
     bounce: bounce::Bounce,
     /// Which world's things are on the card: `World::made`.
     pub(crate) world: u64,
@@ -1453,6 +1458,7 @@ impl Renderer {
             views,
             scaled: None,
             lone: false,
+            grader: None,
             bounce,
             world: 0,
             shader,
@@ -2160,6 +2166,10 @@ impl Renderer {
             );
         }
         let hourly = |v: fn(&crate::day::Day) -> Vec3, w: f32| day.as_ref().map_or([0.0; 4], |d| v(d).extend(w).to_array());
+        let mut glow = hourly(|d| d.glow, 0.0);
+        glow[3] = crate::quality::of(world).leaf_glow;
+        let mut real_sun = hourly(|d| d.sun, 0.0);
+        real_sun[3] = f32::from(crate::grade::of(world).is_some());
         let mut uniforms = Uniforms {
             view_proj: view_proj.to_cols_array_2d(),
             inverse: view_proj.inverse().to_cols_array_2d(),
@@ -2179,8 +2189,8 @@ impl Renderer {
             .to_array(),
             zenith: hourly(|d| d.zenith, 1.0),
             horizon: hourly(|d| d.horizon, night),
-            glow: hourly(|d| d.glow, 0.0),
-            real_sun: hourly(|d| d.sun, 0.0),
+            glow,
+            real_sun,
             people,
             balls,
             spans,
@@ -2472,7 +2482,8 @@ impl Renderer {
             self.shade = None;
         }
         if let Some(clock) = clock {
-            encoder.resolve_query_set(&clock.marks, 0..2 * PASSES as u32, &clock.told, 0);
+            // (the grading is still to come, and may never)
+            encoder.resolve_query_set(&clock.marks, 0..2 * GRADE as u32, &clock.told, 0);
         }
         self.queue.submit([encoder.finish()]);
         self.keep_pipelines();
@@ -2644,6 +2655,17 @@ impl Renderer {
             .create_view(&Default::default())
     }
 
+    pub(crate) fn grade_times(&self) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        self.clock.as_ref().map(|clock| clock.times(GRADE))
+    }
+
+    /// The marks again with those of the grading, which is after the rest.
+    pub(crate) fn tell_grade_times(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(clock) = &self.clock {
+            encoder.resolve_query_set(&clock.marks, 0..2 * PASSES as u32, &clock.told, 0);
+        }
+    }
+
     /// Have the passes of the frames from now on timed, where the card tells, or no longer.
     pub(crate) fn time_passes(&mut self, on: bool) {
         if !on {
@@ -2719,7 +2741,7 @@ impl Renderer {
         let ms = started.elapsed().as_secs_f32() * 1000.0 / frames as f32;
         let mut parts = vec![("cpu", cpu)];
         if let Some(far) = far {
-            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4]), ("bounce", passes[5])]);
+            parts.extend([("shadow", passes[0]), ("far_shadow", far), ("scene", passes[2]), ("corners", passes[3]), ("smooth", passes[4]), ("bounce", passes[5]), ("grade", passes[GRADE])]);
         }
         (self.stats, ms, parts)
     }

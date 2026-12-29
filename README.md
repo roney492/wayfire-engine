@@ -256,12 +256,21 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`; the default
-is 1, true, `Shadows::High`, 1.0, true, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow`, `grade`; the default is
+1, true, `Shadows::High`, 1.0, true, true, 0.7, false), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
 another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
 so no picture waits. Other `shadows` build the renderer anew, which a player sees as a pause.
+`leaf_glow` is how much of a sun behind them `Look::Foliage` and `Look::Grass` let through to the eye, warmer and deeper
+in colour; in shade they let none through, and 0 is without it. In a script `quality leaf_glow=0 bounce=off` sets any of
+these, and `expect quality.leaf_glow > 0` reads them.
+
+`world.grade` colours the finished scene, and not the text and pictures a game draws over it: `Grade { exposure, contrast,
+saturation, warmth, shadows, highlights }`. It needs `world.quality.grade = true`, and the one it starts
+with changes nothing and costs no pass; any other takes about a third of a millisecond at 1920x1080 on an RX 550. To fade by the hour
+or the weather, set `world.grade = clear.toward(storm, 0.3)` each step. `quality grade=on` switches it in a script, and scripts
+read `grade.warmth`, `grade.shadows.b` and the rest.
 
 ## The valley
 
@@ -441,6 +450,9 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `ways(low, high, cell, radius, floor)` | a grid of where someone fits; `route(from, to)` gives the turning points |
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 16128 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
+| `fade.play(&skin, Play::of(clip), 0.3)`, `fade.pose(moves, 0.3)`, `fade.bend(&skin, world, "anna")` | with one `Fade` for each body, a clip or a pose gives way to the next over 0.3 s; one broken off half way goes on from where the body is. `Play { stride, .. }` keeps two walks in step, `once` stops at the end, `fade.off` shows each change at once |
+| `skin.stance(clip, t)`, `skin.stance_of(&moves)`, `a.mix(&b, 0.4)`, `a.mix_by(&b, 1.0, &skin.mask(&["spine"])?)`, `skin.show(&stance)` | poses taken apart and mixed by weights of your own, limbs as long as they are; by a mask, the arms of one on the legs of another |
+| `skin.take_clip(&other, clip)` | a clip of another file (`Skin::load_clips`) as one of this model's own, its bones matched by name, or why it does not fit |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive, with its own model (`src/world/car/car.glb`, remade by `gen.mjs` beside it) and your paint: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
 | `add_bike("bike", Bike::default(), feet, yaw)` | the same on two wheels, by the same keys and calls: it leans into its bends, stands on its stand when nobody is on it, throws its rider in a hard crash (`thrown()`, for the game to `tumble` them) and lies there until `set_upright`. `astride("player")` is where a rider's seat, hands and feet go, for the game to pose them. Its model is text, `src/world/car/bike.shape`, and all bikes are drawn from the same meshes |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck; `tumble(&hit.what, hit.throw)` throws one it met at speed (`tumble_from` one who was lying); nobody is ever left inside a moving car |
@@ -614,7 +626,7 @@ A script's `read` lists the pictures on screen with their names, and `expect ima
 | `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stand a post on the ground at x and z, hang a cable between two posts (a fourth word is its slack), set a thing burning; `expect` then knows `p0.down`, `p0.burnt`, `wire.sag`, `wire.low`, `wire.held`, `wire.in` and `wire.on.car` |
 | `put player 1 0 4 90` | put a walker's feet, or a thing, at x y z, turned so many degrees; for getting somewhere without walking there |
 | `put player by anna 90 0.8` | stand somebody so many degrees round from the way another faces, or from where the head is of one who lies, so many metres off and facing them |
-| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees from shut, signed as its range is, `door.locked`, `triangles` after `stats`, `step.worst` the milliseconds of work in the slowest step since that was last read, however busy the PC, `heard.knock`, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
+| `expect z > 149`, `expect grounded true` | fail the run if not so (`crate0.z` reads another thing, `anna.facing`, `anna.grounded`, `door.there`, `door.swung` in degrees from shut, signed as its range is, `door.locked`, `triangles` after `stats`, `step.worst` the milliseconds of work in the slowest step since that was last read, however busy the PC, `heard.knock`, `anna.fading` how much of the move a `Fade` is coming to shows and `anna.clip` which that is, `loop.wind`, `splashes`, `anna.depth`, `anna.holding`, `crate.held`, `crate.tilt`, `anna.struck`, `desk.open` 0 to 1, `desk.kept`, `spoon.stowed`, `anna.climbing`, `anna.vaulting` (0 not, 1 a step, 2 a vault, 3 a climb, 4 up on to it, 5 caught in the air, 6 on a rail), `anna.ragdoll` 1 while limp, `anna.lain` seconds at rest, `anna.apart` metres the joints are off, `anna.in.ben` metres one drawn skin is deep in another, `anna.Hand.in.ben` the same of a part and `anna.Hand.off.ben` how far it is from it, `dents`, `free_mouse`, `quit`, `paused`, `focused`, `fullscreen`, `camera.yaw`, `camera.pitch`) |
 
 The [playtest skill](.claude/skills/playtest/SKILL.md) has these and more: `tap`, `drag`, `window`, `clock`,
 `camera`, `tell`, `expect state`.

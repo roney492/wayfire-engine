@@ -16,6 +16,10 @@ use crate::lay::Dots;
 use crate::wrists::Arm;
 use crate::{Mesh, Vertex, World};
 
+/// (under this module, so that it reads the tracks and nodes below)
+#[path = "blend.rs"]
+pub(crate) mod blend;
+
 pub struct Bone {
     pub name: String,
     /// Always an earlier bone.

@@ -7,7 +7,7 @@ text script with no window and answers in text.
 
 - `src/lib.rs` the public API, `src/world.rs` things, physics, ground, player and the clip check
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
-- `src/world/crag.rs` steep ground broken into rock, drawn, solid and in heights; `src/world/climb.rs` going up it hand over hand; `src/world/clear.rs` bodies out of it
+- `src/world/crag.rs` steep ground broken into rock, drawn, solid and in heights; `src/world/climb.rs` going up it hand over hand, `climb/leg.rs` how a climber's leg is bent; `src/world/clear.rs` bodies out of it
 - `src/world/swim.rs` walkers out of their depth, and divers
 - `src/world/boat.rs` boats: floated at eight points of the hull, rowed or driven, and who sits in them
 - `src/under.rs`, `src/under.wgsl` the view under water, bubbles, motes and dulled sound
@@ -24,6 +24,7 @@ text script with no window and answers in text.
 - `src/render.rs`, `src/shader.wgsl`, `src/ao.wgsl` drawing; `src/window.rs` the playable window and gamepad
 - `src/pack.rs`, `src/pack/blocks.rs` pictures in blocks for the card (BC7, BC5), and the folder they are kept in; `src/cost.rs` memory by kind and time of the program's own
 - `src/relief.rs` relief worked out from a picture's colours, made steeper, or laid on a mesh that has only colours
+- `src/grade.rs`, `src/grade.wgsl` the finished scene coloured as `world.grade` says, under the game's text
 - `src/hud.rs`, `src/hud.wgsl` the game's text, rectangles and pictures; `src/font/` the font and its licence
 - `src/garment.rs` clothes over a character, cut from its own mesh; `src/pieces.rs` the pieces of a picture that such a mesh shows
 - `src/hair.rs` a character's hair, found by its colour, and the eyes in a face; `src/tail.rs` a tail of it that swings; `src/strands.rs`, `src/strands.wgsl` the hairs drawn over it
@@ -35,6 +36,7 @@ text script with no window and answers in text.
 - `src/assets.rs` glTF models and lighter copies
 - `src/shape.rs`, `src/shape/` models written as text (`docs/SHAPES.md`; examples in `examples/shapes`)
 - `src/skin.rs` rigged characters, bent on the graphics card
+- `src/blend.rs` clips and poses that cross-fade, poses taken apart and mixed, a clip of another file made a model's own
 - `src/struggle.rs` somebody held who fights it, in bursts; `src/touch.rs` one body laid on another, a limb bent round one; `src/handover.rs` a body given from one way of posing it to another without a jump
 - `src/lay.rs` a hand laid on a drawn skin, an arm bent and a head turned out of one, by the skins as they come out last; `src/skins.rs` how deep one drawn skin is in another, for scripts (`print anna.in.ben`)
 - `src/crowd.rs` things of one mesh drawn at once, lighter the smaller they are on screen

@@ -77,6 +77,8 @@ mod water;
 mod ways;
 mod weather;
 mod widgets;
+mod wind;
+pub use wind::Sways;
 mod window;
 mod world;
 mod wrists;

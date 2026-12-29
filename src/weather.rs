@@ -17,7 +17,7 @@ pub struct Weather {
     pub haze: f32,
     pub rain: f32,
     pub snow: f32,
-    /// The wind that slants what falls, in metres a second along x and z.
+    /// The wind that slants what falls and moves what grows (`World::sways`), in metres a second along x and z.
     pub wind: Vec2,
     /// How wet the ground and what lies open to the sky is; at 1 water stands in the hollows.
     pub wet: f32,

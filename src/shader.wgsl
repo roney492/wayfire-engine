@@ -52,6 +52,7 @@ struct Frame {
     cover: vec4f,         // what grows over a place's own ground (cover.wgsl): its colour, and how much there is
     parch: vec4f,         // that where it is dry, and metres that its picture covers
     tufts: vec4f,         // how far off the last of the grass stands
+    wind: vec4f,          // the way it blows along x and z, how hard, 0 to 1, and how many gusts have gone by (wind.wgsl)
 }
 
 struct Limb {
@@ -242,6 +243,9 @@ fn inside(p: vec3f) -> bool {
 }
 
 fn placed(in: In) -> vec3f {
+    if (in.thing.y & 15u) == 3u && left_out(in.m3.xyz, in.wave.x) {
+        return in.m3.xyz;
+    }
     var own = in.pos;
     if (in.thing.y & WAVES) != 0u {
         // a wave runs from the end that stays to the end that swings most, which it moves by the square
@@ -252,9 +256,10 @@ fn placed(in: In) -> vec3f {
     }
     var world = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(own, 1.0)).xyz;
     let look = in.thing.y & 15u;
-    if look == 3u {  // grass leans with the wind, more at the tip
-        let sway = sin(frame.sun.w * 1.7 + world.x * 0.7 + world.z * 0.45) * 0.07 * in.uv.y * in.uv.y;
-        world = tufted(world + vec3f(sway, 0.0, sway * 0.6), in.m3.xyz, in.wave.x);
+    if look == 3u {  // grass lies over in the wind
+        world = tufted(blown(in, world, in.pos, in.uv.y), in.m3.xyz, in.wave.x);
+    } else if (in.thing.y & SWAYS) != 0u {
+        world = blown(in, world, in.pos, 0.0);
     }
     if look == 7u {  // weed goes with the water: a wave runs up it
         let t = frame.sun.w * 0.8 + in.m3.x * 0.5 + in.m3.z * 0.35;
@@ -266,7 +271,7 @@ fn placed(in: In) -> vec3f {
     }
     if (in.thing.y & (BENDS | WAVES)) == BENDS {
         let mid = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.piece, 1.0)).xyz;
-        world = aside(world, in.m3.xyz, mid);
+        world = aside(world, in.m3.xyz, blown(in, mid, in.piece, 0.5));
     }
     return world;
 }
@@ -401,6 +406,12 @@ fn on_screen(p: vec3f) -> vec4f {
     return frame.view_proj * vec4f(p - frame.eye.xyz, 1.0);
 }
 
+// Whether a corner is so far out of the picture that no blade or leaf it is of can reach into it: the light round it
+// takes many readings, which nobody would see.
+fn off_screen(clip: vec4f) -> bool {
+    return max(abs(clip.x), abs(clip.y)) > clip.w * 1.3 + 3.0;
+}
+
 fn stood(in: In) -> Out {
     let world = placed(in);
     var out: Out;
@@ -420,13 +431,21 @@ fn vs(in: In) -> Out {
     // Blades and leaves are lit as the ground under them and the crown they are of, which is much the
     // same from one corner to the next: asked for here, and not for each pixel of all that are in a view.
     let look = in.thing.y & 15u;
+    if look == 3u && left_out(in.m3.xyz, in.wave.x) || (look == 3u || look == 4u) && off_screen(out.clip) {
+        return out;
+    }
     if look == 3u || look == 7u {
         out.thrown = bounced(out.pos, vec3f(0.0, 1.0, 0.0), normalize(frame.eye.xyz - out.pos));
-        if look == 3u && frame.cover.w > 0.0 {
-            out.color *= growth(in.m3.xz);
+        if look == 3u {
+            out.color *= 1.0 + 0.8 * sheen;
+            if frame.cover.w > 0.0 {
+                out.color *= growth(in.m3.xz);
+            }
         }
     } else if look == 4u {
         out.thrown = bounced(out.pos, normalize(out.normal), normalize(frame.eye.xyz - out.pos));
+    } else if look == 1u {
+        out.color.g = sweep(out.pos.xz);
     }
     return out;
 }
@@ -1249,7 +1268,7 @@ fn fs_ground(in: Out) -> Targets {
     }
     var stone = mix(rock, clinging * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
     stone *= 1.0 - 0.45 * smoothstep(0.05, 0.9, -broken.y);
-    var color = mix(moss, stone, rocky);
+    var color = swept(mix(moss, stone, rocky), in.color.g, 1.0 - rocky);
     var sand = Beach(vec3f(0.0), vec3f(0.5, 0.5, 1.0));
     if sandy > 0.0 {
         // darker and lighter drifts of it

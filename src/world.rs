@@ -451,7 +451,7 @@ pub enum Look {
     Plain,
     Ground,
     Water,
-    /// Lit like the ground under it and moved by the wind; `uv.y` is 0 at the root and 1 at the tip.
+    /// Lit like the ground under it and bent by the wind (`Weather::wind`); `uv.y` is 0 at the root and 1 at the tip.
     Grass,
     /// Leaf cards whose normals round off the whole crown: lit the same from either side.
     Foliage,
@@ -1212,6 +1212,9 @@ pub struct World {
     pub grade: crate::Grade,
     /// How far the rain has blown, and the snow.
     pub(crate) blown: [Vec2; 2],
+    /// What gives to the wind, by its batch's name, and how many gusts have gone by.
+    pub(crate) swaying: HashMap<String, crate::Sways>,
+    pub(crate) gusts: f64,
     /// What a script's `tell` lines have said, until the game asks.
     pub(crate) told: BTreeMap<String, String>,
     reports: BTreeMap<String, f32>,
@@ -2813,6 +2816,7 @@ impl World {
         self.trimmed = self.meshes.len();
         self.watch_shapes();
         self.blow();
+        self.carry_gusts();
         self.keys_pressed = std::mem::take(&mut self.keys_new);
         // (with nothing held, as mostly, none of this asks for memory)
         let held: BTreeSet<String> = self.keys_down.union(&self.keys_pressed).cloned().collect();
@@ -3639,7 +3643,7 @@ impl World {
     }
 
     /// A value a script can print or expect: `x`, `grounded`, `clips`, `barrel0.z`, `anna.facing`
-    /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
+    /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `wind` (how hard it blows on plants, 0 to 1), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
     /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `anna.through.ben` (what is left of that once both have given) and `anna.pressed` (metres, where that is deepest, see soft.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
@@ -3671,6 +3675,7 @@ impl World {
             "camera.zoom" => return Some(self.camera.zoom),
             "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
+            "wind" => return Some(self.blowing()),
             "loose_ms" => return Some(self.loose_took),
             "soft_ms" => return Some(self.yields.took),
             "clips" => return Some(self.clips.len() as f32),

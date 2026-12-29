@@ -17,7 +17,7 @@
 | 🔤 **Text and menus** | Smooth text, pictures, see-through rectangles with round corners and borders, sharp at any window size; buttons, picture cards, toggles and sliders for mouse and gamepad; a paused world behind a menu; a script reads what is on screen |
 | 🪟 **Title, icon, splash** | The window opens with a splash that keeps moving while the game loads and fades into it; a game gives its own title, icon and words |
 | ☀️ **Light** | Sun and sky read from a photograph, soft shadows out to 220 m, day and night with a moon and stars, lamps that light their own room, light that comes off what it falls on (into a room by its door and windows, off its floor and walls, up under a porch), glass, ambient occlusion, haze, anti-aliasing |
-| 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through |
+| 🌧️ **Weather** | Rain and snow that stay out from under roofs, overcast light, lightning, wet ground with puddles, lying snow, and clothes that show what they have been through; wind whose gusts travel over the grass, bend trees and flutter their leaves |
 | 🌊 **Water** | Ripples over a bed that shows through and darkens with depth, the banks and sky mirrored, shores that curve, with foam and damp sand where the waves run up, rings and spray round whoever wades or whatever falls in, and wading slows them |
 | 📜 **Scripted runs** | Drive the game from a text file and read back what happened |
 | 👂 **Hearing in words** | `listen` says what was played, how far off and how loud, with no audio device |

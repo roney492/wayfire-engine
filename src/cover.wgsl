@@ -103,6 +103,11 @@ fn tufts_left(far: f32) -> f32 {
     return (1.0 - 0.65 * smoothstep(0.2, 0.75, far / reach)) * (1.0 - smoothstep(0.75, 1.0, far / reach));
 }
 
+// Whether that tuft is one of those left out: nothing more need be asked about any corner of it.
+fn left_out(root: vec3f, own: f32) -> bool {
+    return frame.tufts.x > 0.0 && tufts_left(distance(root.xz, frame.eye.xz)) <= own;
+}
+
 // A blade's corner of a tuft that stands at `root`: `own` is which of the tufts it is, 0 to 1. Those that are left out
 // from there on go into the ground, and the rest are the wider for it.
 fn tufted(corner: vec3f, root: vec3f, own: f32) -> vec3f {

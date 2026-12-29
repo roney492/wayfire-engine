@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::path::Path;
 
-use wayfire_engine::math::{Mat4, Quat, Vec3};
-use wayfire_engine::{Batch, Grass, Look, Mesh, Pose, SharedShape, Vertex, World, load_model, simplified};
+use wayfire_engine::math::{Mat4, Quat, Vec2, Vec3};
+use wayfire_engine::{Batch, Grass, Look, Mesh, Pose, SharedShape, Sways, Vertex, World, load_model, simplified};
 
 /// Half the side of the square that is planted.
 const HALF: f32 = 435.0;
@@ -770,6 +770,11 @@ pub fn add(world: &mut World, sites: &[Vec3], assets: &Path) -> Vec<Vec3> {
     let feet = trees(world, assets, sites, &mut taken, leaf);
     bushes(world, sites, &taken, &feet, leaf);
     plants(world, assets, sites, &taken, &feet);
+    // a light wind, for all that grows
+    world.weather.wind = Vec2::new(0.5, 0.2);
+    for (name, how) in [("trunk", Sways::TREE.wood()), ("leaves", Sways::TREE), ("bush", Sways::BUSH), ("fern", Sways::HERB), ("sorrel", Sways::HERB)] {
+        world.sways(name, how);
+    }
     grass(world, sites, taken);
     feet
 }

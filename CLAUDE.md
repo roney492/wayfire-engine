@@ -9,6 +9,7 @@ text script with no window and answers in text.
 - `src/scenery.rs` one copy of a batch taken out or moved, a mesh made anew, loose things that tip and settle
 - `src/world/crag.rs` steep ground broken into rock, drawn, solid and in heights; `src/world/climb.rs` going up it hand over hand, `climb/leg.rs` how a climber's leg is bent; `src/world/clear.rs` bodies out of it
 - `src/cover.rs`, `src/cover.wgsl` what grows over a place's own ground: turf, worn earth, its ragged edge over paving, tufts that thin out
+- `src/wind.rs`, `src/wind.wgsl` grass, trees and bushes in the wind: gusts that travel, how hard it blows, what gives to it
 - `src/world/spare.rs` the drawn ground let go of once it is on the card
 - `src/world/stowed.rs` the vertices and indices of meshes that no thing is drawn with, packed small until asked for
 - `src/world/swim.rs` walkers out of their depth, and divers

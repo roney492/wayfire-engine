@@ -19,6 +19,8 @@ use crate::{Graphics, Lamp, Look, Mesh, Vertex, World};
 mod bounce;
 #[cfg(test)]
 mod plain;
+#[cfg(test)]
+mod windy;
 
 /// A pane with a lamp behind it, as the shader is told: one past `Look::Glass`.
 const LIT_PANE: u32 = Look::Glass as u32 + 1;
@@ -40,6 +42,8 @@ const HIT: u32 = 256;
 const WAVES: u32 = 512;
 /// Near enough for hairs to be drawn over its hair, which is darker under them.
 const STRANDS: u32 = 1024;
+/// Gives to the wind as it is drawn (`World::sways`): how is in its wave.
+const SWAYS: u32 = 2048;
 /// As many people as leaves give way to at once, the nearest to the camera, no farther off than
 /// this, and as many capsules as they have between them.
 const PEOPLE: usize = 8;
@@ -148,6 +152,8 @@ struct Uniforms {
     gaze: [f32; 4],
     /// What grows over the ground, as `World::cover_told` gives it.
     cover: [[f32; 4]; 3],
+    /// The wind on what grows, as `World::wind_told` gives it.
+    wind: [f32; 4],
 }
 
 const PER_VERTEX: [wgpu::VertexAttribute; 5] =
@@ -170,7 +176,7 @@ fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
 
 /// The shader of a scene, for so many samples to a pixel.
 fn scene_code(samples: u32) -> String {
-    let mut code = concat!(include_str!("shader.wgsl"), include_str!("strands.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("cover.wgsl"), include_str!("render/bounce.wgsl")).to_string();
+    let mut code = concat!(include_str!("shader.wgsl"), include_str!("strands.wgsl"), include_str!("under.wgsl"), include_str!("shore.wgsl"), include_str!("cover.wgsl"), include_str!("wind.wgsl"), include_str!("render/bounce.wgsl")).to_string();
     if samples == 1 {
         // a pixel is a leaf's or it is not: by the half of it, or every leaf would be that much bigger
         code = code.replace("if cover <= 0.0 ", "if cover < 0.5 ");
@@ -2001,13 +2007,21 @@ impl Renderer {
             let tints = world.batch_tints.get(&batch.name);
             let waves = world.batch_waves.get(&batch.name);
             let long = world.meshes.head(batch.levels[0].0).wave.map(|wave| wave.long);
-            let instance = |j: usize, model: Mat4, bends: bool| {
+            let gives = world.swaying(&batch.name).filter(|_| long.is_none());
+            let instance = |j: usize, model: Mat4, bends: bool, distance: f32| {
                 let mut one = instance(model, id, batch.look, bends);
                 one.tint = tints.and_then(|t| t.get(j)).copied().unwrap_or([1.0; 4]);
                 one.wave = waves.and_then(|w| w.get(j)).copied().unwrap_or([0.0; 4]);
                 if let Some(long) = long {
                     one.wave[1] *= long;
                     one.look |= WAVES;
+                }
+                if let Some([bend, boughs, leaves]) = gives && distance < crate::wind::FADES[1] {
+                    let left = crate::wind::left(distance);
+                    one.look |= SWAYS;
+                    // (its glow stays; leaves are too small to be seen to flutter so far off)
+                    let leaves = if distance < crate::wind::LEAVES { leaves } else { 0.0 };
+                    one.wave[..3].copy_from_slice(&[bend * left, boughs * left, leaves]);
                 }
                 one
             };
@@ -2020,10 +2034,10 @@ impl Renderer {
                 let radius = self.meshes[batch.levels[0].0].radius * model.x_axis.truncate().length();
                 let bends = bends && beside_people(bodies, place, radius);
                 if seen(&frustum, place, radius) {
-                    near[level].push(instance(j, *model, bends));
+                    near[level].push(instance(j, *model, bends, distance));
                 }
                 if in_water(batch.look, place, radius) {
-                    reflected.push(instance(j, *model, false));
+                    reflected.push(instance(j, *model, false, distance));
                 }
                 for (k, (square, side)) in shade.iter_mut().zip(&lit).enumerate() {
                     if batch.shadows
@@ -2033,11 +2047,11 @@ impl Renderer {
                         && casts(side, place, radius, k)
                         && if k == 0 { shades_seen(&frustum, place, radius, sun, reach[0]) } else { far }
                     {
-                        square.push(instance(j, *model, bends));
+                        square.push(instance(j, *model, bends, distance));
                     }
                 }
                 if keeps_off(batch.look, place, radius) {
-                    shade[2].push(instance(j, *model, bends));
+                    shade[2].push(instance(j, *model, bends, f32::INFINITY)); // (kept for a while, so out of the wind)
                 }
             }
             for (found, &(mesh, _)) in near.into_iter().zip(&batch.levels) {
@@ -2298,6 +2312,7 @@ impl Renderer {
             caustic: own.map_or([0.0; 4], |l| [l.caustics.max(0.0), 1.0 / l.caustics_size.max(1e-6), l.caustics_speed, l.caustics_below]),
             gaze: (target - eye).normalize_or(Vec3::Z).extend(f32::from(u8::from(world.camera.ortho.is_some()))).to_array(),
             cover: world.cover_told(),
+            wind: world.wind_told(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
         if let Some(y) = level.filter(|_| mirroring) {
@@ -2315,6 +2330,8 @@ impl Renderer {
             self.queue.write_buffer(&self.mirror_uniforms, 0, bytemuck::bytes_of(&seen_there));
         }
         uniforms.light = far_light;
+        // these two are kept for a while: plants stand upright in them
+        uniforms.wind = [0.0; 4];
         self.queue.write_buffer(&self.far_uniforms, 0, bytemuck::bytes_of(&uniforms));
         if open_again {
             uniforms.light = uniforms.open;

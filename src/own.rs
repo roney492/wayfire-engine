@@ -22,8 +22,8 @@ const ABOUT: f32 = 0.15;
 const LONG: f32 = 0.3;
 /// The side of the cubes that each keep which point of the skin is nearest.
 const FINE: f32 = 0.012;
-const UNASKED: u32 = u32::MAX;
-const NOWHERE: u32 = u32::MAX - 1;
+const UNASKED: u16 = u16::MAX;
+const NOWHERE: u16 = u16::MAX - 1;
 
 /// A body at rest: its skin, the bone that has each point of it, and the lumps it is of but for its hands'.
 pub(crate) struct Own {
@@ -36,8 +36,9 @@ pub(crate) struct Own {
     arms: [(Vec<(usize, usize, Vec3)>, Vec<u32>); 2],
     low: Vec3,
     size: [usize; 3],
-    /// The point nearest to the middle of each cube, once that has been asked.
-    near: Vec<Cell<u32>>,
+    /// The point nearest to the middle of each cube, once that has been asked. (Of a skin with more points than
+    /// it can name those past them are looked for each time.)
+    near: Vec<Cell<u16>>,
 }
 
 /// Found once, when it is first asked for; none for whoever has no arms.
@@ -78,12 +79,16 @@ impl Own {
             return None;
         }
         let near = &self.near[x + self.size[0] * (y + self.size[1] * z)];
-        if near.get() == UNASKED {
-            let middle = self.low + (Vec3::new(x as f32, y as f32, z as f32) + 0.5) * FINE;
-            near.set(self.felt.by(middle).unwrap_or(NOWHERE));
-        }
-        let i = near.get();
-        if i == NOWHERE || self.of[i as usize] != bone {
+        let i = match near.get() {
+            UNASKED => {
+                let found = self.felt.by(self.low + (Vec3::new(x as f32, y as f32, z as f32) + 0.5) * FINE);
+                near.set(found.map_or(NOWHERE, |i| u16::try_from(i).ok().filter(|&i| i < NOWHERE).unwrap_or(UNASKED)));
+                found?
+            }
+            NOWHERE => return None,
+            i => u32::from(i),
+        };
+        if self.of[i as usize] != bone {
             return None;
         }
         let (off, way) = self.felt.off(p, i);

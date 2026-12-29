@@ -634,7 +634,7 @@ impl World {
             // what is in its way is knocked out of it
             let (name, body, spec) = (self.boats.list[i].name.clone(), self.boats.list[i].body, &self.boats.list[i].spec);
             let (mass, half, top) = (spec.mass, Vec2::new(spec.wide, spec.long) * 0.5, spec.side + 0.75);
-            let kept = self.run_into(&name, body, mass, half, [-1.6, top]);
+            let kept = self.run_into(&name, body, *self.physics.bodies[body].position(), mass, half, [-1.6, top]);
             self.boats.list[i].was.1 *= kept;
         }
     }

@@ -206,8 +206,23 @@ pub(crate) struct Cars {
     smoke: Vec<damage::Puff>,
     /// Who came off a bike in the last step.
     thrown: Vec<Thrown>,
+    /// What goes along the roads by itself near the player: its body, and half its size.
+    passing: Vec<(String, RigidBodyHandle, Vec3)>,
     /// The meshes that all bikes are drawn from: what each is called, and what of a bike it is.
     bike: Vec<(String, usize, Part)>,
+}
+
+impl Cars {
+    /// Something that goes by itself from now on runs into whoever is in its way as a car does. Its body has
+    /// its origin on the ground under its middle.
+    pub(super) fn pass(&mut self, name: &str, body: RigidBodyHandle, half: Vec3) {
+        self.passed(name);
+        self.passing.push((name.into(), body, half));
+    }
+
+    pub(super) fn passed(&mut self, name: &str) {
+        self.passing.retain(|p| p.0 != name);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1385,6 +1400,16 @@ impl World {
                 self.crash(i);
             }
         }
+        // (as heavy as such things are for their size)
+        for (name, body, half) in self.cars.passing.clone() {
+            // one that slides on its side is as wide there as it was high, and off to that side
+            let at = *self.physics.bodies[body].position();
+            let level = Quat::from_rotation_y(yaw_of(at.rotation));
+            let top = level.inverse() * at.rotation * Vec3::Y;
+            let pose = Pose::from_parts(at.translation + level * Vec3::X * (half.y * top.x), level);
+            let wide = Vec2::new(half.x * top.y.abs() + half.y * top.x.abs(), half.z);
+            self.run_into(&name, body, pose, half.x * half.y * half.z * 960.0, wide, [-0.2, half.y * 2.0]);
+        }
     }
 
     /// Who and what moving cars have struck since the last step.
@@ -1397,16 +1422,15 @@ impl World {
     fn crash(&mut self, i: usize) {
         let car = &self.cars.list[i];
         let (name, body, mass, half) = (car.name.clone(), car.body, car.spec.mass, car.form.half);
-        let kept = self.run_into(&name, body, mass, half, [-1.4, 1.4]);
+        let kept = self.run_into(&name, body, *self.physics.bodies[body].position(), mass, half, [-1.4, 1.4]);
         let car = &mut self.cars.list[i];
         car.knock = (1.0 - kept) * car.was.1.length();
         car.was.1 *= kept;
     }
 
     /// The same for anything `half` as wide and long that meets what has its middle between `tops`, from
-    /// its own. Gives how much of its way it has left after throwing them.
-    pub(super) fn run_into(&mut self, name: &str, body: RigidBodyHandle, mass: f32, half: Vec2, tops: [f32; 2]) -> f32 {
-        let pose = *self.physics.bodies[body].position();
+    /// its own, where `pose` has it. Gives how much of its way it has left after throwing them.
+    pub(super) fn run_into(&mut self, name: &str, body: RigidBodyHandle, pose: Pose, mass: f32, half: Vec2, tops: [f32; 2]) -> f32 {
         let velocity = self.physics.bodies[body].linvel();
         if velocity.length() < 1.5 {
             return 1.0;

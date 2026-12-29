@@ -112,7 +112,7 @@ pub use world::shot::{Matter, Struck};
 pub use volley::{Loose, Round, Volley};
 pub use ways::Ways;
 pub use weather::{Weather, Worn};
-pub use world::convoy::{Convoy, Underway, Vehicle};
+pub use world::convoy::{Convoy, Going, Underway, Vehicle};
 pub use world::throng::{Cycle, Errand, Met, Passer, Pastime, Throng, Told};
 pub use world::{
     Meant, Posed,

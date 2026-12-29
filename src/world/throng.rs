@@ -43,9 +43,9 @@ const RUNS: f32 = 2.2;
 pub struct Cycle {
     /// The bones as `World::set_bones` takes them, evenly spread over the time it takes.
     frames: Vec<Vec<Mat4>>,
-    seconds: f32,
+    pub(super) seconds: f32,
     /// Metres it takes them over the ground each time round, 0 for one who stays.
-    far: f32,
+    pub(super) far: f32,
 }
 
 /// A body that many of them share, with all that it can do.
@@ -96,6 +96,19 @@ impl Passer {
         self.off = skin.by.inverse();
         self.rounds.push(Cycle { frames, seconds: seconds.max(0.01), far });
         self.rounds.len() - 1
+    }
+
+    /// So far through a round, 0 to 1, which begins again at its end.
+    pub(super) fn posed(&self, round: usize, phase: f32) -> Vec<Mat4> {
+        let Some(frames) = self.rounds.get(round).map(|r| &r.frames).filter(|f| !f.is_empty()) else { return Vec::new() };
+        let x = phase.rem_euclid(1.0) * frames.len() as f32;
+        between(&frames[x as usize % frames.len()], &frames[(x as usize + 1) % frames.len()], x.fract())
+    }
+
+    /// The same for one gone through once, from its first pose to its last.
+    pub(super) fn through(&self, round: usize, part: f32) -> Vec<Mat4> {
+        let count = self.rounds.get(round).map_or(1, |r| r.frames.len().max(1)) as f32;
+        self.posed(round, part.clamp(0.0, 0.999) * (count - 1.0) / count)
     }
 
     /// The first pose of a round, for one that stays in it.
@@ -233,6 +246,11 @@ pub struct Told {
 
 /// Somebody or something that is not to be walked into: where, and how wide.
 type Bar = (Vec2, f32);
+
+/// So far from one pose to another.
+pub(super) fn between(a: &[Mat4], b: &[Mat4], t: f32) -> Vec<Mat4> {
+    a.iter().zip(b).map(|(a, b)| *a + (*b - *a) * t).collect()
+}
 
 fn flat(p: Vec3) -> Vec2 {
     Vec2::new(p.x, p.z)
@@ -821,12 +839,8 @@ impl One {
         let Some(round) = build.rounds.get(self.doing) else { return };
         // as far through a stride as the ground they have gone over
         self.phase = (self.phase + if round.far > 0.0 { self.speed * dt / round.far } else { dt / round.seconds }).fract();
-        let count = round.frames.len();
-        let x = self.phase * count as f32;
-        let (a, b) = (&round.frames[x as usize % count], &round.frames[(x as usize + 1) % count]);
-        let between = |a: &[Mat4], b: &[Mat4], t: f32| -> Vec<Mat4> { a.iter().zip(b).map(|(a, b)| *a + (*b - *a) * t).collect() };
         // (what is between two frames is not seen from further off)
-        let mut bones = if far < PACES[1].0 { between(a, b, x.fract()) } else { a.clone() };
+        let mut bones = if far < PACES[1].0 { build.posed(self.doing, self.phase) } else { round.frames[(self.phase * round.frames.len() as f32) as usize % round.frames.len()].clone() };
         if self.come < 1.0 && self.was.len() == bones.len() {
             self.come = (self.come + dt / EASE).min(1.0);
             bones = between(&self.was, &bones, self.come);

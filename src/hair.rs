@@ -110,7 +110,7 @@ impl Skin {
             loose: *loose,
             tail: found.tail.map(|t| t.0),
         };
-        mesh.strands = grow(&scalp, &|p| stands.back(self, p)).map(Into::into);
+        mesh.strands = grow(&scalp, &|p| stands.back(self, p));
         hung.len()
     }
 }

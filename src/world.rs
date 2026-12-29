@@ -146,7 +146,7 @@ pub struct Mesh {
     pub(crate) hair: Option<crate::loose::Swing>,
     /// And the tail it is tied in, and the hairs over all of it, that `tail` and `strands` made.
     pub(crate) tail: Option<Rc<crate::tail::Tail>>,
-    pub(crate) strands: Option<Rc<crate::strands::Strands>>,
+    pub(crate) strands: Option<crate::strands::Strands>,
     pub(crate) cloth: [Option<crate::loose::Swing>; crate::loose::CLOTHS],
     /// Meshes with fewer and fewer triangles, each drawn in its place where it is smaller on screen
     /// than so many pixels, from `World::thin_far_off`.

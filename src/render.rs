@@ -1654,6 +1654,7 @@ impl Renderer {
             let Some(strands) = &world.meshes[run.mesh].strands else { continue };
             near.extend((run.from..run.to).filter(|&i| instances[i as usize].look & STRANDS != 0).map(|i| (run.mesh, i)));
             if near.last().is_some_and(|n| n.0 == run.mesh) && self.meshes[run.mesh].strands.is_none() {
+                let strands = strands.ribbons();
                 let put = |data: &[u8], usage| of_kind(MESH, || filled(&self.device, &self.queue, data, usage));
                 let put = [
                     put(bytemuck::cast_slice(&strands.drawn), wgpu::BufferUsages::VERTEX),
@@ -1661,6 +1662,14 @@ impl Renderer {
                     put(bytemuck::cast_slice(&strands.indices), wgpu::BufferUsages::INDEX),
                 ];
                 self.meshes[run.mesh].strands = Some((put, strands.indices.len() as u32));
+            }
+        }
+        // those who have gone are let go of; in a town there is always another
+        let mut over = self.meshes.iter().filter(|m| m.strands.is_some()).count().saturating_sub(crate::strands::KEPT);
+        for (id, mesh) in self.meshes.iter_mut().enumerate() {
+            if over > 0 && mesh.strands.is_some() && near.iter().all(|n| n.0 != id) {
+                mesh.strands = None;
+                over -= 1;
             }
         }
         near

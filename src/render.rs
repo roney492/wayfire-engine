@@ -1642,17 +1642,38 @@ impl Renderer {
         }
     }
 
-    /// A mesh's vertices and indices, the first time it is drawn.
-    fn put_on_card(&mut self, world: &World, id: usize) {
-        if self.meshes[id].buffers.is_some() {
-            return;
+    /// Those of the meshes that are not on the card yet.
+    fn put_on_card(&mut self, world: &World, meshes: impl Iterator<Item = usize>) {
+        let mut waiting = 0;
+        for id in meshes {
+            waiting += self.put_one(world, id);
+            // as with pictures: a whole world of them at once waits in as much memory again
+            if waiting > 16 << 20 {
+                self.queue.submit([]);
+                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+                waiting = 0;
+            }
         }
-        let mesh = &world.meshes[id];
+    }
+
+    /// A mesh's vertices and indices, the first time it is drawn. Gives how many bytes went.
+    fn put_one(&mut self, world: &World, id: usize) -> u64 {
+        if self.meshes[id].buffers.is_some() {
+            return 0;
+        }
+        // ground is let go once it is on a card, and made again for the next
+        let again = world.terrain.as_ref().filter(|_| world.meshes[id].is_let_go()).map(|t| t.mesh());
+        let mesh = again.as_ref().unwrap_or(&world.meshes[id]);
+        if !mesh.chunks.is_empty() && world.things.iter().any(|t| t.mesh == id && t.look == Look::Ground) {
+            world.ground_sent.set(true);
+        }
         let put = |data: &[u8], usage| of_kind(MESH, || filled(&self.device, &self.queue, data, usage));
         let vertices = put(bytemuck::cast_slice(&drawn(mesh, &pieces(mesh))), wgpu::BufferUsages::VERTEX);
         let indices = put(bytemuck::cast_slice(&mesh.indices), wgpu::BufferUsages::INDEX);
         let pulled = (!mesh.pulled.is_empty()).then(|| put(bytemuck::cast_slice(&mesh.pulled), wgpu::BufferUsages::VERTEX));
+        let went = vertices.size() + indices.size() + pulled.as_ref().map_or(0, |p| p.size());
         self.meshes[id].buffers = Some((vertices, indices, pulled));
+        went
     }
 
     /// The hairs of those people near enough for them to be seen: which mesh's, and whose instance.
@@ -2122,9 +2143,7 @@ impl Renderer {
         if self.mirror.as_ref().is_none_or(|m| m.size != small) {
             self.mirror = visible.iter().any(|r| r.water).then(|| self.make_mirror(small));
         }
-        for run in visible.iter().chain(casters.iter().flatten()).chain(&shown) {
-            self.put_on_card(world, run.mesh);
-        }
+        self.put_on_card(world, visible.iter().chain(casters.iter().flatten()).chain(&shown).map(|run| run.mesh));
         if own.is_some() && self.own_pipelines.is_none() {
             self.own_pipelines = Some(self.forge().own(&self.frame_layout, self.format, self.ids, self.samples));
             self.unkept = self.kept.is_some();

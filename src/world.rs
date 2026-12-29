@@ -44,6 +44,7 @@ pub use map::MapView;
 mod mover;
 mod road;
 pub(crate) mod shot;
+mod spare;
 pub(crate) mod stand;
 mod swim;
 pub use climb::{BentLeg, Climb, ClimbLeg, Grip};
@@ -1011,6 +1012,8 @@ pub struct World {
     pub(crate) skins: crate::skins::Kept,
     pub(crate) physics: PhysicsWorld,
     pub(crate) meshes: Vec<Mesh>,
+    /// Whether the ground has gone to the card since the last step: spare.rs.
+    pub(crate) ground_sent: std::cell::Cell<bool>,
     pub(crate) materials: Vec<Material>,
     pub(crate) things: Vec<Thing>,
     /// Where each was last found by its name (`thing_at`).
@@ -1400,6 +1403,8 @@ impl World {
         self.meshes.len() - 1
     }
 
+    /// A mesh as it was added or last changed. That of the ground has no vertices or indices once it has been
+    /// drawn, as in a run with no pictures: ask the terrain (`height_at`).
     pub fn mesh(&self, id: usize) -> &Mesh {
         &self.meshes[id]
     }
@@ -1821,6 +1826,9 @@ impl World {
         if let Some(at) = self.things.iter().position(|t| t.look == Look::Ground) {
             let old = self.things.remove(at);
             self.physics.remove_body(old.body);
+            if self.meshes[old.mesh].is_let_go() {
+                self.meshes[old.mesh].chunks.clear();
+            }
         }
         // its drawn mesh takes a third of the time a world is made in: it waits until something is drawn
         let mesh = if UNDRAWN.get() { Mesh::new(Vec::new(), Vec::new(), None) } else { terrain.mesh() };
@@ -1846,6 +1854,7 @@ impl World {
         let ground = self.things.iter().find(|t| t.look == Look::Ground).map(|t| t.mesh);
         if let (Some(mesh), Some(terrain)) = (ground, &self.terrain)
             && self.meshes[mesh].vertices.is_empty()
+            && !self.meshes[mesh].is_let_go()
         {
             self.meshes[mesh] = terrain.mesh();
         }
@@ -2741,6 +2750,7 @@ impl World {
         }
         let input = self.looked(*input);
         self.frame += 1;
+        self.spare();
         // (built up a piece at a time, a mesh has room for up to twice what is in it)
         for mesh in &mut self.meshes[self.trimmed..] {
             fit(&mut mesh.vertices);

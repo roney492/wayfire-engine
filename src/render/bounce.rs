@@ -420,9 +420,7 @@ impl Renderer {
             }
         }
         let meshes: Vec<usize> = self.bounce.runs.iter().flatten().flatten().map(|r| r.mesh).collect();
-        for mesh in meshes {
-            self.put_on_card(world, mesh);
-        }
+        self.put_on_card(world, meshes.into_iter());
 
         let Some(store) = &mut self.bounce.store else { return };
         let bytes: &[u8] = bytemuck::cast_slice(&all);

@@ -187,9 +187,9 @@ impl Terrain {
     }
 
     /// The ground as it is seen from far off: two triangles a cell.
-    pub(super) fn mesh(&self) -> Mesh {
+    pub(crate) fn mesh(&self) -> Mesh {
         let (side, cuts) = (self.cells + 1, self.cuts());
-        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
+        let mut mesh = Mesh::new(Vec::with_capacity(side * side), Vec::with_capacity(self.cells * self.cells * 6), None);
         for (i, j) in (0..side).flat_map(|j| (0..side).map(move |i| (i, j))) {
             let (y, shade) = self.rock(i * cuts, j * cuts);
             let pos = [i as f32 * self.cell - self.half(), y, j as f32 * self.cell - self.half()];

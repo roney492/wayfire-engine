@@ -61,14 +61,16 @@ pub(crate) fn memory(world: &World, renderer: &Renderer) -> Figures {
 }
 
 impl Renderer {
-    /// What `memory` tells with a picture of this size drawn, and all that it is drawn into still there.
-    pub(crate) fn memory_drawn(&mut self, world: &World, width: u32, height: u32) -> Figures {
+    /// What `memory` tells with a picture of this size drawn, and all that it is drawn into still there: in play
+    /// a step has followed, which lets go of what only the card needed.
+    pub(crate) fn memory_drawn(&mut self, world: &mut World, width: u32, height: u32) -> Figures {
         self.fit(world);
         let out = crate::render::target(&self.device, (width, height), self.format, wgpu::TextureUsages::RENDER_ATTACHMENT);
         let (color, depth) = (self.color_view(width, height), self.depth_view(width, height));
         self.draw(world, (width, height), &color, Some(&out.create_view(&Default::default())), None, &depth);
         self.overlay(world, &out);
         self.device.poll(wgpu::PollType::wait_indefinitely()).expect("the graphics device stopped");
+        world.spare();
         memory(world, self)
     }
 }

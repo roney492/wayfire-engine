@@ -879,7 +879,7 @@ fn play_noting(
                 // the one that `look` draws with holds every picture again, as no game does
                 renderer = None;
                 let Some(r) = drawing(&mut as_window, 4) else { return 2 };
-                let figures = r.memory_drawn(&world, *width, *height);
+                let figures = r.memory_drawn(&mut world, *width, *height);
                 let told: String = figures.iter().map(|(name, mb)| format!(" {}={mb:.0}", name.trim_start_matches("memory."))).collect();
                 say!("memory frame={} size={width}x{height}{told}", world.frame);
                 figures.into_iter().for_each(|(name, mb)| world.time(name, mb));

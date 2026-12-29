@@ -2916,9 +2916,14 @@ impl World {
         self.pressed = pressed;
     }
 
-    /// Grass with the patches it is to have where the player is now.
+    /// Grass with the patches it is to have round the player now, or round an eye that is set elsewhere.
     fn grown(&self, mut grass: Grass) -> Grass {
-        let Some(at) = self.player_motion().map(|m| m.feet) else { return grass };
+        let set = match &self.eye {
+            Some(Eye::Fixed(from, _)) => Some(*from),
+            Some(Eye::At(name, ..)) => self.middle_of(name),
+            None => self.camera.fixed.map(|(from, _)| from),
+        };
+        let Some(at) = set.or_else(|| self.player_motion().map(|m| m.feet)) else { return grass };
         let (cx, cz) = ((at.x / grass.cell).floor() as i32, (at.z / grass.cell).floor() as i32);
         let r = grass.radius;
         grass.patches.retain(|&(x, z), _| (x - cx).abs() <= r && (z - cz).abs() <= r);

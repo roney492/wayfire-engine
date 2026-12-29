@@ -14,13 +14,13 @@ fn grown(p: vec2f, worn: f32) -> f32 {
 
 // How dry what grows there is, 0 to 1.
 fn parched(p: vec2f) -> f32 {
-    return smoothstep(0.4, 0.78, noise(p * 0.0113 + 9.0) * 0.5 + noise(p * 0.071 + 3.0) * 0.35 + noise(p * 0.43) * 0.15);
+    return smoothstep(0.4, 0.76, noise(p * 0.0113 + 9.0) * 0.45 + noise(p * 0.071 + 3.0) * 0.37 + noise(p * 0.43) * 0.18);
 }
 
 // The colour of what grows there: some of it is deeper than the rest.
 fn growth(p: vec2f) -> vec3f {
     let deep = noise(p * 0.027 + 71.0) * 0.6 + noise(p * 0.23 + 5.0) * 0.4;
-    return mix(frame.cover.rgb, frame.parch.rgb, parched(p)) * mix(vec3f(1.22, 1.14, 1.2), vec3f(0.72, 0.8, 0.74), smoothstep(0.25, 0.75, deep));
+    return mix(frame.cover.rgb, frame.parch.rgb, parched(p)) * mix(vec3f(1.38, 1.2, 1.15), vec3f(0.62, 0.72, 0.7), smoothstep(0.25, 0.75, deep));
 }
 
 // Earth with turf over it. Where the two meet it is the higher that shows: stones stand out of thin turf, and
@@ -43,7 +43,7 @@ fn overgrown(s: Spot, worn: f32) -> Soil {
     // red and damp in places, and trodden to a pale dust in others
     let dusty = clamp(noise(s.at * 0.13 + 23.0) * 0.8 + worn * 0.45 - 0.25, 0.0, 1.0);
     var earth = bare.color * frame.moss_tint.rgb * mix(0.8, 1.12, noise(s.at * 0.37 + 3.0));
-    earth = mix(earth, vec3f(dot(earth, vec3f(0.6, 0.3, 0.1))) * vec3f(1.5, 0.98, 0.62) * 1.12, dusty * 0.55);
+    earth = mix(earth, vec3f(dot(earth, vec3f(0.6, 0.3, 0.1))) * vec3f(1.5, 0.98, 0.62) * 1.12, dusty * 0.4);
     // in the shade of what stands beside it
     earth *= 1.0 - 0.45 * smoothstep(-0.9, 0.1, over);
     // tufts too far off to be drawn are lighter and darker still
@@ -73,7 +73,7 @@ fn worn_by(blue: f32) -> f32 {
 // The share of the tufts that stand so far from the eye.
 fn tufts_left(far: f32) -> f32 {
     let reach = frame.tufts.x;
-    return (1.0 - 0.55 * smoothstep(0.3, 0.8, far / reach)) * (1.0 - smoothstep(0.8, 1.0, far / reach));
+    return (1.0 - 0.65 * smoothstep(0.2, 0.75, far / reach)) * (1.0 - smoothstep(0.75, 1.0, far / reach));
 }
 
 // A blade's corner of a tuft that stands at `root`: `own` is which of the tufts it is, 0 to 1. Those that are left out
@@ -90,7 +90,8 @@ fn tufted(corner: vec3f, root: vec3f, own: f32) -> vec3f {
 
 // ---- the ragged edge of the ground over what lies on it ----
 
-// A strip of `World::add_verge`: `uv.x` is 0 where all of it is ground and 1 where none is.
+// A strip of `World::add_verge`: `uv.x` is 0 where all of it is ground and 1 where none is, and `uv.y` is 0 where it
+// comes out of the ground, to be no other than that is there.
 @fragment
 fn fs_verge(in: Out) -> Targets {
     let up = normalize(in.normal);
@@ -103,7 +104,8 @@ fn fs_verge(in: Out) -> Targets {
     if cover <= 0.0 {
         discard;
     }
-    let lies = soil(top, max(worn_by(map.b), 0.55));
+    // (what rain has washed against a wall is earth alone)
+    let lies = soil(top, max(worn_by(map.b), (0.5 + 2.5 * (1.0 - up.y)) * in.uv.y));
     let tilt = lies.tilt * 2.0 - 1.0;
     let tangent = normalize(vec3f(1.0, 0.0, 0.0) - up * up.x + vec3f(0.0, 0.0, 0.0001));
     let normal = normalize(tangent * tilt.x + cross(tangent, up) * tilt.y + up * max(tilt.z, 0.2));
@@ -117,4 +119,16 @@ fn fs_verge(in: Out) -> Targets {
     out.color = vec4f(hazed(drowned(shown, in.pos), in.pos), cover);
     out.id = in.thing.x;
     return out;
+}
+
+// How far up the ground faces, for what lies on it: sand and turf on what is level enough, and rock elsewhere. `up` is
+// its normal's, which is made up between the corners of its triangles: along the foot of a cliff, by it alone, every
+// other one would have sand on it, in a row of teeth. There the triangle's own way counts (`dx` and `dy` lie in it),
+// and what lies there ends in drifts of its own shape.
+fn faces_up(pos: vec3f, up: f32, dx: vec3f, dy: vec3f) -> f32 {
+    let own = abs(normalize(cross(dx, dy) + vec3f(0.0, 1e-9, 0.0)).y);
+    let foot = smoothstep(0.08, 0.25, abs(own - up));
+    let p = pos.xz + pos.y * vec2f(0.7, 0.4);
+    let ragged = (noise(p * 0.55) - 0.5) * 0.5 + (noise(p * 2.3) - 0.5) * 0.3 + (noise(p * 9.0) - 0.5) * 0.15;
+    return mix(up, own, foot * 0.9) + ragged * mix(0.25, 1.0, foot);
 }

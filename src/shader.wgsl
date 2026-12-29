@@ -1034,13 +1034,16 @@ fn fs_ground(in: Out) -> Targets {
     let road = smoothstep(0.3, 0.7, map.r + (noise(p * 1.4) - 0.5) * 0.45);
     let fine = noise(p * 0.21);
     let broad = noise(p * 0.017);
-    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, base.y) + smoothstep(0.66, 0.82, noise(p * 0.045)) * 0.85, 0.0, 1.0);
+    var level = base.y;
+    if frame.cover.w > 0.0 {
+        level = faces_up(pos, base.y, dx, dy);
+    }
+    let rocky = clamp(1.0 - smoothstep(0.76, 0.91, level) + smoothstep(0.66, 0.82, noise(p * 0.045)) * select(0.85, 0.0, frame.cover.w > 0.0), 0.0, 1.0);
     // the sand reaches far up in places and hardly at all in others
     let reach = (noise(p * 0.07) - 0.5) * 1.8 + (noise(p * 0.9) - 0.5) * 0.35;
     var sandy = 1.0 - smoothstep(0.6, 1.8, pos.y + fine * 0.8 - 0.4 + reach);
     if frame.sand_tint.w > 0.5 {
-        // (none lies on a steep face)
-        sandy = smoothstep(0.25, 0.75, map.a + reach * 0.12) * smoothstep(0.62, 0.8, base.y);
+        sandy = smoothstep(0.25, 0.75, map.a + reach * 0.12) * smoothstep(0.62, 0.8, level);
     }
     let snowy = smoothstep(46.0, 60.0, pos.y + broad * 16.0 - 8.0) * smoothstep(0.55, 0.8, base.y) * (1.0 - frame.moss_tint.w);
     // each picture is only read where some of it shows

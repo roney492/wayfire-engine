@@ -40,7 +40,7 @@ pub(crate) fn left(far: f32, reach: f32) -> f32 {
         let t = ((far / reach - from) / (to - from)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    (1.0 - 0.55 * step(0.3, 0.8)) * (1.0 - step(0.8, 1.0))
+    (1.0 - 0.65 * step(0.2, 0.75)) * (1.0 - step(0.75, 1.0))
 }
 
 impl World {
@@ -72,29 +72,45 @@ impl World {
     }
 
     /// The ground's own edge over what is laid on it, as earth and grass creep over paving and rain throws soil up the
-    /// foot of a wall: strips between two lines of as many points, the ground whole along the first, ragged between them
-    /// and gone at the second. They are drawn up to `reach` metres off, and are nothing to walk into.
-    pub fn add_verge(&mut self, strips: &[(Vec<Vec3>, Vec<Vec3>)], reach: f32) {
+    /// foot of a wall: strips along three lines of as many points. From the first, in the ground, up to the second, over
+    /// the edge, it is whole; from there it is ragged, and gone at the third. On a slope it is bare earth. They are
+    /// drawn up to `reach` metres off, and are nothing to walk into.
+    pub fn add_verge(&mut self, strips: &[[Vec<Vec3>; 3]], reach: f32) {
         // by squares of ground, so that those out of sight are left out
         const SIDE: f32 = 64.0;
         let mut tiles = std::collections::BTreeMap::<(i32, i32), Mesh>::new();
-        for (whole, gone) in strips {
-            for (a, b) in whole.windows(2).zip(gone.windows(2)) {
-                let key = [a[0].x, a[0].z].map(|v| (v / SIDE).floor() as i32);
+        for strip in strips {
+            let (mut from, mut last) = (0, None);
+            while from + 1 < strip[0].len() {
+                // as far on as the points between lie on a straight line: most streets need few
+                let lies = |to: usize, i: usize| strip.iter().all(|line| line[i].distance(line[from].lerp(line[to], (i - from) as f32 / (to - from) as f32)) < 0.02);
+                let to = (from + 2..strip[0].len().min(from + 13)).take_while(|&to| (from + 1..to).all(|i| lies(to, i))).last().unwrap_or(from + 1);
+                let key = [strip[0][from].x, strip[0][from].z].map(|v| (v / SIDE).floor() as i32);
                 let mesh = tiles.entry((key[0], key[1])).or_insert_with(|| Mesh::new(Vec::new(), Vec::new(), None));
-                let from = mesh.vertices.len() as u32;
-                let normal = (a[1] - a[0]).cross(b[0] - a[0]).normalize_or(Vec3::Y);
-                let away = (a[0] - b[0]).with_y(0.0);
-                // up, or for one on a wall out of it, to the side it comes from
-                let normal = if if normal.y.abs() > 0.3 { normal.y < 0.0 } else { normal.dot(away) < 0.0 } { -normal } else { normal };
                 let corner = Vec3::new((key[0] as f32 + 0.5) * SIDE, 0.0, (key[1] as f32 + 0.5) * SIDE);
-                for (p, u) in [(a[0], 0.0), (a[1], 0.0), (b[1], 1.0), (b[0], 1.0)] {
-                    mesh.vertices.push(Vertex { pos: (p - corner).to_array(), normal: normal.to_array(), color: [1.0; 3], uv: [u, 0.0] });
-                }
-                mesh.indices.extend([0, 1, 2, 0, 2, 3].map(|i| from + i));
+                let along = strip[1][to] - strip[1][from];
+                let mut row = |i: usize| {
+                    let [foot, edge, gone] = strip.each_ref().map(|line| line[i]);
+                    // up, and on the bank against a wall out of it
+                    let up = along.cross(gone - edge).normalize_or(Vec3::Y);
+                    let up = if up.y < 0.0 { -up } else { up };
+                    for (p, normal, uv) in [(foot, Vec3::Y, [0.0, 0.0]), (edge, up, [0.0, 1.0]), (gone, up, [1.0, 1.0])] {
+                        mesh.vertices.push(Vertex { pos: (p - corner).to_array(), normal: normal.to_array(), color: [1.0; 3], uv });
+                    }
+                    mesh.vertices.len() as u32 - 3
+                };
+                let a = match last {
+                    Some((of, a)) if of == key => a,
+                    _ => row(from),
+                };
+                let b = row(to);
+                mesh.indices.extend([a, b, b + 1, a, b + 1, a + 1, a + 1, b + 1, b + 2, a + 1, b + 2, a + 2]);
+                (from, last) = (to, Some((key, b)));
             }
         }
-        for (key, mesh) in tiles {
+        for (key, mut mesh) in tiles {
+            mesh.vertices.shrink_to_fit();
+            mesh.indices.shrink_to_fit();
             let mesh = self.add_mesh(mesh);
             let at = Vec3::new((key.0 as f32 + 0.5) * SIDE, 0.0, (key.1 as f32 + 0.5) * SIDE);
             self.add_batch(Batch { name: "verge".into(), levels: vec![(mesh, reach)], instances: vec![Mat4::from_translation(at)], look: Look::Verge, shadows: false });

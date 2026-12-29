@@ -312,7 +312,7 @@ impl<'a> Reader<'a> {
             }
             Ok(out)
         };
-        let mut paint = Paint { name, color: colour(words)?, rough: 0.8, metal: 0.0, glow: [0.0; 3], picture: None, every: 1.0, relief: None, across: false };
+        let mut paint = Paint { name, color: colour(words)?, rough: 0.8, metal: 0.0, glow: [0.0; 3], picture: None, every: 1.0, relief: None, shine: None, across: false, sheet: false };
         let file = |words: &mut Words| {
             let name = words.word().unwrap_or_default().trim_matches('"').to_string();
             let file = self.folder.join(&name);
@@ -329,9 +329,11 @@ impl<'a> Reader<'a> {
                 "glow" => paint.glow = colour(words)?,
                 "picture" => paint.picture = Some(file(words)?),
                 "relief" => paint.relief = Some(file(words)?),
+                "shine" => paint.shine = Some(file(words)?),
+                "sheet" => paint.sheet = true,
                 "every" => paint.every = above(sum(words.word().unwrap_or_default(), words.names)?, "every")?,
                 "across" => paint.across = true,
-                _ => return Err(format!("a paint has no \"{word}\"{}", meant(word, ["rough", "metal", "glow", "picture", "relief", "every", "across"].into_iter()))),
+                _ => return Err(format!("a paint has no \"{word}\"{}", meant(word, ["rough", "metal", "glow", "picture", "relief", "shine", "every", "across", "sheet"].into_iter()))),
             }
         }
         Ok(paint)

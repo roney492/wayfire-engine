@@ -39,19 +39,24 @@ pub(crate) struct Paint {
     /// Metres from one end of its picture to the other.
     every: f64,
     relief: Option<PathBuf>,
+    /// How rough and how much of a metal it is from place to place, as a share of what it says for all of it.
+    shine: Option<PathBuf>,
     /// Its picture lies on its side.
     across: bool,
+    /// Its picture has a quarter for each way a face can look: the sides and the front and back above, the
+    /// underside and the top below. Each is `every` metres across with the model's origin in its middle.
+    sheet: bool,
 }
 
 impl Paint {
     /// Whether a mesh's own colours are not enough for it.
     fn shines(&self) -> bool {
-        self.picture.is_some() || self.relief.is_some() || self.metal > 0.0 || self.rough != 0.8 || self.glow != [0.0; 3]
+        self.picture.is_some() || self.relief.is_some() || self.shine.is_some() || self.metal > 0.0 || self.rough != 0.8 || self.glow != [0.0; 3]
     }
 
     /// What of it goes into a material: paints alike in all this share one, whatever their colour.
     fn stuff(&self) -> String {
-        format!("{:?}", (&self.picture, &self.relief, self.metal, self.rough, self.glow))
+        format!("{:?}", (&self.picture, &self.relief, &self.shine, self.metal, self.rough, self.glow))
     }
 }
 
@@ -106,14 +111,26 @@ impl Model {
             let from = to.vertices.len() as u32;
             let points: Vec<DVec3> = round.iter().map(|&c| welded.corners[c as usize]).collect();
             // a picture is laid on from the side the face looks to most, upright where it can be
-            let most = normal.abs();
+            // (of a sheet more from the side, or a hull drawn in to its tail would take its front's there)
+            let most = normal.abs() * if paint.sheet { DVec3::new(1.0, 0.8, 0.5) } else { DVec3::ONE };
             let (u, v) = match () {
                 _ if most.x >= most.y && most.x >= most.z => (DVec3::Z * -normal.x.signum(), DVec3::Y),
                 _ if most.z >= most.y => (DVec3::X * normal.z.signum(), DVec3::Y),
                 _ => (DVec3::X, DVec3::Z * -normal.y.signum()),
             };
+            // of a sheet, both sides have the one quarter, their front to its left
+            let u = if paint.sheet && u.z != 0.0 { -DVec3::Z } else { u };
+            let quarter = match () {
+                _ if u.z != 0.0 => (0.25, 0.25),
+                _ if v.y != 0.0 => (0.75, 0.25),
+                _ if normal.y > 0.0 => (0.75, 0.75),
+                _ => (0.25, 0.75),
+            };
             for (p, n) in points.iter().zip(normals) {
-                let (u, v) = (p.dot(u) / paint.every, -p.dot(v) / paint.every);
+                let (mut u, mut v) = (p.dot(u) / paint.every, -p.dot(v) / paint.every);
+                if paint.sheet {
+                    (u, v) = (quarter.0 + u * 0.5, quarter.1 + v * 0.5);
+                }
                 let uv = if paint.across { [v as f32, u as f32] } else { [u as f32, v as f32] };
                 to.vertices.push(Vertex { pos: (*p - piece.pivot).as_vec3().to_array(), normal: n.as_vec3().to_array(), color: paint.color, uv });
             }
@@ -165,6 +182,9 @@ impl World {
             None => self.add_surface(surface),
         };
         self.set_surface(id, surface);
+        if let Some(file) = &paint.shine {
+            self.materials[id].shine_map = Some(crate::world::from_file(file.clone()));
+        }
         if let Some(file) = &paint.relief {
             self.set_normal_map(id, file);
         }
@@ -355,6 +375,18 @@ mod tests {
         ] {
             let found = volume(body);
             assert!((found - wanted).abs() < 0.003, "{body}: {found}, not {wanted}");
+        }
+    }
+
+    #[test]
+    fn a_sheet_has_a_quarter_for_each_way_a_face_looks() {
+        let model = read("paint a 1 1 1 every 4 sheet\npart p a\n  box 1 1 2").expect("understood");
+        let piece = &model.pieces[0];
+        for v in &model.drawn(piece, &Welded::new(&piece.solid))[0].vertices {
+            let ([x, y, z], [u, w]) = (v.normal, v.uv);
+            assert_eq!([u > 0.5, w > 0.5], [z.abs() > 0.5 || y > 0.5, y.abs() > 0.5], "{:?}", v.normal);
+            // the front of either side is to the left
+            assert!(x == 0.0 || (v.pos[2] > 0.0) == (u < 0.25));
         }
     }
 

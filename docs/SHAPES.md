@@ -33,7 +33,7 @@ brackets, with no blanks in it unless it is in brackets: `(wide/2 - 0.03)`.
 | Line | Says |
 |---|---|
 | `let NAME SUM` | a name for a number; also inside a part, for what is under it |
-| `paint NAME COLOUR ..` | a colour as it is on screen, `#rrggbb` or red, green and blue from 0 to 1. Then, if wanted: `rough 0..1` (0.8 if not said), `metal 0..1`, `glow COLOUR`, `picture "FILE"`, `relief "FILE"` (a normal map), `every METRES` (how large the picture is; 1), `across` (the picture lies on its side) |
+| `paint NAME COLOUR ..` | a colour as it is on screen, `#rrggbb` or red, green and blue from 0 to 1. Then, if wanted: `rough 0..1` (0.8 if not said), `metal 0..1`, `glow COLOUR`, `picture "FILE"`, `relief "FILE"` (a normal map), `shine "FILE"` (from place to place, how much of the `rough` in its green and of the `metal` in its blue), `every METRES` (how large the picture is; 1), `across` (the picture lies on its side), `sheet` (the picture is in quarters: both sides above on the left, their front to the left, the front and back above on the right, the underside below on the left, the top below on the right; each `every` metres across with the model's origin in its middle) |
 | `part NAME PAINT` | a part of the model, a mesh of its own, made of what is set in under it |
 | `part NAME PAINT pivot X Y Z turns AXIS FROM TO` | one that opens: made shut, it turns about the point, about x, y or z, by so many degrees (0 is shut) |
 | `define NAME` | a shape of your own, made of what is set in under it, and used by its name |

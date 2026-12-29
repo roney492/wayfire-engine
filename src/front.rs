@@ -182,11 +182,17 @@ const WORDMARK: Vec2 = Vec2::new(640.0, 320.0);
 /// What the splash says is being done, and how far along the bar that work can bring it.
 pub(crate) const STAGES: [(&str, f32); 2] = [("Building the world", 0.7), ("Getting the picture ready", 0.97)];
 
-/// The bar `seconds` into a stage that it reached at `from`: quick at first, then slower and never
-/// at the stage's end, so that it is always moving and never claims to be done.
-// ponytail: how long a world takes is not known; keep the last run's times if the bar should be true
-pub(crate) fn progress(stage: usize, from: f32, seconds: f32) -> f32 {
-    from + (STAGES[stage].1 - from) * (1.0 - (-seconds / 1.5).exp())
+/// The bar `seconds` after it stood at `from`: at a stage, where the game says it has got to `told`, 0 to 1, of making
+/// its world. It soon goes there and creeps on, and is never at the stage's end, so that it is always moving and
+/// never claims to be done.
+pub(crate) fn progress(stage: usize, told: f32, from: f32, seconds: f32) -> f32 {
+    let end = STAGES[stage].1;
+    let creep = |slow: f32| from + (end - from) * seconds / (seconds + slow);
+    if stage > 0 || told <= 0.0 {
+        return creep(6.0);
+    }
+    let there = STAGES[0].1 * told.min(0.98);
+    creep(90.0).max(from + (there - from) * (1.0 - (-seconds / 0.8).exp()))
 }
 
 /// A moment of the splash.
@@ -564,11 +570,23 @@ mod tests {
     fn the_bar_always_moves_and_never_claims_to_be_done() {
         for (stage, (_, end)) in STAGES.iter().enumerate() {
             let mut last = 0.05;
-            for tenth in 1..100 {
-                let now = progress(stage, 0.05, tenth as f32 * 0.1);
+            for tenth in 1..1200 {
+                let now = progress(stage, 0.0, 0.05, tenth as f32 * 0.1);
                 assert!(now > last && now < *end, "stage {stage} at {tenth}: {now}");
                 last = now;
             }
+        }
+        // told how far it is, it is soon there, and goes on from there; told of less than it shows, it does not go back
+        let near = progress(0, 0.5, 0.05, 4.0);
+        assert!((near - 0.5 * STAGES[0].1).abs() < 0.01, "{near}");
+        for (told, from) in [(0.5, 0.05), (0.2, 0.4), (1.0, 0.69)] {
+            let mut last = from;
+            for second in 1..120 {
+                let now = progress(0, told, from, second as f32);
+                assert!(now >= last && now < STAGES[0].1, "told {told} after {second} s: {now}");
+                last = now;
+            }
+            assert!(last > from + 0.001);
         }
         // the glow takes the icon's colour, and a grey one gives a cool grey
         let orange = accent(&Art::new(&Front::default(), 720).icon);

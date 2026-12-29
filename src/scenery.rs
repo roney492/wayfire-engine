@@ -203,6 +203,7 @@ impl World {
     /// Whether a shape would be clear of all that never moves, the ground too. Nothing is found before the
     /// first step or `find_solids`.
     pub fn clear_at(&self, shape: &SharedShape, at: Pose) -> bool {
+        crate::loading::breathe();
         let fixed = |_: ColliderHandle, c: &Collider| c.parent().is_none_or(|b| self.physics.bodies[b].is_fixed());
         let filter = QueryFilter::default().predicate(&fixed);
         self.physics.query_pipeline_with_filter(filter).intersect_shape(at, shape.as_ref()).next().is_none()

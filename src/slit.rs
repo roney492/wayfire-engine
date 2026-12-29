@@ -63,7 +63,7 @@ impl Skin {
     /// gives how far over the line a place is, below 0 under it. Each edge is drawn back `gap` metres
     /// along `up`, so that a bone added afterwards can take what is over the line and not what is
     /// under. Call it as the model is loaded, after `transform` and `refine` and before `add_bone`.
-    /// None, and the skin left whole, where the line does not cross the triangles once from end to end.
+    /// None, and the skin left whole, where the line does not cross the triangles from end to end.
     pub fn slit(&mut self, world: &mut World, up: Vec3, gap: f32, near: impl Fn(Vec3) -> bool, over: impl Fn(Vec3) -> f32) -> Option<Slit> {
         let mesh = &mut world.meshes[self.mesh];
         let side: Vec<bool> = self.rest.iter().map(|v| over(Vec3::from_array(v.pos)) >= 0.0).collect();
@@ -79,19 +79,24 @@ impl Skin {
                 next.entry(b).or_default().insert(a);
             }
         }
-        // from an end to the other
-        let ends: Vec<Edge> = next.iter().filter(|(_, to)| to.len() == 1).map(|(&e, _)| e).collect();
-        let mut chain = Vec::with_capacity(next.len());
-        let (mut at, mut from) = (*ends.first()?, None);
-        loop {
-            chain.push(at);
-            let Some(&on) = next[&at].iter().find(|&&e| Some(e) != from) else { break };
-            (from, at) = (Some(at), on);
-            if chain.len() > next.len() {
-                break;
+        // from an end to the other: where the line crosses a fold or a scrap of the skin as well, the longest way
+        let mut chain = Vec::new();
+        for &end in next.iter().filter(|(_, to)| to.len() == 1).map(|(e, _)| e) {
+            let (mut way, mut at, mut from) = (Vec::new(), end, None);
+            loop {
+                way.push(at);
+                let Some(&on) = next[&at].iter().find(|&&e| Some(e) != from) else { break };
+                (from, at) = (Some(at), on);
+                if way.len() > next.len() || next[&at].len() > 2 {
+                    way.clear();
+                    break;
+                }
+            }
+            if way.len() > chain.len() {
+                chain = way;
             }
         }
-        if chain.len() != next.len() || chain.len() < 3 || ends.len() != 2 {
+        if chain.len() < 3 || chain.len() * 3 < next.len() {
             return None;
         }
         let place_of: BTreeMap<Edge, usize> = chain.iter().enumerate().map(|(i, &e)| (e, i)).collect();

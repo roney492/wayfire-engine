@@ -179,6 +179,7 @@ fn scene_code(samples: u32) -> String {
 }
 
 fn scene_shader(device: &wgpu::Device, samples: u32) -> wgpu::ShaderModule {
+    crate::loading::breathe();
     device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(scene_code(samples).into()) })
 }
 
@@ -214,6 +215,7 @@ impl Forge<'_> {
             bind_group_layouts: &[Some(frame), Some(if fs == "fs_water" { mirror } else { picture }), Some(bounce).filter(|_| !vs.starts_with("vs_shadow"))],
             immediate_size: 0,
         });
+        crate::loading::breathe();
         self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: None,
             layout: Some(&layout),
@@ -327,6 +329,7 @@ impl Forge<'_> {
             },
         };
         let ao_pipeline = |entry: &str, format, blend| {
+            crate::loading::breathe();
             self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: None,
@@ -946,6 +949,7 @@ fn buffer(device: &wgpu::Device, size: u64, usage: wgpu::BufferUsages) -> wgpu::
 }
 
 pub(crate) fn filled(device: &wgpu::Device, queue: &wgpu::Queue, data: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    crate::loading::breathe();
     let b = buffer(device, data.len().max(4) as u64, usage | wgpu::BufferUsages::COPY_DST);
     queue.write_buffer(&b, 0, data);
     b
@@ -1512,6 +1516,7 @@ impl Renderer {
     /// A material on the card: its colours, its relief (flat when it has none), and how it shines;
     /// none is plain white and matte.
     fn picture(&self, material: Option<&Material>) -> (wgpu::BindGroup, bool, bool) {
+        crate::loading::breathe();
         let one = |picture: Option<&Picture>, plain: [u8; 4], kind, srgb| {
             let plain = || Picture::new(move || Some(RgbaImage::from_pixel(1, 1, image::Rgba(plain))));
             let made = picture.and_then(|p| self.on_card(p, kind, srgb));

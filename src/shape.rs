@@ -196,6 +196,7 @@ impl World {
     fn shape_meshes(&mut self, model: &Model) -> Vec<((String, usize), Mesh, DVec3)> {
         let mut out = Vec::new();
         for piece in &model.pieces {
+            crate::loading::breathe();
             let drawn = model.drawn(piece, &Welded::new(&piece.solid));
             for (k, Drawn { paint, vertices, indices }) in drawn.into_iter().enumerate() {
                 let material = self.material_for(&model.paints[paint]);

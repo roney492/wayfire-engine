@@ -23,6 +23,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::front::{self, Art, Front, Moment};
 use crate::hud::{Painter, on_screen, screen_of};
+use crate::loading;
 use crate::report::{self, Recorder};
 use crate::shortcuts::Shortcuts;
 use crate::sound::Output;
@@ -208,12 +209,12 @@ impl Splash {
     /// will hold the world, which cannot be handed over, makes it.
     fn keep_moving(mut self, target: &Target, stage: &AtomicUsize, stop: &AtomicBool) -> Splash {
         let mut page = World::new();
-        let (mut at, mut since, mut from) = (0, Instant::now(), self.done);
+        let (mut at, mut told, mut since, mut from) = (0, 0.0, Instant::now(), self.done);
         while !stop.load(Relaxed) {
-            if stage.load(Relaxed) != at {
-                (at, since, from) = (stage.load(Relaxed), Instant::now(), self.done);
+            if (stage.load(Relaxed), loading::told()) != (at, told) {
+                (at, told, since, from) = (stage.load(Relaxed), loading::told(), Instant::now(), self.done);
             }
-            self.done = front::progress(at, from, since.elapsed().as_secs_f32());
+            self.done = front::progress(at, told, from, since.elapsed().as_secs_f32());
             if self.show(&mut page, target, at) {
                 self.frames += 1;
                 // with no screen to wait for: wait for the card, or pictures pile up on a slow one,
@@ -455,6 +456,8 @@ struct App {
     /// Pictures of the splash shown while loading, and the longest wait between two, in seconds.
     splash_frames: u32,
     splash_gap: f32,
+    /// The longest the system waited for the window's answer as the world was made, in seconds.
+    unanswered: f32,
     screen: Option<Screen>,
     /// What the window's surface was made by, to make another on Android.
     instance: Option<wgpu::Instance>,
@@ -500,6 +503,7 @@ impl App {
             splashed: 0.0,
             splash_frames: 0,
             splash_gap: 0.0,
+            unanswered: 0.0,
             screen: None,
             instance: None,
             freed: false,
@@ -681,9 +685,9 @@ impl App {
         if self.stop_after.is_some_and(|n| self.drawn >= n) {
             let fps = (self.drawn - 1) as f32 / self.started.elapsed().as_secs_f32();
             println!(
-                "{} frames={} splash_s={:.1} first_frame_s={:.1} splash_frames={} splash_gap_ms={:.0} fps={fps:.0} world_frames={} audio={} pad={} size={}x{}",
+                "{} frames={} splash_s={:.1} first_frame_s={:.1} splash_frames={} splash_gap_ms={:.0} unanswered_ms={:.0} fps={fps:.0} world_frames={} audio={} pad={} size={}x{}",
                 if screen.window.is_some() { "window" } else { "smoke" },
-                self.drawn, self.splashed, self.loading, self.splash_frames, 1000.0 * self.splash_gap, self.world.frame,
+                self.drawn, self.splashed, self.loading, self.splash_frames, 1000.0 * self.splash_gap, 1000.0 * self.unanswered, self.world.frame,
                 self.audio.is_some(), pad.is_some(), size.0, size.1,
             );
             return false;
@@ -693,6 +697,7 @@ impl App {
 
     /// Make the world, with the splash moving meanwhile, and take the window for it.
     fn begin(&mut self, build: Box<dyn FnOnce() -> World>) {
+        loading::begins();
         self.world = build();
         let moving = self.moving.take();
         if let Some(moving) = &moving {
@@ -703,13 +708,17 @@ impl App {
         (self.filled, self.sized) = (self.world.fullscreen, self.world.resolution);
         let size = (screen.config.width, screen.config.height);
         self.world.resized(size.0, size.1);
+        loading::breathe();
         // after the window, which must be the first to set up COM on this thread
         self.pads = Gilrs::new().ok();
         self.audio = Output::open(loudness(self.stop_after));
+        loading::breathe();
         screen.fit(&self.world);
+        loading::breathe();
         if let Some(Drawing { renderer, color, depth }) = &mut screen.drawing {
             renderer.warm_up(&self.world, size, color, depth);
         }
+        self.unanswered = loading::ends();
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {
             // the window answered nobody while the world was being made, and a taskbar that asked
@@ -1014,10 +1023,10 @@ impl ApplicationHandler for App {
 }
 
 pub(crate) fn open(front: Front, build: Box<dyn FnOnce() -> World>) {
-    // The world is made on the window's own thread, which answers nothing meanwhile: without this,
-    // Windows whites the splash out after 5 s and calls the game "Not Responding", though the splash
-    // is moving on a thread of its own.
-    // ponytail: the window still takes no clicks until it has loaded; making the world on another
+    // The world is made on the window's own thread, which answers the system in between (`loading`). Should one
+    // part of it take longer than 5 s on a slow machine, Windows would white the splash out and call the game
+    // "Not Responding", though the splash is moving on a thread of its own: not with this.
+    // ponytail: the window takes no clicks until it has loaded; making the world on another
     // thread would give it those, and needs `World` to be `Send`
     // SAFETY: takes nothing and returns nothing
     #[cfg(windows)]

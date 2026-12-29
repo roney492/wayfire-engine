@@ -242,6 +242,7 @@ impl Solid {
     }
 
     pub fn cut(self, other: &Solid) -> Solid {
+        crate::loading::breathe();
         if self.0.is_empty() || other.0.is_empty() || !meet(self.bounds(), other.bounds()) {
             return self;
         }

@@ -16,6 +16,7 @@ use rapier3d::prelude::*;
 
 use super::car::keep;
 use super::stand::Leg;
+use crate::pack::Key;
 use crate::{DT, Graphics, Skin, World};
 
 /// Metres from the player within which one of them is solid, and past which they no longer are.
@@ -69,6 +70,28 @@ impl Frames {
         Frames { bones: poses.first().map_or(0, Vec::len), most, held }
     }
 
+    /// To be kept on the disk, and from there.
+    fn bytes(&self) -> Vec<u8> {
+        let mut all = Vec::with_capacity(8 + self.held.len() * 30);
+        all.extend((self.bones as u32).to_le_bytes());
+        all.extend(self.most.to_le_bytes());
+        for (ways, at) in &self.held {
+            all.extend(ways.as_flattened().iter().flat_map(|v| v.to_le_bytes()));
+            all.extend(at.iter().flat_map(|v| v.to_le_bytes()));
+        }
+        all
+    }
+
+    fn from_bytes(bytes: &[u8]) -> Option<Frames> {
+        let (head, rest) = bytes.split_at_checked(8)?;
+        let float = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+        let held = rest.chunks_exact(30).map(|b| {
+            let way = |k: usize| i16::from_le_bytes([b[2 * k], b[2 * k + 1]]);
+            ([0, 1, 2].map(|c| [0, 1, 2].map(|r| way(3 * c + r))), [18, 22, 26].map(|k| float(&b[k..])))
+        });
+        Some(Frames { bones: u32::from_le_bytes(head[..4].try_into().ok()?) as usize, most: float(&head[4..]), held: held.collect() })
+    }
+
     fn len(&self) -> usize {
         self.held.len() / self.bones.max(1)
     }
@@ -115,6 +138,26 @@ impl Passer {
     /// their arms are kept out of the rest of them: here, once, for these are not looked at again as they are
     /// drawn, wherever the camera is while they are made.
     pub fn round(&mut self, world: &mut World, skin: &Skin, moves: &[Vec<Mat4>], seconds: f32, far: f32) -> usize {
+        // (a second or more to a body, and the same at every start)
+        let floats = |m: &Mat4| m.to_cols_array();
+        let shape = skin.rest.iter().flat_map(|v| v.pos).chain(skin.pulls.iter().flat_map(|p| p.1)).chain(floats(&skin.by));
+        let rests = skin.bones.iter().flat_map(|b| [b.rest.x, b.rest.y, b.rest.z, b.parent.map_or(-1.0, |p| p as f32)]);
+        let asked: Vec<f32> = moves.iter().flatten().flat_map(floats).chain(shape).chain(rests).collect();
+        let pulled: Vec<u32> = skin.pulls.iter().flat_map(|p| p.0.map(|b| b as u32)).chain([moves.len() as u32]).collect();
+        let names: String = skin.bones.iter().map(|b| b.name.as_str()).collect();
+        let key = Key::of(names.as_bytes()).and(Key::of(bytemuck::cast_slice(&asked))).and(Key::of(bytemuck::cast_slice(&pulled))).and(Key::of(b"round"));
+        let whole = 8 + 30 * moves.iter().map(Vec::len).sum::<usize>();
+        let kept = crate::pack::worked_out(key, |b| b.len() == whole, || self.settled(world, skin, moves).bytes());
+        let frames = Frames::from_bytes(&kept).unwrap_or_default();
+        self.off = skin.by.inverse();
+        if self.rig.is_none() {
+            self.rig = crate::life::Rig::of(&skin.bones, self.off);
+        }
+        self.rounds.push(Cycle { frames, seconds: seconds.max(0.01), far });
+        self.rounds.len() - 1
+    }
+
+    fn settled(&self, world: &mut World, skin: &Skin, moves: &[Vec<Mat4>]) -> Frames {
         const MODEL: &str = "throng model";
         if world.things.iter().all(|t| t.name != MODEL) {
             world.add_static(MODEL, self.mesh, Mat4::from_scale(Vec3::ZERO), None);
@@ -131,12 +174,7 @@ impl Passer {
             })
             .collect();
         world.remove_thing(MODEL);
-        self.off = skin.by.inverse();
-        if self.rig.is_none() {
-            self.rig = crate::life::Rig::of(&skin.bones, self.off);
-        }
-        self.rounds.push(Cycle { frames: Frames::of(&frames), seconds: seconds.max(0.01), far });
-        self.rounds.len() - 1
+        Frames::of(&frames)
     }
 
     /// So far through a round, 0 to 1, which begins again at its end.
@@ -1146,6 +1184,8 @@ mod tests {
         assert!(off < 1e-4, "{off} m");
         assert!(size_of_val(&held.held[0]) <= size_of::<Mat4>() / 2);
         assert_eq!(Frames::of(&[]).len(), 0);
+        let read = Frames::from_bytes(&held.bytes()).expect("whole");
+        assert_eq!((read.bones, read.most, &read.held), (held.bones, held.most, &held.held), "as it was from the disk");
     }
 
     #[test]

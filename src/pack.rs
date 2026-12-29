@@ -178,6 +178,49 @@ fn packed_in(folder: Option<&Path>, key: Key, kind: Kind, read: impl FnOnce() ->
     Some(made)
 }
 
+/// Which build of the program this is: what one worked out may not be what another would.
+fn build() -> Key {
+    static BUILD: OnceLock<Key> = OnceLock::new();
+    *BUILD.get_or_init(|| {
+        let file = std::env::current_exe().and_then(std::fs::metadata).ok();
+        let made = file.as_ref().and_then(|f| f.modified().ok()).and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok());
+        let told = [file.map_or(0, |f| f.len()), made.map_or(0, |t| t.as_nanos() as u64)];
+        Key::of(bytemuck::cast_slice(&told)).and(Key::of(env!("CARGO_PKG_VERSION").as_bytes()))
+    })
+}
+
+/// Something slow to work out, which all that `key` is made of says: the bytes kept from an earlier run of this same
+/// build, if they are `good`, and else those that `make` gives, kept in the place of another build's.
+pub(crate) fn worked_out(key: Key, good: impl Fn(&[u8]) -> bool, make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
+    worked_out_in(folder(), key, good, make)
+}
+
+fn worked_out_in(folder: Option<&Path>, key: Key, good: impl Fn(&[u8]) -> bool, make: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
+    let Some(folder) = folder else { return make() };
+    let name = format!("{:016x}{:016x}-w", key.0, key.1);
+    let path = folder.join(&name);
+    let mine = [build().0, build().1];
+    if let Ok(mut bytes) = std::fs::read(&path)
+        && bytes.len() >= 32
+    {
+        let body = bytes.split_off(32);
+        let sum = Key::of(&body);
+        if bytes == bytemuck::cast_slice::<u64, u8>(&[mine[0], mine[1], sum.0, sum.1]) && good(&body) {
+            return body;
+        }
+    }
+    let made = make();
+    let sum = Key::of(&made);
+    let making = folder.join(format!("{name}.{}", std::process::id()));
+    let head = [mine[0], mine[1], sum.0, sum.1];
+    let wrote = std::fs::create_dir_all(folder).and_then(|()| std::fs::write(&making, [bytemuck::cast_slice(&head), &made[..]].concat()));
+    if wrote.and_then(|()| std::fs::rename(&making, &path)).is_err() {
+        // it is worked out again at the next start, and that is all
+        let _ = std::fs::remove_file(&making);
+    }
+    made
+}
+
 /// Where pictures made for the card are kept: a folder in the one the system has for what can be made again, or
 /// in what `WAYFIRE_CACHE` names; none if that is empty. Asked first before a script's run is given a home of its own.
 pub(crate) fn folder() -> Option<&'static Path> {
@@ -267,6 +310,27 @@ fn in_blocks(picture: &RgbaImage, kind: Kind) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_worked_out_is_not_worked_out_again_unless_it_was_spoilt() {
+        let folder = std::env::temp_dir().join(format!("wayfire-worked-{}", std::process::id()));
+        let (key, times) = (Key::of(b"a walk"), std::cell::Cell::new(0));
+        let make = || {
+            times.set(times.get() + 1);
+            vec![7u8; 100]
+        };
+        for _ in 0..3 {
+            assert_eq!(worked_out_in(Some(&folder), key, |b| b.len() == 100, make), [7; 100]);
+        }
+        assert_eq!(times.get(), 1);
+        let file = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+        let mut bytes = std::fs::read(&file).unwrap();
+        bytes[60] ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        assert_eq!(worked_out_in(Some(&folder), key, |b| b.len() == 100, make), [7; 100]);
+        assert_eq!((times.get(), worked_out_in(None, key, |_| true, make).len(), times.get()), (2, 100, 3));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     fn picture(side: u32) -> RgbaImage {
         RgbaImage::from_fn(side, side, |x, y| image::Rgba([(x * 3 % 256) as u8, (y * 2 % 256) as u8, ((x + y) % 256) as u8, 255]))

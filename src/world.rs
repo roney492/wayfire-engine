@@ -1412,11 +1412,13 @@ impl World {
     }
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
+        crate::loading::breathe();
         self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None, tints: None, eyes: None });
         self.materials.len() - 1
     }
 
     pub fn add_mesh(&mut self, mut mesh: Mesh) -> usize {
+        crate::loading::breathe();
         if let Some(material) = mesh.material.filter(|&m| m >= self.materials.len()) {
             let (id, count) = (self.meshes.len(), self.materials.len());
             self.mistake(format!(
@@ -1476,6 +1478,7 @@ impl World {
     /// Something solid that never moves and is not drawn by itself, such as the trunk of a tree. What
     /// it gives takes it away again: `enable_solid`, `remove_solid`.
     pub fn add_solid(&mut self, name: &str, shape: SharedShape, at: Pose) -> Solid {
+        crate::loading::breathe();
         let id = self.name_id(name);
         let collider = ColliderBuilder::new(shape).position(at).user_data(id as u128).collision_groups(fixed_groups());
         self.scenery.solids += i64::from(self.frame > 0);
@@ -1709,6 +1712,7 @@ impl World {
 
     /// Something that stays put, drawn at `at`, solid if it has a shape.
     pub fn add_static(&mut self, name: &str, mesh: usize, at: Mat4, shape: Option<(SharedShape, Pose)>) {
+        crate::loading::breathe();
         let body = self.physics.insert_body(RigidBodyBuilder::fixed());
         if let Some((shape, pose)) = shape {
             let id = self.name_id(name);
@@ -1830,6 +1834,7 @@ impl World {
 
     /// Gives the batch's number, by which `set_instance` changes a copy in it.
     pub fn add_batch(&mut self, mut batch: Batch) -> usize {
+        crate::loading::breathe();
         batch.instances.shrink_to_fit();
         self.batches.push(batch);
         self.still += 1;

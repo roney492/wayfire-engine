@@ -5,7 +5,7 @@ use rapier3d::glamx::{Mat4, Vec3};
 use rapier3d::parry::utils::hashmap::HashMap;
 
 use crate::world::Pulled;
-use crate::{Mesh, Vertex};
+use crate::{Mesh, Nearest, Vertex};
 
 impl Mesh {
     /// `what`, something of your own lying on this skin (a strap, a belt, a badge), made to bend as
@@ -18,13 +18,13 @@ impl Mesh {
             .filter(|(_, p)| p.hair <= 0.25 && of(p.bones[most(p)] as usize))
             .map(|(v, p)| (Vec3::from_array(v.pos), *p))
             .collect();
+        let nearest = Nearest::new(skin.iter().map(|s| s.0), 0.02);
         let mut pulled = Vec::with_capacity(what.vertices.len());
         for vertex in &mut what.vertices {
             let on = at.transform_point3(Vec3::from_array(vertex.pos));
             vertex.pos = on.to_array();
             vertex.normal = at.transform_vector3(Vec3::from_array(vertex.normal)).normalize_or_zero().to_array();
-            let near = skin.iter().min_by(|a, b| a.0.distance_squared(on).total_cmp(&b.0.distance_squared(on)));
-            pulled.extend(near.map(|n| Pulled { hair: n.1.hair.min(0.0), ..n.1 }));
+            pulled.extend(nearest.to(on).map(|n| skin[n]).map(|n| Pulled { hair: n.1.hair.min(0.0), ..n.1 }));
         }
         // with no skin to lie on it stays as it is
         if pulled.len() == what.vertices.len() {

@@ -354,6 +354,7 @@ const ACROSS: [f32; 8] = [0.5, 0.5, 0.5, 0.1, 0.1, 0.1, 0.02, 0.02];
 
 /// `light`: how much the way a face is lit counts beside its place.
 fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
+    crate::loading::breathe();
     let bytes: &[u8] = bytemuck::cast_slice(&mesh.vertices);
     let shape = meshopt::VertexDataAdapter::new(bytes, size_of::<Vertex>(), 0).expect("positions come first");
     let target = ((mesh.indices.len() as f32 * ratio) as usize / 3 * 3).max(12);

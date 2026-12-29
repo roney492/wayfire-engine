@@ -208,6 +208,7 @@ impl Bounce {
 
     fn make_pipelines(&self, device: &wgpu::Device) -> ([wgpu::RenderPipeline; 2], [wgpu::ComputePipeline; 2]) {
         let cut = ["fs_cut", "fs_cut_ground"].map(|fs| {
+            crate::loading::breathe();
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: Some(&self.cut_layout),
@@ -232,6 +233,7 @@ impl Bounce {
             })
         });
         let compute = [("trace", &self.compute_layouts[0]), ("store", &self.compute_layouts[1])].map(|(name, layout)| {
+            crate::loading::breathe();
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: None,
                 layout: Some(layout),

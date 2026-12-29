@@ -302,7 +302,7 @@ mod tests {
             let mut world = World::new();
             world.set_terrain(Terrain::from_fn(32, 2.0, |_, _| 0.0));
             // (they look along -Z)
-            world.add_player(Vec3::new(x, 0.0, 4.0), 180.0);
+            world.add_player(Vec3::new(x, 0.0, 4.0), std::f32::consts::PI);
             glass_wall(9.0, 3.2, Vec2::new(1.5, 3.2), &[(2.0, 1.8)], [0.7; 3], [0.1, 0.3, 0.4]).stand(&mut world, "front", Pose::IDENTITY);
             seat_row(4, [0.1, 0.2, 0.3], [0.6; 3]).stand(&mut world, "seats", Pose::from_translation(Vec3::new(20.0, 0.0, 0.0)));
             world

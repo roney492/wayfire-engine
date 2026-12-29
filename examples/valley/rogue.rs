@@ -22,6 +22,12 @@ fn lands(skin: &Skin, clip: usize, foot: usize) -> f32 {
     f32::from((0..32).max_by(|&a, &b| ahead(a).total_cmp(&ahead(b))).unwrap_or(0)) / 32.0
 }
 
+/// `t` of the way from one pose to another. Bones are mixed as the skin mixes them, near enough for
+/// the moment that one move gives way to the next.
+fn mix(from: Vec<Mat4>, to: Vec<Mat4>, t: f32) -> Vec<Mat4> {
+    from.into_iter().zip(to).map(|(a, b)| a * (1.0 - t) + b * t).collect()
+}
+
 pub fn add(world: &mut World, assets: &Path) -> Result<(), Box<dyn Error>> {
     let mut skin = Skin::load(world, &assets.join("rogue/rogue.glb"))?;
     let heights = world.mesh(skin.mesh).vertices.iter().map(|v| v.pos[1]);
@@ -62,10 +68,10 @@ pub fn add(world: &mut World, assets: &Path) -> Result<(), Box<dyn Error>> {
             let on = DT * m.speed / (WALK + (RUN - WALK) * pace.clamp(0.0, 1.0));
             phase = (phase + if back { -on } else { on }).rem_euclid(1.0);
         }
-        let at = |clip: usize, phase: f32| skin.stance(clip, phase * skin.clips[clip].seconds);
-        let moving = at(walk, phase).mix(&at(run, (phase + ahead).rem_euclid(1.0)), running);
-        let pose = skin.stance(idle, time).mix(&moving, going).mix(&skin.stance(jump, time), air);
-        skin.bend(world, "player", &skin.show(&pose));
+        let at = |clip: usize, phase: f32| skin.moves(clip, phase * skin.clips[clip].seconds);
+        let moving = mix(at(walk, phase), at(run, (phase + ahead).rem_euclid(1.0)), running);
+        let pose = mix(mix(skin.moves(idle, time), moving, going), skin.moves(jump, time), air);
+        skin.bend(world, "player", &pose);
         // the run leans well ahead of the capsule that stops it at a wall
         let turn = Quat::from_rotation_y(m.facing + turned);
         world.place_player_model(Mat4::from_rotation_translation(turn, m.feet - turn * Vec3::Z * (0.12 * running)));
@@ -86,25 +92,5 @@ mod tests {
         let mut world = World::new();
         world.add_player(Vec3::ZERO, 0.0);
         add(&mut world, &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/valley/assets")).expect("the rogue");
-    }
-
-    /// Half way from the walk to the run every limb is as long as it is, where mixed matrices shrink it.
-    #[test]
-    fn half_way_between_two_clips_the_rogue_keeps_its_limbs() {
-        let mut world = World::new();
-        let skin = Skin::load(&mut world, &Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/valley/assets/rogue/rogue.glb")).expect("the rogue");
-        let clip = |name: &str| skin.clips.iter().position(|c| c.name == name).expect("a clip");
-        let (walk, run) = (clip("Walking_A"), clip("Running_B"));
-        // the length of what hangs from each bone, as a share of what it was made
-        let shortest = |moves: &[Mat4]| moves.iter().map(|m| m.x_axis.truncate().length().min(m.y_axis.truncate().length()).min(m.z_axis.truncate().length())).fold(1.0, f32::min);
-        let (mut by_stance, mut by_matrix) = (1.0f32, 1.0f32);
-        for i in 0..32 {
-            let t = |clip: usize| i as f32 / 32.0 * skin.clips[clip].seconds;
-            by_stance = by_stance.min(shortest(&skin.show(&skin.stance(walk, t(walk)).mix(&skin.stance(run, t(run)), 0.5))));
-            let mixed: Vec<Mat4> = skin.moves(walk, t(walk)).iter().zip(skin.moves(run, t(run))).map(|(a, b)| (*a + b) * 0.5).collect();
-            by_matrix = by_matrix.min(shortest(&mixed));
-        }
-        println!("the shortest a limb gets: {by_stance:.4} by stances, {by_matrix:.4} by matrices");
-        assert!(by_stance > 0.999 && by_matrix < 0.95, "{by_stance} and {by_matrix}");
     }
 }

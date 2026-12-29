@@ -471,6 +471,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `headlights("car", Some(true))`, `honk("car")` | lamps (head, tail, brake, reverse) by themselves or as asked, and the horn |
 | `damage_car("car", at, speed)`, `repair_car("car")` | dent it where it is struck, and mend it |
 | `terrain.lay_road(&Road::dirt(points), water)`, `Road::gravel(points)` | before `set_terrain`: a road levelled into the ground so a car runs smoothly, painted as ruts or gravel, bridged over water, free of grass; a car grips it better |
+| `terrain.lay_roads(&streets, water)` | the same for the streets of a town, all at once: where they meet, cross or run side by side the ground they share is at one height, and each comes to it bit by bit |
 | `terrain.route(from, to, water, blocked)`, `road_near(x, z, margin)` | a way for a road round houses and water over gentle ground; keep trees, rocks and fences off it |
 | `hold_walker("anna", feet, facing, limbs)`, `release_walker("anna")` | hold a sitting or lying pose, solid along the limbs |
 | `pin`, `set_solid`, `place_thing`, `set_hidden`, `room_at` | hold a loose thing, let things through one, move only what is drawn, stop drawing one that keeps its pose, ask if someone fits |

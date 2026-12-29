@@ -22,6 +22,11 @@ const BANK: f32 = 0.7;
 const DECK: f32 = 0.9;
 /// The squares `route` looks for a way over, in metres.
 const STEP: f32 = 4.0;
+/// Streets that share ground: how often each is moved towards the others, how hard, and how much each point is held to
+/// where it would be by itself, all against how alike two points a metre apart are moved.
+const ROUNDS: usize = 400;
+const HOLD: f32 = 0.05;
+const BACK: f32 = 0.0002;
 
 #[derive(Clone)]
 pub struct Road {
@@ -107,6 +112,24 @@ fn off_deck(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     if (-0.1..=1.1).contains(&along) { p.distance(a.lerp(b, along)) } else { f32::MAX }
 }
 
+/// A point of the ground's grid with a road near it.
+#[derive(Clone, Copy)]
+struct Near {
+    k: usize,
+    /// How far outside what the road levels: less than none on it.
+    out: f32,
+    /// The point of the road it is by, and how far on from that one towards the next.
+    i: usize,
+    part: f32,
+}
+
+impl Near {
+    /// How high the road is there.
+    fn high(&self, top: &[f32]) -> f32 {
+        top[self.i] + (top[self.i + 1] - top[self.i]) * self.part
+    }
+}
+
 impl Terrain {
     /// Level the ground along `road` and remember it, to be painted and bridged by
     /// `World::set_terrain`. Where the ground is under `water` it is left, and a bridge goes over.
@@ -169,10 +192,133 @@ impl Terrain {
         }
         self.weigh();
         self.paint(&line, road);
+        self.deck(&line, &top, &ground, road.width, water);
+        line
+    }
+
+    /// Level the ground along the streets of a town as `lay_road` does along one road, but all of them at once: what is
+    /// levelled for two of them, where they meet or cross or run side by side, is at one height, and each comes to it
+    /// bit by bit from the height it has by itself. (One after the other, the first would keep what they share, and
+    /// there would be a step beside it.) What was levelled before stays as it is.
+    pub fn lay_roads(&mut self, roads: &[Road], water: f32) -> Vec<Vec<Vec2>> {
+        let roads: Vec<&Road> = roads.iter().filter(|road| road.points.len() > 1).collect();
+        let lines: Vec<Vec<Vec2>> = roads.iter().map(|road| every_metre(&road.points)).collect();
+        let grounds: Vec<Vec<f32>> = lines.iter().map(|line| line.iter().map(|p| self.lie_at(p.x, p.y)).collect()).collect();
+        // how high each is by itself, the points of all of them in one row
+        let own: Vec<f32> = lines.iter().zip(&grounds).flat_map(|(line, ground)| profile(line, ground, water, &vec![None; line.len()])).collect();
+        let mut near = Vec::new();
+        let mut from = 0;
+        for (road, line) in roads.iter().zip(&lines) {
+            self.along(line, from, road.width * 0.5 + self.cell * 0.75, &mut near);
+            from += line.len();
+        }
+        near.sort_by(|a, b| a.k.cmp(&b.k).then(a.out.total_cmp(&b.out)).then(a.i.cmp(&b.i)));
+        self.roads.level.resize(self.heights.len(), false);
+
+        // what is levelled for more than one, or was before
+        let shared: Vec<(Option<f32>, &[Near])> = near
+            .chunk_by(|a, b| a.k == b.k)
+            .map(|of| (self.roads.level[of[0].k].then(|| self.heights[of[0].k]), &of[..of.partition_point(|at| at.out <= self.cell)]))
+            .filter(|(before, of)| of.len() > usize::from(before.is_none()))
+            .collect();
+        let mut top = own.clone();
+        let mut pulls = vec![[0.0f32; 2]; top.len()];
+        let mut passed: Vec<[f32; 2]> = Vec::new();
+        for _ in 0..ROUNDS {
+            pulls.fill([0.0; 2]);
+            for (before, of) in &shared {
+                let level = before.unwrap_or_else(|| of.iter().map(|at| at.high(&top)).sum::<f32>() / of.len() as f32);
+                for at in *of {
+                    let by = level - at.high(&top);
+                    for (i, share) in [(at.i, 1.0 - at.part), (at.i + 1, at.part)] {
+                        pulls[i][0] += by * share;
+                        pulls[i][1] += share;
+                    }
+                }
+            }
+            // each is moved as its neighbours are, a little less, and towards what it shares: solved from one end of
+            // a road, by what the next would have of it, and then back
+            let mut from = 0;
+            for line in &lines {
+                let all = from..from + line.len();
+                passed.clear();
+                for i in all.clone() {
+                    let [by, much] = pulls[i];
+                    let to = HOLD * (much * (top[i] - own[i]) + by);
+                    let [share, sum] = passed.last().copied().unwrap_or([0.0; 2]);
+                    let beside = [i > all.start, i + 1 < all.end].map(|there| f32::from(u8::from(there)));
+                    let whole = BACK + HOLD * much + beside[0] + beside[1] - share;
+                    passed.push([1.0 / whole, (to + sum) / whole]);
+                }
+                let mut moved = 0.0;
+                for (i, [share, sum]) in all.zip(&passed).rev() {
+                    moved = sum + share * moved;
+                    top[i] = own[i] + moved;
+                }
+                from += line.len();
+            }
+        }
+
+        for of in near.chunk_by(|a, b| a.k == b.k) {
+            let k = of[0].k;
+            // the bed of a river is left, to be bridged
+            if self.roads.level[k] || self.heights[k] < water - 0.3 {
+                continue;
+            }
+            let on = &of[..of.partition_point(|at| at.out <= 0.0)];
+            self.roads.level[k] = !on.is_empty();
+            self.heights[k] = if on.is_empty() {
+                of.iter().fold(self.heights[k], |high, at| high.clamp(at.high(&top) - at.out * BANK, at.high(&top) + at.out * BANK))
+            } else {
+                // the more a road's the farther it is inside its edge, so that from one to the next there is no step
+                let (sum, share) = on.iter().fold((0.0, 0.0), |(sum, share), at| (sum + at.high(&top) * (0.01 - at.out), share + 0.01 - at.out));
+                sum / share
+            };
+        }
+        self.weigh();
+        let mut from = 0;
+        for ((road, line), ground) in roads.iter().zip(&lines).zip(&grounds) {
+            self.paint(line, road);
+            self.deck(line, &top[from..from + line.len()], ground, road.width, water);
+            from += line.len();
+        }
+        lines
+    }
+
+    /// The grid points a road comes near to, `flat` being how far to each side it levels and `from` the number of its
+    /// first point. One that it levels is given for each time that it comes by.
+    fn along(&self, line: &[Vec2], from: usize, flat: f32, near: &mut Vec<Near>) {
+        let (n, wide) = (self.cells as isize, ((flat + 10.0) / self.cell).ceil() as isize);
+        // of each the last time it came by, and which piece of the line that was
+        let mut last: HashMap<usize, (Near, usize)> = HashMap::new();
+        for (i, pair) in line.windows(2).enumerate() {
+            let way = pair[1] - pair[0];
+            let [ci, cj] = [pair[0].x, pair[0].y].map(|v| ((v + self.half()) / self.cell).round() as isize);
+            for (gi, gj) in ((cj - wide).max(0)..=(cj + wide).min(n)).flat_map(|gj| ((ci - wide).max(0)..=(ci + wide).min(n)).map(move |gi| (gi, gj))) {
+                let at = Vec2::new(gi as f32, gj as f32) * self.cell - self.half();
+                let part = ((at - pair[0]).dot(way) / way.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                let here = Near { k: (gj * (n + 1) + gi) as usize, out: at.distance(pair[0] + way * part) - flat, i: from + i, part };
+                let (best, piece) = last.entry(here.k).or_insert((here, i));
+                let close = here.out <= self.cell;
+                if close && best.out <= self.cell && *piece + 1 < i {
+                    near.push(std::mem::replace(best, here));
+                } else if here.out < best.out {
+                    *best = here;
+                }
+                if close {
+                    *piece = i;
+                }
+            }
+        }
+        near.extend(last.into_values().map(|(near, _)| near).filter(|near| near.out <= 10.0));
+    }
+
+    /// Deck wherever the ground is far under a road's top.
+    fn deck(&mut self, line: &[Vec2], top: &[f32], ground: &[f32], width: f32, water: f32) {
         // deck wherever the ground has fallen away beneath it over water, or into a gully; a
         // shallow dip on dry ground, as beside an earlier road, is simply driven through
-        let under: Vec<f32> = line.iter().zip(&top).map(|(p, &y)| y - self.lie_at(p.x, p.y)).collect();
-        let hollow: Vec<bool> = under.iter().zip(&ground).map(|(&d, &g)| d > 1.2 || d > 0.35 && g < water + 0.2).collect();
+        let under: Vec<f32> = line.iter().zip(top).map(|(p, &y)| y - self.lie_at(p.x, p.y)).collect();
+        let hollow: Vec<bool> = under.iter().zip(ground).map(|(&d, &g)| d > 1.2 || d > 0.35 && g < water + 0.2).collect();
         let at = |i: usize| Vec3::new(line[i].x, top[i], line[i].y);
         let old = self.roads.bridges.len();
         let mut i = 0;
@@ -197,12 +343,11 @@ impl Terrain {
                 // one road run along another crosses by the deck that is there
                 let decked = |p: Vec3| self.roads.bridges[..old].iter().any(|d| off_deck(p, d.0, d.1) < 0.6);
                 if ![a, (a + b) * 0.5, b].into_iter().all(decked) {
-                    self.roads.bridges.push((a, b, road.width));
+                    self.roads.bridges.push((a, b, width));
                 }
             }
             i = to.max(end);
         }
-        line
     }
 
     /// Squares a side of a map of the ground, a metre each.
@@ -437,6 +582,33 @@ mod tests {
         assert!(terrain.road_near(0.5, 10.0, 0.0) && !terrain.road_near(6.0, 10.0, 0.5));
         assert_eq!(terrain.road_under(0.0, 0.0), Some(false));
         assert!(terrain.roads.bridges.is_empty());
+    }
+
+    #[test]
+    fn streets_laid_together_meet_with_no_step() {
+        // on a hill that falls to one side, across the ground's squares at an angle: the two ways of a wide street, one
+        // that crosses both, and one that comes up to them and goes back down beside itself
+        let way = Vec2::new(0.4, 1.0).normalize();
+        let at = |along: f32, off: f32| way * along + way.perp() * off;
+        for apart in [7.0, 8.0, 10.0, 12.0, 14.0] {
+            let mut terrain = Terrain::from_fn(128, 2.0, |x, z| 20.0 + Vec2::new(x, z).dot(way.perp()) * 0.12);
+            let ways = [-0.5, 0.5].map(|side| (-20..=20).map(|k| at(k as f32 * 3.0, side * apart)).collect::<Vec<_>>());
+            let across = (-20..=20).map(|k| at(20.0, k as f32 * 3.0)).collect();
+            let back = (-20..=-2).map(|k| at(-20.0, k as f32 * 3.0)).chain((-20..=-2).rev().map(|k| at(-29.0, k as f32 * 3.0))).collect();
+            let roads: Vec<Road> = ways.into_iter().chain([across, back]).map(|points| Road { points, width: 7.0, gravel: true }).collect();
+            let lines = terrain.lay_roads(&roads, 0.0);
+            assert!(lines.len() == 4 && terrain.roads.bridges.is_empty());
+            for (road, line) in lines.iter().enumerate() {
+                for pair in line.windows(2) {
+                    let side = (pair[1] - pair[0]).normalize_or_zero().perp() * 3.0;
+                    let high = [Vec2::ZERO, side, -side].map(|off| [pair[0], pair[1]].map(|p| terrain.height_at(p.x + off.x, p.y + off.y)));
+                    for [here, next] in high {
+                        assert!((here - next).abs() < 0.15, "{apart} m apart, road {road}: {here} to {next} at {}", pair[0]);
+                    }
+                    assert!((high[1][0] - high[2][0]).abs() < 0.2, "{apart} m apart, road {road} leans by {} at {}", high[1][0] - high[2][0], pair[0]);
+                }
+            }
+        }
     }
 
     #[test]

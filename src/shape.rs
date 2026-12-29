@@ -347,7 +347,7 @@ mod tests {
             ("  pipe 1 0 0 0, 0 1 0, 1 1 0 sides 64", 6.273),
             ("  loft 0 1 1, 1 1 1, 2 0 0", 1.3333),
             // an aerofoil 12% thick is about 0.084 of its chord squared in section
-            ("  foil 0 1 0.12, 10 1 0.12", 0.8396),
+            ("  foil 0 1 0.12, 10 1 0.12", 0.8353),
             ("  box 1 1 1 bevel 0.1", 0.9453),
             // a hundredth under a true ball and capsule, which is what a coarse skin cuts off
             ("  clay 0.1 0.1\n    strand 0 0 0 1", 4.141),

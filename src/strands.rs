@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::f32::consts::TAU;
+use std::rc::Rc;
 
 use image::RgbaImage;
 use rapier3d::glamx::{Mat3, Vec2, Vec3};
@@ -24,6 +25,8 @@ const MOST: usize = 3000;
 const PAST: f32 = 0.007;
 /// Metres from the eye past which there are none of them (`GONE` in `strands.wgsl`).
 pub(crate) const FAR: f32 = 14.0;
+/// Heads whose hairs stay on the card, those near enough to be seen among them: some 5 MB each.
+pub(crate) const KEPT: usize = 8;
 /// So much of them is out of its place.
 const STRAY: f32 = 0.05;
 
@@ -47,43 +50,101 @@ pub(crate) struct Scalp<'a> {
     pub tail: Option<[Vec3; LINKS + 1]>,
 }
 
-/// Ribbons as the card draws them, the undermost first. Of a vertex the place of its picture says where on the
-/// ribbon it is: which side, by its sign, how many hairs there are, and past the point which ribbon; and how
-/// far along. Its piece is the way the ribbon goes there, as long as half of it is wide.
-#[derive(Clone, Default)]
+/// A head of it, or the part that a mesh has of one: which ribbons, and what each one's colour is multiplied by.
+/// The people of a crowd who are one model in other colours have one between them.
+#[derive(Clone)]
 pub(crate) struct Strands {
+    grown: Rc<Grown>,
+    shown: Vec<(u32, [f32; 3])>,
+}
+
+/// Ribbons as they are held, the undermost first, in a quarter of the room that they take as they are drawn.
+#[derive(Default)]
+struct Grown {
+    bends: Vec<Bend>,
+    ribbons: Vec<Ribbon>,
+    /// As far as the longest `way` of a bend goes.
+    wide: f32,
+}
+
+struct Ribbon {
+    /// The vertex of the mesh that it grows by, and its first bend; the next one's is past its last.
+    by: u32,
+    first: u32,
+    /// How many hairs there are, and past the point which ribbon it is.
+    which: f32,
+}
+
+/// Where a ribbon bends: what both its sides have there.
+#[derive(Clone, Copy)]
+struct Bend {
+    pos: [f32; 3],
+    normal: [i16; 3],
+    /// The way it goes, as long as half of it is wide, in parts of `wide`.
+    way: [i16; 3],
+    /// Up to `BRIGHT`.
+    color: [u16; 3],
+    bones: [u16; 4],
+    weights: [u16; 4],
+    hair: f32,
+}
+
+const BRIGHT: f32 = 4.0;
+
+fn signed(x: f32) -> i16 {
+    (x.clamp(-1.0, 1.0) * 32767.0).round() as i16
+}
+
+fn part(x: f32) -> u16 {
+    (x.clamp(0.0, 1.0) * 65535.0).round() as u16
+}
+
+/// Ribbons as the card draws them. Of a vertex the place of its picture says where on the ribbon it is: which
+/// side, by its sign, how many hairs there are, and past the point which ribbon; and how far along. Its piece
+/// is the way the ribbon goes there, as long as half of it is wide.
+#[derive(Default)]
+pub(crate) struct Ribbons {
     pub drawn: Vec<Drawn>,
     pub pulled: Vec<Pulled>,
     pub indices: Vec<u32>,
-    /// The vertex of the mesh that each ribbon grows by, and the first of its own.
-    from: Vec<(u32, u32)>,
 }
 
 impl Strands {
     /// Those of them that grow by a vertex to which `keep` gives a colour, which theirs is multiplied by.
     pub fn of(&self, keep: impl Fn(usize) -> Option<[f32; 3]>) -> Strands {
-        let mut made = Strands::default();
-        for (i, &(by, first)) in self.from.iter().enumerate() {
-            let Some(tint) = keep(by as usize) else { continue };
-            let here = first as usize..self.from.get(i + 1).map_or(self.drawn.len(), |n| n.1 as usize);
-            made.from.push((by, made.drawn.len() as u32));
-            made.bands(here.len() as u32 / 2);
-            made.pulled.extend(&self.pulled[here.clone()]);
-            made.drawn.extend(self.drawn[here].iter().map(|d| {
-                let color = (Vec3::from_array(d.vertex.color) * Vec3::from_array(tint)).to_array();
-                Drawn { vertex: Vertex { color, ..d.vertex }, ..*d }
-            }));
-        }
-        made
+        let shown = self.shown.iter().filter_map(|&(n, was)| {
+            let tint = keep(self.grown.ribbons[n as usize].by as usize)?;
+            Some((n, [0, 1, 2].map(|c| was[c] * tint[c])))
+        });
+        Strands { grown: self.grown.clone(), shown: shown.collect() }
     }
 
-    /// The triangles of a ribbon of so many bends, whose corners come next.
-    fn bands(&mut self, bends: u32) {
-        let first = self.drawn.len() as u32;
-        for k in 1..bends {
-            let [a, b] = [first + 2 * k - 2, first + 2 * k];
-            self.indices.extend([a, a + 1, b + 1, a, b + 1, b]);
+    /// What it holds by itself, and what it has between it and others: where that is, and how much.
+    pub fn held(&self) -> (usize, (usize, usize)) {
+        let Grown { bends, ribbons, .. } = &*self.grown;
+        (size_of_val(&*self.shown), (Rc::as_ptr(&self.grown) as usize, size_of_val(&**bends) + size_of_val(&**ribbons)))
+    }
+
+    pub fn ribbons(&self) -> Ribbons {
+        let Grown { bends, ribbons, wide } = &*self.grown;
+        let mut made = Ribbons::default();
+        for &(n, tint) in &self.shown {
+            let Ribbon { first, which, .. } = ribbons[n as usize];
+            let here = &bends[first as usize..ribbons.get(n as usize + 1).map_or(bends.len(), |next| next.first as usize)];
+            for (k, bend) in here.iter().enumerate() {
+                let at = made.drawn.len() as u32;
+                if k > 0 {
+                    made.indices.extend([at - 2, at - 1, at + 1, at - 2, at + 1, at]);
+                }
+                let y = k as f32 / (here.len() - 1) as f32;
+                let color = [0, 1, 2].map(|c| bend.color[c] as f32 / 65535.0 * BRIGHT * tint[c]);
+                let normal = Vec3::from_array(bend.normal.map(f32::from)).normalize_or_zero().to_array();
+                let piece = bend.way.map(|x| x as f32 / 32767.0 * wide);
+                made.drawn.extend([-1.0, 1.0].map(|side| Drawn { vertex: Vertex { pos: bend.pos, normal, color, uv: [side * which, y] }, piece }));
+                made.pulled.extend([Pulled { bones: bend.bones, weights: bend.weights.map(|w| w as f32 / 65535.0), hair: bend.hair }; 2]);
+            }
         }
+        made
     }
 }
 
@@ -311,7 +372,9 @@ pub(crate) fn grow(scalp: &Scalp, back: &dyn Fn(Vec3) -> Vec3) -> Option<Strands
     let mut dice = Dice(0x5eed);
     let long = (0.04 + 0.45 * scalp.loose).clamp(0.045, if scalp.tail.is_some() { 0.11 } else { 0.13 });
     let count = ((LAYERS * whole / (7.0 * HAIR * 0.75 * long)) as usize).min(MOST);
-    let mut made = Strands::default();
+    let mut made = Grown::default();
+    // (each bend is held as a part of the widest, which is known at the end)
+    let mut ways = Vec::new();
     for n in 0..count {
         // the undermost first, and those out of their place over them all
         let layer = n as f32 / count as f32;
@@ -385,8 +448,7 @@ pub(crate) fn grow(scalp: &Scalp, back: &dyn Fn(Vec3) -> Vec3) -> Option<Strands
                 (ends + l.normal * up + aside, y)
             })
             .collect();
-        made.from.push((three[0] as u32, made.drawn.len() as u32));
-        made.bands(at.len() as u32);
+        made.ribbons.push(Ribbon { by: three[0] as u32, first: made.bends.len() as u32, which });
         for (k, &(p, y)) in at.iter().enumerate() {
             let l = &lies[k.min(last - 1)];
             let way = (at[(k + 1).min(last)].0 - at[k.saturating_sub(1)].0).normalize_or(l.way);
@@ -399,16 +461,25 @@ pub(crate) fn grow(scalp: &Scalp, back: &dyn Fn(Vec3) -> Vec3) -> Option<Strands
             // the ends of what lies on top are the freest
             let hair = l.pulled.hair;
             let hair = if hair >= 2.0 { (hair + 0.4 * y * y).min(2.0 + LINKS as f32) } else { hair + 0.2 * y * y * layer * hair.min(0.2) * 5.0 };
-            for side in [-1.0, 1.0] {
-                made.drawn.push(Drawn {
-                    vertex: Vertex { pos: pos.to_array(), normal: turned(l.normal).normalize_or_zero().to_array(), color: color.to_array(), uv: [side * which, y] },
-                    piece: turned(way * (wide * narrow)).to_array(),
-                });
-                made.pulled.push(Pulled { hair: hair.min(if hair >= 2.0 { hair } else { 1.0 }), ..l.pulled });
-            }
+            ways.push(turned(way * (wide * narrow)));
+            made.bends.push(Bend {
+                pos: pos.to_array(),
+                normal: turned(l.normal).normalize_or_zero().to_array().map(signed),
+                way: [0; 3],
+                color: color.to_array().map(|c| part(c / BRIGHT)),
+                bones: l.pulled.bones,
+                weights: l.pulled.weights.map(part),
+                hair: hair.min(if hair >= 2.0 { hair } else { 1.0 }),
+            });
         }
     }
-    (!made.indices.is_empty()).then_some(made)
+    made.wide = ways.iter().map(|w| w.abs().max_element()).fold(f32::MIN_POSITIVE, f32::max);
+    for (bend, way) in made.bends.iter_mut().zip(ways) {
+        bend.way = (way / made.wide).to_array().map(signed);
+    }
+    made.bends.shrink_to_fit();
+    let shown = (0..made.ribbons.len() as u32).map(|n| (n, [1.0; 3])).collect();
+    (!made.ribbons.is_empty()).then(|| Strands { grown: Rc::new(made), shown })
 }
 
 #[cfg(test)]
@@ -453,9 +524,14 @@ mod tests {
             loose: 0.1,
             tail: None,
         };
-        let made = grow(&scalp, &|p| p).expect("hairs");
+        let grown = grow(&scalp, &|p| p).expect("hairs");
+        let made = grown.ribbons();
         assert_eq!((made.drawn.len(), made.indices.len() % 3), (made.pulled.len(), 0));
-        assert!(made.from.len() > 300, "{}", made.from.len());
+        assert!(grown.shown.len() > 300, "{}", grown.shown.len());
+        // each ribbon is as wide as it was made, a hair or more, and its two sides are of one place
+        assert!(made.drawn.chunks(2).all(|d| d[0].vertex.pos == d[1].vertex.pos && d[0].vertex.uv[0] == -d[1].vertex.uv[0]));
+        assert!(made.drawn.iter().all(|d| (0.3 * HAIR..7.0 * HAIR).contains(&Vec3::from_array(d.piece).length())));
+        assert!(made.pulled.iter().all(|p| (p.weights.iter().sum::<f32>() - 1.0).abs() < 1e-3));
         let (mut down, mut all) = (0, 0);
         for d in &made.drawn {
             let p = Vec3::from_array(d.vertex.pos);
@@ -467,8 +543,12 @@ mod tests {
         }
         assert!(down * 10 > all * 8, "{down} of {all}");
         // and a part of it takes those that grow there, in its own colour
-        let half = made.of(|v| (points[v].x > 0.0).then_some([2.0, 1.0, 1.0]));
-        assert!(half.from.len() < made.from.len() * 6 / 10 && half.indices.iter().all(|&i| (i as usize) < half.drawn.len()));
+        let part = grown.of(|v| (points[v].x > 0.0).then_some([2.0, 1.0, 1.0]));
+        assert!(part.shown.len() < grown.shown.len() * 6 / 10);
+        let ((own, shared), (_, whole)) = (part.held(), grown.held());
+        assert!(shared == whole && own * 10 < whole.1 && whole.1 * 3 < size_of_val(&*made.drawn) + size_of_val(&*made.pulled), "one head of it is held once, and small: {own} {whole:?}");
+        let half = part.ribbons();
+        assert!(half.indices.iter().all(|&i| (i as usize) < half.drawn.len()));
         assert!(half.drawn.iter().all(|d| d.vertex.pos[0] > -0.09 && d.vertex.color[0] > 1.5 * d.vertex.color[1]));
     }
 }

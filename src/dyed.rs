@@ -22,7 +22,7 @@ impl Mesh {
         let hairs = self.strands.as_ref().map(|s| {
             s.of(|i| self.vertices.get(i).map(|was| [0, 1, 2].map(|k| if was.color[k] > 0.0 { made.vertices[i].color[k] / was.color[k] } else { 1.0 })))
         });
-        made.strands = hairs.map(Into::into);
+        made.strands = hairs;
         made
     }
 }

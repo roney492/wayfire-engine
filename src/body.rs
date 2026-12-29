@@ -115,7 +115,7 @@ pub(crate) fn fit(bones: &[Bone], rest: &[Vertex], pulls: &[([usize; 4], [f32; 4
 }
 
 /// The capsule that lies the longest way through the points and holds most of them.
-fn capsule(points: &[Vec3]) -> (Vec3, Vec3, f32) {
+pub(crate) fn capsule(points: &[Vec3]) -> (Vec3, Vec3, f32) {
     let middle = points.iter().sum::<Vec3>() / points.len() as f32;
     let farthest = points.iter().map(|&p| p - middle).max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()));
     let mut axis = farthest.unwrap_or(Vec3::Y).normalize_or(Vec3::Y);

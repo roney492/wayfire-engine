@@ -113,7 +113,7 @@ impl Mesh {
                 made.indices.extend([a, b, c]);
             }
         }
-        made.strands = self.strands.as_ref().map(|s| s.of(|i| at.get(i).copied().flatten().map(|_| [1.0; 3])).into());
+        made.strands = self.strands.as_ref().map(|s| s.of(|i| at.get(i).copied().flatten().map(|_| [1.0; 3])));
         made
     }
 }

@@ -2,7 +2,8 @@
 //! other, and how far a part of one is from the other. A pose is made with joints and capsules, and what
 //! is done to it after that is not always what was meant; this looks at the triangles that are drawn. A
 //! script reads it: `anna.in.ben`, `anna.Hand.in.ben`, `anna.Hand.off.ben` (metres; a part is any whose
-//! name has that in it), and `anna.in.anna` for its arms in the rest of it.
+//! name has that in it), and `anna.in.anna` for its arms in the rest of it. `anna.through.ben` is what is left of
+//! `anna.in.ben` once clothes and flesh have given where they are pressed (`soft`): what can be seen of it.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -37,7 +38,7 @@ pub struct Sunk {
 #[derive(Default)]
 pub(crate) struct Kept {
     /// By which thing it is, and what is left out of it.
-    drawn: RefCell<HashMap<(usize, &'static str), Rc<Drawn>>>,
+    drawn: RefCell<HashMap<(usize, &'static str, bool), Rc<Drawn>>>,
     sunk: RefCell<Vec<(Rc<Drawn>, Rc<Drawn>, Vec<Sunk>)>>,
 }
 
@@ -51,6 +52,8 @@ struct Drawing {
     made: [u32; 2],
     model: Mat4,
     bones: Vec<Mat4>,
+    /// What presses on it, where that counts.
+    presses: Vec<[[f32; 4]; 4]>,
 }
 
 /// A skin as it is drawn, its triangles filed by where they are.
@@ -130,8 +133,9 @@ fn cell(p: Vec3, side: f32) -> [i32; 3] {
 }
 
 impl Drawn {
-    /// Without the faces of its hands and of the arm on that side, unless `less` is nothing.
-    fn of(world: &World, name: &str, less: &'static str) -> Option<Rc<Drawn>> {
+    /// Without the faces of its hands and of the arm on that side, unless `less` is nothing; and `dented` where it is
+    /// pressed, or not.
+    fn of(world: &World, name: &str, less: &'static str, dented: bool) -> Option<Rc<Drawn>> {
         let i = world.things.iter().position(|t| t.name == name)?;
         let thing = &world.things[i];
         let mesh = &world.meshes[thing.mesh];
@@ -139,14 +143,15 @@ impl Drawn {
             return None;
         }
         let (made, model) = ([mesh.revision, mesh.made], model_of(world, i));
-        if let Some(kept) = world.skins.drawn.borrow().get(&(i, less)).filter(|kept| {
+        let presses = if dented { world.yields.told(i).0 } else { &[] };
+        if let Some(kept) = world.skins.drawn.borrow().get(&(i, less, dented)).filter(|kept| {
             let was = &kept.from;
-            (was.mesh, was.made, was.model) == (thing.mesh, made, model) && was.bones == thing.bones
+            (was.mesh, was.made, was.model) == (thing.mesh, made, model) && was.bones == thing.bones && was.presses == presses
         }) {
             return Some(kept.clone());
         }
-        let from = Drawing { mesh: thing.mesh, made, model, bones: thing.bones.clone() };
-        let at = bent(mesh, 0..mesh.vertices.len() as u32, model, &thing.bones);
+        let from = Drawing { mesh: thing.mesh, made, model, bones: thing.bones.clone(), presses: presses.to_vec() };
+        let at = if dented { world.dented(i) } else { bent(mesh, 0..mesh.vertices.len() as u32, model, &thing.bones) };
         let mut parts = vec![0; at.len()];
         for (k, part) in mesh.parts.iter().enumerate() {
             part.vertices.iter().for_each(|&v| parts[v as usize] = k);
@@ -166,7 +171,7 @@ impl Drawn {
         let boxes = faces.iter().map(|[a, b, c]: &[Vec3; 3]| [a.min(*b).min(*c), a.max(*b).max(*c)]).collect();
         let names = mesh.parts.iter().map(|p| p.name.clone()).collect();
         let drawn = Rc::new(Drawn { from, at, cells: Cells::of(&faces, low, high), faces, boxes, parts, of, names, low, high });
-        world.skins.drawn.borrow_mut().insert((i, less), drawn.clone());
+        world.skins.drawn.borrow_mut().insert((i, less, dented), drawn.clone());
         Some(drawn)
     }
 
@@ -226,10 +231,14 @@ impl World {
     /// goes by every triangle, which takes longer than a step has. Of a character in itself it tells the
     /// forearms and the hands that are in the rest of it, but for hands in each other.
     pub fn skins_in(&self, one: &str, other: &str) -> Vec<Sunk> {
+        self.skins_sunk(one, other, false)
+    }
+
+    pub(crate) fn skins_sunk(&self, one: &str, other: &str, dented: bool) -> Vec<Sunk> {
         let own = one == other;
         // (of itself, each arm in all but that arm)
         let sides = if own { ["Left", "Right"] } else { [""; 2] };
-        let (Some(one), Some(other), Some(right)) = (Drawn::of(self, one, ""), Drawn::of(self, other, sides[0]), Drawn::of(self, other, sides[1])) else { return Vec::new() };
+        let (Some(one), Some(other), Some(right)) = (Drawn::of(self, one, "", dented), Drawn::of(self, other, sides[0], dented), Drawn::of(self, other, sides[1], dented)) else { return Vec::new() };
         let same = |f: &&(Rc<Drawn>, Rc<Drawn>, Vec<Sunk>)| Rc::ptr_eq(&f.0, &one) && Rc::ptr_eq(&f.1, &other);
         if let Some(kept) = self.skins.sunk.borrow().iter().find(same) {
             return kept.2.clone();
@@ -276,7 +285,7 @@ impl World {
     /// How near the skin of any part of `one` whose name has `part` in it comes to the skin of `other`,
     /// as they are drawn now. None if that is 30 cm or more.
     pub fn skins_off(&self, one: &str, part: &str, other: &str) -> Option<f32> {
-        let (one, other) = (Drawn::of(self, one, "")?, Drawn::of(self, other, "")?);
+        let (one, other) = (Drawn::of(self, one, "", false)?, Drawn::of(self, other, "", false)?);
         let mine = one.at.iter().zip(&one.parts).filter(|&(_, &k)| one.names[k].contains(part));
         let near = mine.fold(FAR, |near, (&p, _)| other.nearest(p, near).map_or(near, |n| n.1));
         (near < FAR).then_some(near)
@@ -297,12 +306,12 @@ impl World {
             _ => return None,
         };
         match how {
-            "in" => {
-                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
-                Some(self.skins_in(one, other).iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))
+            "in" | "through" => {
+                Drawn::of(self, one, "", false).and(Drawn::of(self, other, "", false))?;
+                Some(self.skins_sunk(one, other, how == "through").iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))
             }
             "off" => {
-                Drawn::of(self, one, "").and(Drawn::of(self, other, ""))?;
+                Drawn::of(self, one, "", false).and(Drawn::of(self, other, "", false))?;
                 Some(self.skins_off(one, part, other).unwrap_or(FAR))
             }
             _ => None,
@@ -375,7 +384,7 @@ mod tests {
             world.add_static(name, skin.mesh, Mat4::IDENTITY, None);
             skin.bend(&mut world, name, &vec![Mat4::IDENTITY; count]);
         }
-        let drawn = |world: &World| Drawn::of(world, "anna", "").expect("she is there");
+        let drawn = |world: &World| Drawn::of(world, "anna", "", false).expect("she is there");
         let first = drawn(&world);
         assert!(Rc::ptr_eq(&first, &drawn(&world)), "she has not moved");
         world.place_thing("ben", Mat4::from_translation(Vec3::X * 1.02));

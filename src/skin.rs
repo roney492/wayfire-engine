@@ -9,7 +9,7 @@ use gltf::animation::util::ReadOutputs;
 use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::assets::{material_of, open, tinted};
-use crate::world::Pulled;
+use crate::world::{Pulled, fit};
 use crate::hand_pose::Grips;
 use crate::hands::HandBones;
 use crate::lay::Dots;
@@ -290,6 +290,9 @@ impl Skin {
                 (held.bones, held.weights) = (pull.0.map(|b| b as u16), pull.1);
             }
         }
+        // (what was cut and made finer before had room to grow)
+        fit(&mut self.rest);
+        fit(&mut self.pulls);
         (self.felt, self.own, self.arms, self.known) = Default::default();
         new
     }

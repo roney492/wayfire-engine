@@ -49,6 +49,10 @@ pub(crate) fn memory(world: &World, renderer: &Renderer) -> Figures {
     }
     let meshes: usize = world.meshes.iter().map(|m| size_of_val(&*m.vertices) + size_of_val(&*m.indices) + size_of_val(&*m.pulled)).sum();
     told.push(("memory.held_meshes", meshes as f32 / MB));
+    // a head of hair that several have is there once
+    let hairs = world.meshes.iter().filter_map(|m| m.strands.as_ref()).map(|s| s.held());
+    let (own, shared): (Vec<usize>, std::collections::BTreeMap<usize, usize>) = hairs.unzip();
+    told.push(("memory.held_hair", (own.iter().sum::<usize>() + shared.values().sum::<usize>()) as f32 / MB));
     told.push(("memory.sounds", world.sounds.held() as f32 / MB));
     if let Some([program, resident]) = system::memory() {
         told.extend([("memory.program", program as f32 / MB), ("memory.resident", resident as f32 / MB)]);

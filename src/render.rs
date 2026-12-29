@@ -29,6 +29,8 @@ const BENDS: u32 = 16;
 const WORN: u32 = 32;
 /// And to that of one whose hair and clothes swing: matrices just before its bones, after that, say how far.
 const HAIR: u32 = 64;
+/// Over this many bits of it, how many things press on one whose skin gives (`soft`): as many matrices, before all of those.
+const PRESSED: u32 = 16;
 /// Drawn lit, as something picked is.
 const PICKED: u32 = 128;
 /// Drawn blinking white, as something just hit is.
@@ -1660,6 +1662,7 @@ impl Renderer {
             let Some(strands) = &world.meshes[run.mesh].strands else { continue };
             near.extend((run.from..run.to).filter(|&i| instances[i as usize].look & STRANDS != 0).map(|i| (run.mesh, i)));
             if near.last().is_some_and(|n| n.0 == run.mesh) && self.meshes[run.mesh].strands.is_none() {
+                let strands = strands.ribbons();
                 let put = |data: &[u8], usage| of_kind(MESH, || filled(&self.device, &self.queue, data, usage));
                 let put = [
                     put(bytemuck::cast_slice(&strands.drawn), wgpu::BufferUsages::VERTEX),
@@ -1667,6 +1670,14 @@ impl Renderer {
                     put(bytemuck::cast_slice(&strands.indices), wgpu::BufferUsages::INDEX),
                 ];
                 self.meshes[run.mesh].strands = Some((put, strands.indices.len() as u32));
+            }
+        }
+        // those who have gone are let go of; in a town there is always another
+        let mut over = self.meshes.iter().filter(|m| m.strands.is_some()).count().saturating_sub(crate::strands::KEPT);
+        for (id, mesh) in self.meshes.iter_mut().enumerate() {
+            if over > 0 && mesh.strands.is_some() && near.iter().all(|n| n.0 != id) {
+                mesh.strands = None;
+                over -= 1;
             }
         }
         near
@@ -1810,6 +1821,11 @@ impl Renderer {
                 one.look |= STRANDS;
             }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
+                let (presses, gives) = world.yields.told(i);
+                if UNMOVED + bones.len() + presses.len() + crate::loose::CLOTHS + 3 + thing.bones.len() <= BONES {
+                    bones.extend(presses);
+                    one.look |= (presses.len() as u32) << PRESSED;
+                }
                 // ponytail: with the store full to the last bone, one more person's clothes show dry
                 let room = UNMOVED + bones.len() + thing.bones.len() < BONES;
                 if let Some(worn) = thing.worn.told().filter(|_| room) {
@@ -1822,7 +1838,10 @@ impl Renderer {
                     one.look |= HAIR;
                 }
                 one.bones = (UNMOVED + bones.len()) as u32;
+                let from = bones.len();
                 bones.extend(thing.bones.iter().map(Mat4::to_cols_array_2d));
+                // the corner of a bone that is always 0
+                bones[from..].iter_mut().zip(gives).for_each(|(bone, gives)| bone[0][3] = *gives);
             }
             let ground = thing.look == Look::Ground && !painted;
             let chunks = &world.meshes[thing.mesh].chunks;

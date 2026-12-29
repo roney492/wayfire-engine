@@ -3084,6 +3084,28 @@ mod tests {
         assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
     }
 
+    /// A bare wall is as even a kilometre from the world's middle as it is there: its corners are looked for from the
+    /// eye, or what is lost of large numbers would lie over it as a pattern of dark lines.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_wall_far_from_the_worlds_middle_has_no_pattern_on_it() {
+        let mut renderer = Renderer::offscreen();
+        let mut spread = |at: Vec3| {
+            let mut world = World::new();
+            world.hour = Some(12.0);
+            world.quality.bounce = false;
+            let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(40.0, 40.0, 1.0), [0.6; 3]));
+            world.add_static("wall", mesh, Mat4::from_translation(at), None);
+            world.camera.fixed = Some((at + Vec3::new(12.0, 2.0, 14.0), at));
+            let frame = renderer.capture(&world, 640, 360);
+            let light = |i: usize| frame.rgba[4 * i..4 * i + 3].iter().map(|&v| i32::from(v)).sum::<i32>();
+            // (from one pixel to the next but one, for the light to be let change slowly)
+            (0..640 * 360 - 2).filter(|i| i % 640 < 638).map(|i| (light(i) - light(i + 2)).abs()).sum::<i32>() as f32 / (640.0 * 360.0)
+        };
+        let (here, there) = (spread(Vec3::ZERO), spread(Vec3::new(1000.0, 80.0, 700.0)));
+        assert!(there < here + 0.3, "{there} from pixel to pixel far off, {here} in the middle");
+    }
+
     /// The sky's light does not get under a roof, by night either, when no sun's shadow says so.
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]

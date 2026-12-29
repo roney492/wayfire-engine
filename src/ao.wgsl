@@ -23,11 +23,14 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 1.0, 1.0);
 }
 
-// Where in the world the depth picture says this pixel is.
+// Where the depth picture says this pixel is, from the eye. (From the world's middle, a kilometre off, too little
+// is left of a number for the millimetres between two pixels, and flat walls come out rough.)
 fn found_at(pixel: vec2f, d: f32, size: vec2f) -> vec3f {
     let ndc = vec2f(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
-    let world = frame.inverse * vec4f(ndc, d, 1.0);
-    return world.xyz / world.w;
+    let m = frame.inverse;
+    let eye = vec4f(frame.eye.xyz, 0.0);
+    let found = mat4x4f(m[0] - eye * m[0].w, m[1] - eye * m[1].w, m[2] - eye * m[2].w, m[3] - eye * m[3].w) * vec4f(ndc, d, 1.0);
+    return found.xyz / found.w;
 }
 
 const REACH = 0.7;  // metres
@@ -43,7 +46,7 @@ fn open_share(pixel: vec2f, size: vec2f, own: vec2i) -> f32 {
         return 1.0;  // sky
     }
     let pos = found_at(pixel, d, size);
-    let away = length(frame.eye.xyz - pos);
+    let away = length(pos);
     let haze = 60.0 * frame.eye.w;
     if away > haze {
         return 1.0;  // haze hides corners far off
@@ -61,7 +64,7 @@ fn open_share(pixel: vec2f, size: vec2f, own: vec2i) -> f32 {
         }
     }
     var normal = normalize(cross(side[1], side[0]));
-    if dot(normal, frame.eye.xyz - pos) < 0.0 {
+    if dot(normal, pos) > 0.0 {
         normal = -normal;
     }
     // the reach in pixels, for a 60 degree view

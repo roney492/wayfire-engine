@@ -76,17 +76,38 @@ struct Limb {
 struct Surface {
     glow: vec4f,   // w is 1 when the material says how it shines
     shine: vec4f,  // x is its roughness, y its metalness
+    skin: vec4f,   // the colour of the face that is painted on it; w is 1 when there is one
+    hair: vec4f,   // and of its hair
+    eyes: array<vec4f, 2>,  // for each eye of it, what takes a way on the picture to how far across the eye and up
+                            // it that goes, where half of it is 1
+    pupils: vec4f,          // and the middle of each on the picture; -1 for none
+}
+
+// How much of a pixel is skin, 0 to 1, which way it would face with no relief, and whether it is somebody's
+// and no eye, that is skin, hair or cloth, which mirror next to nothing: `shaded` says.
+var<private> fair: f32 = 0.0;
+var<private> under: vec3f;
+var<private> dull: f32 = 0.0;
+// Whether it is of what is pulled by bones, as all of that is, and how much of it is under other hair, which
+// leaves it dark: `fs_skinned` does. (For the others the card's compiler leaves all of this out.)
+var<private> posed: bool = false;
+var<private> hidden: f32 = 0.0;
+
+// How far across an eye and up it a way on the picture goes.
+fn in_eye(by: vec4f, way: vec2f) -> vec2f {
+    return vec2f(dot(by.xy, way), dot(by.zw, way));
 }
 
 const PI = 3.14159265;
 const BENDS = 16u;   // on thing.y, over the look
 const WORN = 32u;    // and this: what its clothes have been through is just before its bones
-const HAIR = 64u;    // and this: how far its hem, its sleeves and its hair have swung, four matrices, is just
-                     // before them, after that
+const HAIR = 64u;    // and this: how far a tail of hair, its hem, its sleeves and its hair have swung, five
+                     // matrices, is just before them, after that
 const PICKED = 128u; // and this: lit round its edges, as something picked is
 const HIT = 256u;    // and this: blinking white, as something just hit is
 const WAVES = 512u;  // and this: bent by a wave, which way and how much being where others have their piece's middle
 const PRESSED = 16u; // over so many bits of it, how many things press on it: as many matrices, before all of those
+const STRANDS = 1024u;  // and this: hairs are drawn over its hair (strands.wgsl)
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -250,8 +271,22 @@ struct Pull {
     @location(9) first: u32,    // where its thing's bones begin
     @location(10) bones: vec4u,
     @location(11) weights: vec4f,
-    @location(12) hair: f32,  // how much of the swing of its thing's hair it takes; below 0, of its clothes:
-                              // the whole of it says which piece, and the rest how much
+    @location(12) hair: f32,  // how much of the swing of its thing's hair it takes; from 2 on, how many links down
+                              // a tail of it that is, past 2; below 0, of its clothes: the whole of it says which
+                              // piece, and the rest how much
+}
+
+// How far a tail of hair is off its place so many links down it, by how far the end of each of its three is.
+fn trailed(ends: mat4x4f, down: f32) -> vec3f {
+    // a curve through all of them, from the root, which stays (Catmull and Rom's)
+    let through = array(-ends[0].xyz, vec3f(0.0), ends[0].xyz, ends[1].xyz, ends[2].xyz, 2.0 * ends[2].xyz - ends[1].xyz);
+    let k = min(u32(down), 2u);
+    let f = down - f32(k);
+    let a = through[k];
+    let b = through[k + 1u];
+    let c = through[k + 2u];
+    let d = through[k + 3u];
+    return b + 0.5 * f * (c - a + f * (2.0 * a - 5.0 * b + 4.0 * c - d + f * (3.0 * (b - c) + d - a)));
 }
 
 // The vertex carried by the weighted mix of its bones.
@@ -263,7 +298,9 @@ fn bent(in: In, pull: Pull) -> In {
     out.pos = (blend * vec4f(in.pos, 1.0)).xyz;
     out.normal = (blend * vec4f(in.normal, 0.0)).xyz;
     if (in.thing.y & HAIR) != 0u && pull.hair != 0.0 {
-        if pull.hair > 0.0 {
+        if pull.hair >= 2.0 {
+            out.pos += trailed(bones[pull.first - 5u], pull.hair - 2.0);
+        } else if pull.hair > 0.0 {
             out.pos += (bones[pull.first - 1u] * vec4f(in.pos, 1.0)).xyz * pull.hair;
         } else {
             let off = (bones[pull.first - 4u + u32(-pull.hair)] * vec4f(in.pos, 1.0)).xyz * fract(-pull.hair);
@@ -274,7 +311,7 @@ fn bent(in: In, pull: Pull) -> In {
     }
     let presses = in.thing.y >> PRESSED;
     if presses != 0u {
-        let sway = select(0u, 4u, (in.thing.y & HAIR) != 0u) + select(0u, 1u, (in.thing.y & WORN) != 0u);
+        let sway = select(0u, 5u, (in.thing.y & HAIR) != 0u) + select(0u, 1u, (in.thing.y & WORN) != 0u);
         // (a bone's corner says whether what is on it gives)
         if blend[0].w > 0.0 {
             out = given(out, pull, blend[0].w, pull.first - sway - presses, presses);
@@ -445,6 +482,7 @@ struct SkinnedOut {
     @location(5) @interpolate(flat) worn: vec4f,  // wet up to this height, and all over
     @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
     @location(7) @interpolate(flat) glow: f32,
+    @location(8) hair: f32,  // how much hairs are drawn over it
 }
 
 @vertex
@@ -458,8 +496,11 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
     out.uv = at.uv;
     out.thing = at.thing;
     out.glow = at.glow;
+    if (in.thing.y & STRANDS) != 0u {
+        out.hair = clamp(pull.hair * 12.0, 0.0, 1.0) * (1.0 - smoothstep(FEWER, GONE, distance(at.pos, frame.eye.xyz)));
+    }
     if (in.thing.y & WORN) != 0u {
-        let worn = bones[pull.first - select(1u, 5u, (in.thing.y & HAIR) != 0u)];
+        let worn = bones[pull.first - select(1u, 6u, (in.thing.y & HAIR) != 0u)];
         out.worn = worn[0];
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }
@@ -710,8 +751,15 @@ fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f3
     if frame.own.x > 0.5 {
         return lit_plainly(albedo, normal, pos, through, f0, rough);
     }
-    let in_sun = sunlit(pos, normal) * dappled(pos);
-    let sun = direct * in_sun * frame.sun_color.rgb;
+    let in_sun = sunlit(pos + frame.sun.xyz * 0.015 * fair, normal) * dappled(pos);
+    var sun = direct * in_sun * frame.sun_color.rgb;
+    if fair > 0.0 {
+        // light goes into skin and comes out beside where it went in, red the farthest: it softens what is
+        // small in the relief, and goes a little way round into the shade
+        let falls = vec3f(dot(normalize(mix(normal, under, 0.75)), frame.sun.xyz), dot(normalize(mix(normal, under, 0.4)), frame.sun.xyz), facing);
+        const ROUND = vec3f(0.16, 0.07, 0.04);
+        sun = mix(sun, max((falls + ROUND) / (1.0 + ROUND), vec3f(0.0)) * in_sun * frame.sun_color.rgb, fair);
+    }
     let shines = rough <= 1.0;
     let view = normalize(frame.eye.xyz - pos);
     var back = vec3f(0.0);  // glints and what is mirrored
@@ -760,7 +808,8 @@ fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f3
         let soft = mix(0.03, 1.0, rough);
         let up = smoothstep(-soft, soft, reflect(-view, normal).y);
         let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), open, rough * rough);
-        let low = pow(1.0 - max(dot(normal, view), 0.0), 5.0);
+        // (nor is it one at its edges, least of all at those of its relief)
+        let low = pow(1.0 - max(dot(select(normal, under, dull > 0.0), view), 0.0), 5.0) * (1.0 - dull);
         back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
     }
     return albedo * (sun + around + lamps) + back;
@@ -1172,6 +1221,8 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 
 @fragment
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
+    posed = true;
+    hidden = in.hair;
     return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0), in.glow), front, in.worn, in.height);
 }
 
@@ -1246,12 +1297,47 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
         }
         film *= 1.0 - white;
-        let own = mix(texel * in.color * (1.0 - 0.45 * film), SNOW, white);
+        var own = mix(texel * in.color * (1.0 - 0.45 * film), SNOW, white);
         var rough = MATTE;
         var metal = 0.0;
         if surface.glow.w > 0.5 && white <= 0.5 {  // snow hides what shines
             rough = clamp(surface.shine.x * shine.g, 0.0, 1.0);
             metal = clamp(surface.shine.y * shine.b, 0.0, 1.0);
+        }
+        var glance = 0.0;  // the bright spot in an eye
+        if posed && surface.skin.w > 0.5 && white <= 0.5 {
+            // skin is what has the tint of the face: a shirt of that colour is taken for it, which hardly shows
+            let much = dot(texel, vec3f(1.0));
+            let tint = texel / max(much, 0.001);
+            fair = (1.0 - smoothstep(0.07, 0.14, distance(tint, surface.skin.rgb / dot(surface.skin.rgb, vec3f(1.0)))))
+                * smoothstep(0.12, 0.35, much / dot(surface.skin.rgb, vec3f(1.0)));
+            under = normalize(in.normal) * select(-1.0, 1.0, front);
+            rough = mix(mix(rough, 0.46, fair * 0.7), 1.0, hidden);
+            dull = 0.8;
+            // (its light is painted on it already: with the sun's as well it would be white)
+            own *= mix(1.0, 0.78, fair);
+            if hidden > 0.0 {
+                // what is seen between hairs is more hair, whatever is painted there, and dark
+                let as_light = clamp(dot(own, vec3f(1.0)) / dot(surface.hair.rgb, vec3f(1.0)), 0.4, 1.1);
+                own = mix(own, surface.hair.rgb * as_light, hidden) * (1.0 - 0.45 * hidden);
+            }
+            if surface.pupils.x >= 0.0 {
+                let left = distance(in.uv, surface.pupils.zw) < distance(in.uv, surface.pupils.xy);
+                let by = surface.eyes[u32(left)];
+                let eye = in_eye(by, in.uv - select(surface.pupils.xy, surface.pupils.zw, left));
+                // a wet ball between its lids, the upper one's shade on it
+                let wet = 1.0 - smoothstep(0.7, 1.2, dot(eye, eye));
+                if wet > 0.0 {
+                    let round = eye * vec2f(0.7, 0.3);
+                    let ball = bumped(under, vec3f(round.x, -round.y, sqrt(max(1.0 - dot(round, round), 0.1))), dp1, dp2, in_eye(by, duv1), in_eye(by, duv2));
+                    normal = normalize(mix(normal, ball, wet));
+                    rough = mix(rough, 0.12, wet);
+                    fair *= 1.0 - wet;
+                    dull *= 1.0 - wet;
+                    glance = wet;
+                    own *= 1.0 - 0.4 * wet * smoothstep(0.0, 0.9, eye.y);
+                }
+            }
         }
         // a metal's colour is all in what it mirrors
         let f0 = mix(vec3f(0.04), own, metal);
@@ -1260,6 +1346,13 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             light = lit_with(in.thrown, own * (1.0 - metal), normal, in.pos, through, f0, rough);
         } else {
             light = lit(own * (1.0 - metal), normal, in.pos, through, f0, rough);
+        }
+        if glance > 0.0 {
+            // the bright of the sky over whoever looks, caught in it
+            let view = normalize(frame.eye.xyz - in.pos);
+            let over = normalize(view + vec3f(0.0, 0.9, 0.0) + 0.35 * cross(vec3f(0.0, 1.0, 0.0), view));
+            let caught = pow(max(dot(normal, normalize(view + over)), 0.0), 700.0);
+            light += glance * caught * (0.9 * frame.sky_light.rgb + 0.1 * frame.sun_color.rgb);
         }
         color = toned(light + surface.glow.rgb * glow * (1.0 - white) + own * in.glow);
         if film > 0.0 && under_water(in.pos) <= 0.0 {  // wet things shine in the air alone

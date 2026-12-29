@@ -18,7 +18,11 @@ impl Mesh {
         made.pulled.clone_from(&self.pulled);
         made.parts.clone_from(&self.parts);
         made.skeleton.clone_from(&self.skeleton);
-        (made.hair, made.cloth) = (self.hair, self.cloth);
+        (made.hair, made.tail, made.cloth) = (self.hair, self.tail.clone(), self.cloth);
+        let hairs = self.strands.as_ref().map(|s| {
+            s.of(|i| self.vertices.get(i).map(|was| [0, 1, 2].map(|k| if was.color[k] > 0.0 { made.vertices[i].color[k] / was.color[k] } else { 1.0 })))
+        });
+        made.strands = hairs.map(Into::into);
         made
     }
 }

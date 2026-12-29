@@ -23,7 +23,7 @@ pub(crate) const FAR: f32 = 45.0;
 /// Steps between two looks for a roof over somebody, which keeps the wind off.
 const ROOF: u64 = 20;
 /// How tall a person is that the springs are made for: on others they swing by so much more or less.
-const TALL: f32 = 1.75;
+pub(crate) const TALL: f32 = 1.75;
 /// How many pieces of clothing swing on one mesh: the hem, the left sleeve and the right.
 pub(crate) const CLOTHS: usize = 3;
 
@@ -80,6 +80,7 @@ struct Swung {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Sway {
     hair: Swung,
+    tail: crate::tail::Hung,
     cloth: [Swung; CLOTHS],
     /// Whether anything of it is off its place, and a step ago was out of the wind.
     pub on: bool,
@@ -91,18 +92,24 @@ impl Sway {
         self.hair.off
     }
 
+    /// How far the end of a tail is off its place.
+    pub fn tail(&self) -> f32 {
+        self.tail.off
+    }
+
     /// How far the farthest of the clothes is off its place.
     pub fn cloth(&self) -> f32 {
         self.cloth.iter().map(|c| c.off.length()).fold(0.0, f32::max)
     }
 
-    /// As the card takes them: the clothes, then the hair.
-    pub fn told(&self) -> ([[[f32; 4]; 4]; CLOTHS], [[f32; 4]; 4]) {
-        (self.cloth.map(|c| c.shift.to_cols_array_2d()), self.hair.shift.to_cols_array_2d())
+    /// As the card takes them: a tail of hair, the clothes, then the rest of the hair.
+    pub fn told(&self) -> [[[f32; 4]; 4]; CLOTHS + 2] {
+        let [hem, left, right] = self.cloth.map(|c| c.shift);
+        [self.tail.shift, hem, left, right, self.hair.shift].map(|m| m.to_cols_array_2d())
     }
 
     pub fn numbers(&self) -> impl Iterator<Item = [f32; 16]> {
-        std::iter::once(self.hair.shift).chain(self.cloth.map(|c| c.shift)).map(|m| m.to_cols_array())
+        [self.hair.shift, self.tail.shift].into_iter().chain(self.cloth.map(|c| c.shift)).map(|m| m.to_cols_array())
     }
 }
 
@@ -258,6 +265,9 @@ impl World {
                 let drawn = swing.swing(swung, held, size, air, wet.clamp(0.0, 1.0), much).map(|d| back.transform_vector3(d));
                 let of = |k: usize| (0..3).map(|i| drawn[i] * swing.over[i][k]).sum::<Vec3>().extend(0.0);
                 swung.shift = Mat4::from_cols(of(0), of(1), of(2), of(3));
+            }
+            if let Some(tail) = &self.meshes[self.things[i].mesh].tail {
+                tail.swing(&mut sway.tail, model, &self.things[i].bones, air, worn.soak.clamp(0.0, 1.0), much);
             }
             sway.on = true;
             self.things[i].sway = sway;
@@ -516,13 +526,17 @@ impl Skin {
         std::iter::successors(Some(b), |&b| self.bones[b].parent).any(|b| b == under)
     }
 
+    /// The picture that it is painted with.
+    pub(crate) fn picture(&self, world: &World) -> Option<image::RgbaImage> {
+        world.meshes[self.mesh].material.and_then(|m| (world.materials[m].color)())
+    }
+
     /// Each vertex as it is seen.
-    pub(crate) fn seen(&self, world: &World) -> Vec<Vec3> {
+    pub(crate) fn seen(&self, world: &World, picture: Option<&image::RgbaImage>) -> Vec<Vec3> {
         let mesh = &world.meshes[self.mesh];
-        let picture = mesh.material.and_then(|m| (world.materials[m].color)());
         let one = |v: &crate::Vertex| {
             let own = Vec3::from_array(v.color).powf(1.0 / 2.2);
-            let Some(picture) = &picture else { return own };
+            let Some(picture) = picture else { return own };
             let at = |u: f32, side: u32| ((u.rem_euclid(1.0) * side as f32) as u32).min(side - 1);
             let p = picture.get_pixel(at(v.uv[0], picture.width()), at(v.uv[1], picture.height()));
             own * Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 255.0
@@ -533,8 +547,9 @@ impl Skin {
     /// Find what hangs loose on this character, and let it swing from now on.
     pub(crate) fn loosen(&self, world: &mut World) {
         let Some(stands) = Stands::of(self) else { return };
-        let colours = self.seen(world);
-        self.find_hair(world, &stands, &colours);
+        let picture = self.picture(world);
+        let colours = self.seen(world, picture.as_ref());
+        self.find_hair(world, &stands, &colours, picture.as_ref());
         self.find_cloth(world, &stands, &colours);
     }
 

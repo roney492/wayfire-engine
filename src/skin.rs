@@ -220,7 +220,7 @@ impl Skin {
         }
         let rest = skinned(&rest, &as_bound, &carry);
         let indices = reader.read_indices().ok_or("no indices")?.into_u32().collect();
-        let material = material_of(world, path, &buffers, &part.material());
+        let material = material_of(world, path, &buffers, &part.material(), true);
         let skin = Skin::new(world, bones, Mesh::new(rest, indices, material), pulls);
         Ok(Skin { clips, nodes, ..skin })
     }

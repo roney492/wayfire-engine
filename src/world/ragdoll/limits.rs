@@ -142,10 +142,16 @@ impl World {
     /// would go into the other. Nor is the one who is carried drawn off a wall alone, and out of those arms:
     /// a game keeps the two of them clear of it. (`keep_apart` says the first of both by itself.)
     pub fn has_hold(&mut self, name: &str, of: &str) {
-        for who in [name, of] {
+        self.have_arms_round([name, of]);
+        self.limits.carried.insert(of.into(), self.frame);
+    }
+
+    /// The same for two who stand with their arms round each other, each on their own feet: a wall still keeps
+    /// both of them out.
+    pub fn have_arms_round(&mut self, two: [&str; 2]) {
+        for who in two {
             self.limits.holds.insert(who.into(), self.frame);
         }
-        self.limits.carried.insert(of.into(), self.frame);
     }
 
     pub(in crate::world) fn is_carried(&self, name: &str) -> bool {

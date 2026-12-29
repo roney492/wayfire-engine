@@ -135,7 +135,7 @@ impl Skin {
                     uv: Vec2::from_array(va.uv).lerp(Vec2::from_array(vb.uv), share).to_array(),
                 };
                 let pull = between(skin.pulls[low as usize], skin.pulls[high as usize], share);
-                let hair = mesh.pulled[low as usize].hair + (mesh.pulled[high as usize].hair - mesh.pulled[low as usize].hair) * share;
+                let hair = crate::hair::mixed(mesh.pulled[low as usize].hair, mesh.pulled[high as usize].hair, share);
                 let number = skin.put(mesh, new, pull, hair);
                 if let Some(&part) = part_of.get(&a).or(part_of.get(&b)) {
                     mesh.parts[part].vertices.push(number);

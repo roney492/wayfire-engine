@@ -56,15 +56,16 @@ fn round(mut sound: Vec<f32>) -> Vec<f32> {
     sound
 }
 
-/// Four cylinders firing in turn, no two quite alike. `hard` is the motor pulling: brighter and rougher.
-pub(crate) fn motor(hard: bool) -> Vec<f32> {
+/// Four cylinders firing in turn, no two quite alike, or one alone. `hard` is the motor pulling: brighter
+/// and rougher.
+pub(crate) fn motor(hard: bool, alone: bool) -> Vec<f32> {
     // two turns of the shaft fire all four
     let firing = (RATE as f32 / (REVS / 60.0 * 2.0)).round() as usize;
     let mut noise = hiss(if hard { 11 } else { 7 });
     let mut sound: Vec<f32> = (0..firing * 16)
         .map(|i| {
             let (cylinder, t) = ((i / firing) % 4, (i % firing) as f32 / RATE as f32);
-            let weight = [1.0, 0.82, 0.93, 0.76][cylinder];
+            let weight = if alone { [1.0, 0.0, 0.0, 0.0] } else { [1.0, 0.82, 0.93, 0.76] }[cylinder];
             let thud = (TAU * 95.0 * t).sin() + 0.6 * (TAU * 190.0 * t).sin();
             let bark = if hard { 0.6 * (TAU * 410.0 * t).sin() + 0.18 * noise() } else { 0.05 * noise() };
             let whole = (i % (firing * 4)) as f32 / (firing * 4) as f32;
@@ -124,10 +125,10 @@ pub(crate) fn skid() -> Vec<f32> {
     loudest(round(sound), 0.6)
 }
 
-/// Two notes at once, as a car's horn has. Whole turns in a second, so that it goes round.
-pub(crate) fn horn() -> Vec<f32> {
+/// Notes sounded at once: two for a car's horn, one for a bike's. Whole turns in a second, so that it goes round.
+pub(crate) fn horn(notes: &[f32]) -> Vec<f32> {
     let note = |hz: f32, t: f32| (1..6).map(|k| (TAU * hz * k as f32 * t).sin() / k as f32).sum::<f32>();
-    loudest(made(1.0, |t| note(405.0, t) + note(510.0, t)), 0.6)
+    loudest(made(1.0, |t| notes.iter().map(|&hz| note(hz, t)).sum()), 0.6)
 }
 
 /// Sheet metal struck hard: the blow, the ringing and what breaks after it.
@@ -233,13 +234,19 @@ pub(crate) fn starter() -> Vec<f32> {
     loudest(sound, 0.7)
 }
 
-/// Every sound a car makes, made once and shared by all of them.
+/// What a bike has in place of a car's sound of the same name after this.
+const BIKE: &str = "bike_";
+
+/// Every sound a car or a bike makes, made once and shared by all of them.
 pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
     let mut all = vec![
-        ("motor".into(), motor(false)),
-        ("pull".into(), motor(true)),
+        ("motor".into(), motor(false, false)),
+        ("pull".into(), motor(true, false)),
         ("skid".into(), skid()),
-        ("horn".into(), horn()),
+        ("horn".into(), horn(&[405.0, 510.0])),
+        (format!("{BIKE}motor"), motor(false, true)),
+        (format!("{BIKE}pull"), motor(true, true)),
+        (format!("{BIKE}horn"), horn(&[466.0])),
         ("crash".into(), crash()),
         ("bump".into(), bump()),
         ("splinter".into(), splinter()),
@@ -255,13 +262,19 @@ pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
 }
 
 impl World {
-    /// Name a new car's sounds.
-    pub(super) fn car_sounds_named(&mut self, car: &str) {
+    /// Name a new car's sounds, or a new bike's.
+    pub(super) fn car_sounds_named(&mut self, car: &str, two: bool) {
         if self.cars.sounds.is_empty() {
             self.cars.sounds = all();
         }
-        for (what, sound) in self.cars.sounds.clone() {
-            self.add_synth(&format!("{car}.{what}"), sound);
+        let all = self.cars.sounds.clone();
+        for (what, sound) in &all {
+            let own = all.iter().any(|(other, _)| other.strip_prefix(BIKE) == Some(what));
+            match what.strip_prefix(BIKE) {
+                Some(what) if two => self.add_synth(&format!("{car}.{what}"), sound.clone()),
+                None if !(two && own) => self.add_synth(&format!("{car}.{what}"), sound.clone()),
+                _ => {}
+            }
         }
     }
 
@@ -353,6 +366,7 @@ impl World {
         };
         self.set_loop(&sound("skid"), Some(at), skid * (speed / 8.0).min(1.0) * howl);
         self.set_loop(&sound("horn"), Some(at), if horn { 0.9 } else { 0.0 });
+        self.cars.list[i].quiet = parked && !running && !horn;
     }
 }
 
@@ -363,13 +377,13 @@ mod tests {
     #[test]
     fn every_sound_of_a_car_can_be_heard_and_no_two_surfaces_alike() {
         let all = all();
-        assert_eq!(all.len(), 13 + SURFACES.len());
+        assert_eq!(all.len(), 16 + SURFACES.len());
         for (name, sound) in &all {
             let loud = sound.iter().fold(0.0f32, |m, v| m.max(v.abs()));
             assert!(loud > 0.5 && loud <= 1.0, "{name}: {loud}");
         }
         // what runs all the while is not mostly hiss: the energy of its steps against its own
-        for (name, sound) in all.iter().filter(|(name, _)| name == "motor" || name == "pull" || name.starts_with("tyres_")) {
+        for (name, sound) in all.iter().filter(|(name, _)| name.ends_with("motor") || name.ends_with("pull") || name.starts_with("tyres_")) {
             let energy: f32 = sound.iter().map(|v| v * v).sum();
             let steps: f32 = sound.windows(2).map(|w| (w[1] - w[0]) * (w[1] - w[0])).sum();
             assert!(steps / energy < 0.3, "{name} hisses: {}", steps / energy);

@@ -256,8 +256,8 @@ expect frame_ms < 16.7      # judged at the first size
 Each row is a fresh game playing the whole script, so all rows time the same frames. These numbers depend on
 the machine: keep `bench.txt` out of `scripts/` and `test.txt`, which `wayfire test` runs.
 
-A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`; the default is
-1, true, `Shadows::High`, 1.0, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
+A game sets how it is drawn with `world.quality` (`msaa` 1 or 4, `edges`, `shadows`, `scale`, `bounce`, `hair`; the default
+is 1, true, `Shadows::High`, 1.0, true, true), and `WAYFIRE_QUALITY="msaa=4 shadows=off scale=0.5 bounce=off"` sets it for one run.
 With one sample a pixel, `edges` smooths them in the finished picture; `shot a.png raw` shows it as the window has it.
 A game may change it as it plays, to keep up on a slow machine: `scale` takes effect in the next picture, and for
 another `msaa` a window goes on drawing with the one it has while the pipelines for the other are built on a thread,
@@ -442,6 +442,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `skin.bend(world, "anna", &moves)` | pose one of many sharing a mesh, on the graphics card, 16128 bones in all |
 | `skin.clips`, `skin.moves(clip, seconds)` | the model's animations, and the `moves` that show one at a time, round and round |
 | `add_car("car", Car::default(), feet, yaw)` | a car to drive, with its own model (`src/world/car/car.glb`, remade by `gen.mjs` beside it) and your paint: four wheels on springs, gears, offroad, a camera that follows it; E gets in and out by its door, W A S D drive, Space is the handbrake, H the horn, L the lights, a pad does the same. Its motor, tyres, skids, crashes, doors and horn are made by the engine, and it dents, smokes and in the end stops |
+| `add_bike("bike", Bike::default(), feet, yaw)` | the same on two wheels, by the same keys and calls: it leans into its bends, stands on its stand when nobody is on it, throws its rider in a hard crash (`thrown()`, for the game to `tumble` them) and lies there until `set_upright`. `astride("player")` is where a rider's seat, hands and feet go, for the game to pose them. Its model is text, `src/world/car/bike.shape`, and all bikes are drawn from the same meshes |
 | `drive("car", Drive { throttle, steer, .. })`, `car("car")`, `car_hits()` | drive it from the game, ask its speed, revs and gear, and who and what it has struck; `tumble(&hit.what, hit.throw)` throws one it met at speed (`tumble_from` one who was lying); nobody is ever left inside a moving car |
 | `tumble("anna", velocity)`, `tumble_struck("anna", velocity, at)`, `tumbling("anna")` | off their feet, thrown at that speed or struck at a point: whoever has a skeleton falls limb by limb, bent no further than people's and animals' joints bend, against the ground, walls, trees, cars and each other. How the limbs lie is `skin.limp(&world, "anna")` for the game to draw. Nothing to set up: the bones' names tell what each part is |
 | `limit_poses(false)` | draw every pose as it is given. From the start nobody with the bones of a person is drawn with a joint bent further than it goes, wrists too: a hand stays where the pose has it by the middle of its palm, and the elbow swings before the hand turns. `anna.asked` is how many degrees past that a pose was. A game that smooths poses over time calls `skin.jointed(&mut world, "anna", moves)` before it does; animals and things are left alone |
@@ -467,6 +468,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `add_image("coin", path)`, `add_image_pixels(..)`, `draw_image("coin", at, size, color)`, `image_size("coin")` | a picture over the game, for this step: an icon, a crosshair, a map; `color` multiplies it |
 | `set_surface(material, Surface { rough, metal, glow })`, `add_surface(..)` | how a material shines, or a light of its own; a glTF model brings this with it |
 | `repainted(material, colour, relief, shine)` | a copy of a material with its pictures painted over, for the same mesh in another state |
+| `repaint(&mut patch, colour, relief, shine)` | the same for a patch cut from a mesh (`garment`), with only the pieces of the pictures that it shows, so it takes little memory: a face with its eyes shut |
 | `screen()`, `text_size("Health", size)` | the size of the screen drawn on, and of a line of text |
 | `button("Resume", at, size)`, `toggle("Music", &mut on, at, size)`, `slider("Volume", &mut value, at, size)` | menu widgets, drawn for this step: true when chosen or changed |
 | `controls.on`, `controls.jump = vec![...]` | turn off all of the built-in controls, or remap `forward`, `back`, `left`, `right`, `run`, `jump`, `dive`, and for cars `enter`, `gas`, `brake`, `horn`, `lights` |

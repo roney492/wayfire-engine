@@ -166,7 +166,7 @@ impl Skin {
                 *given = Given::default();
                 continue;
             }
-            self.give_way(side, moves, QUICK, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| if holds { None } else { beside.deep(dot, p) }, PRESS, false, false));
+            self.give_way(side, moves, QUICK, 0.0, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| if holds { None } else { beside.deep(dot, p) }, PRESS, false, false));
         }
     }
 }

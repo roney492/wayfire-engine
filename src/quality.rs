@@ -42,17 +42,20 @@ pub struct Quality {
     /// windows, and round a room off its walls. Without it shade and rooms are lit evenly, as they are
     /// on low graphics.
     pub bounce: bool,
+    /// Hairs over the hair of characters who are near, which without them is as solid as the rest of their
+    /// model. There are none on low graphics.
+    pub hair: bool,
 }
 
 impl Default for Quality {
     fn default() -> Quality {
         // a phone has no frames to spare for it
-        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android") }
+        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android"), hair: !cfg!(target_os = "android") }
     }
 }
 
 impl Quality {
-    /// Set `msaa`, `edges`, `shadows`, `scale` or `bounce` from words; false if they are not one of those and its value.
+    /// Set `msaa`, `edges`, `shadows`, `scale`, `bounce` or `hair` from words; false if they are not one of those and its value.
     pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
             ("msaa", "1") => self.msaa = 1,
@@ -64,6 +67,8 @@ impl Quality {
             ("shadows", "high") => self.shadows = Shadows::High,
             ("bounce", "off") => self.bounce = false,
             ("bounce", "on") => self.bounce = true,
+            ("hair", "off") => self.hair = false,
+            ("hair", "on") => self.hair = true,
             ("scale", value) => match value.parse() {
                 Ok(scale) if (0.25..=2.0).contains(&scale) => self.scale = scale,
                 _ => return false,
@@ -291,10 +296,10 @@ mod tests {
 
     #[test]
     fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
-        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true };
-        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true });
-        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off edges=off");
-        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false });
+        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true, hair: true };
+        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true, hair: true });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off hair=off edges=off");
+        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false, hair: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
     }
 

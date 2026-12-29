@@ -125,7 +125,7 @@ pub use world::throng::{Cycle, Errand, Met, Passer, Pastime, Throng, Told};
 pub use world::{
     Meant, Posed,
     Astride, Batch, BentLeg, Berth, Bike, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, ClimbLeg, Controls, DT, Deed, Did, Doorway, Drive, Fit, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
-    Swim, Terrain, Thrown, Tumble, Vault, Vertex, World,
+    Swim, Terrain, Thrown, Tumble, Vault, Vertex, World, unlocked,
 };
 
 /// A colour as a screen has it (a Godot `Color`, a web colour) as the light it stands for: what a mesh's

@@ -244,6 +244,10 @@ impl Life {
             if !looking {
                 to = [0.0; 2];
             }
+            // (the eyes are round a turn before the body is)
+            if !lying && !close {
+                to[0] += (self.turning * 0.3).clamp(-0.45, 0.45);
+            }
             let most = [0.85, 0.3];
             for k in 0..2 {
                 let step = (to[k].clamp(-most[k], most[k]) - self.gaze[k]) * (6.0 * dt).min(1.0);

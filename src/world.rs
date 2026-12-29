@@ -51,7 +51,7 @@ mod swim;
 pub use climb::{BentLeg, Climb, ClimbLeg, Grip};
 pub use ragdoll::Hold;
 pub use clear::{Flesh, GroundNear};
-pub use stand::Leg;
+pub use stand::{Leg, unlocked};
 pub(crate) use car::keep::is_skirt;
 pub use boat::{Berth, Boat, BoatBlow, BoatSeat, BoatState, Helm, Oar, Power};
 pub use car::{Astride, Bike, Car, CarCrash, CarHit, CarState, Drive, Fit, Seat, Thrown};

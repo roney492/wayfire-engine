@@ -200,6 +200,8 @@ struct One {
     phase: f32,
     come: f32,
     was: Vec<Mat4>,
+    /// Its bones as last posed, before its feet and its own life were seen to.
+    last: Vec<Mat4>,
     /// Whether it is posed at only some of the steps.
     seldom: bool,
     body: Option<ColliderHandle>,
@@ -329,7 +331,7 @@ impl Throng {
         world.add_static(&name, self.builds[build].mesh, Mat4::from_scale(Vec3::ZERO), None);
         let phase = (self.ones.len() as f32 * 0.618).fract();
         let thing = world.things.len() - 1;
-        let mut one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), seldom: false, body: None, tip, chosen: None, left: 0.0, trip: None, gone: false, acting: None, pushed: Vec2::ZERO, near: false, bumped: 0.0, swims: false, back_home: false, lent: false, stale: false, life: crate::life::Life::new(self.ones.len() as u32) };
+        let mut one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), last: Vec::new(), seldom: false, body: None, tip, chosen: None, left: 0.0, trip: None, gone: false, acting: None, pushed: Vec2::ZERO, near: false, bumped: 0.0, swims: false, back_home: false, lent: false, stale: false, life: crate::life::Life::new(self.ones.len() as u32) };
         one.life.stoop += self.builds[build].stoop;
         self.ones.push(one);
     }
@@ -858,22 +860,29 @@ impl One {
     fn pose(&mut self, world: &mut World, build: &Passer, dt: f32, far: f32, around: &[Vec3]) {
         let Some(i) = self.find(world) else { return };
         let Some(round) = build.rounds.get(self.doing) else { return };
+        // it begins where that is most like how they are, as a walk does with one foot by the other
+        if self.come == 0.0 {
+            let apart = |frame: &Vec<Mat4>| -> f32 { frame.iter().zip(&self.last).map(|(a, b)| (a.y_axis - b.y_axis).length_squared() + (a.w_axis - b.w_axis).length_squared()).sum() };
+            if let Some(k) = (0..round.frames.len()).min_by(|&a, &b| apart(&round.frames[a]).total_cmp(&apart(&round.frames[b]))).filter(|_| !self.last.is_empty()) {
+                self.phase = k as f32 / round.frames.len() as f32;
+            }
+            self.was.clone_from(&self.last);
+        }
         // as far through a stride as the ground they have gone over
         self.phase = (self.phase + if round.far > 0.0 { self.speed * dt / round.far } else { dt / round.seconds }).fract();
         // (what is between two frames is not seen from further off)
         let mut bones = if far < PACES[1].0 { build.posed(self.doing, self.phase) } else { round.frames[(self.phase * round.frames.len() as f32) as usize % round.frames.len()].clone() };
         if self.come < 1.0 && self.was.len() == bones.len() {
             self.come = (self.come + dt / EASE).min(1.0);
-            bones = between(&self.was, &bones, self.come);
+            bones = between(&self.was, &bones, self.come * self.come * (3.0 - 2.0 * self.come));
         }
-        if self.come >= 1.0 {
-            self.was.clone_from(&bones);
-        }
+        self.last.clone_from(&bones);
         let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * self.tip);
         if far < FEET && !build.legs.is_empty() && !self.swims && self.tip == Quat::IDENTITY {
             let drawn = stands.to_mat4() * Mat4::from_quat(build.turn);
             let by = build.off.inverse();
             bones.iter_mut().for_each(|m| *m *= build.off);
+            world.hold_feet(&self.name, &build.legs, drawn, &mut bones);
             world.put_feet_down(&self.name, &build.legs, drawn, &mut bones);
             bones.iter_mut().for_each(|m| *m *= by);
         }

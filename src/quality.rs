@@ -45,17 +45,23 @@ pub struct Quality {
     /// Hairs over the hair of characters who are near, which without them is as solid as the rest of their
     /// model. There are none on low graphics.
     pub hair: bool,
+    /// How much of a sun behind them leaves and grass let through to the eye, 0 to 2: 0 is none, and 1
+    /// about as light as they are with the sun on them. In shadow they let none through.
+    pub leaf_glow: f32,
+    /// Whether the scene is graded as `world.grade` says. Not unless a game asks, as it takes a pass (a third of
+    /// a millisecond at 1920x1080 on a weak card), though none while the grade changes nothing.
+    pub grade: bool,
 }
 
 impl Default for Quality {
     fn default() -> Quality {
         // a phone has no frames to spare for it
-        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android"), hair: !cfg!(target_os = "android") }
+        Quality { msaa: 1, edges: true, shadows: Shadows::High, scale: 1.0, bounce: !cfg!(target_os = "android"), hair: !cfg!(target_os = "android"), leaf_glow: 0.7, grade: false }
     }
 }
 
 impl Quality {
-    /// Set `msaa`, `edges`, `shadows`, `scale`, `bounce` or `hair` from words; false if they are not one of those and its value.
+    /// Set `msaa`, `edges`, `shadows`, `scale`, `bounce`, `hair`, `leaf_glow` or `grade` from words; false if they are not one of those and its value.
     pub(crate) fn set(&mut self, name: &str, value: &str) -> bool {
         match (name, value) {
             ("msaa", "1") => self.msaa = 1,
@@ -73,9 +79,29 @@ impl Quality {
                 Ok(scale) if (0.25..=2.0).contains(&scale) => self.scale = scale,
                 _ => return false,
             },
+            ("grade", "off") => self.grade = false,
+            ("grade", "on") => self.grade = true,
+            ("leaf_glow", value) => match value.parse() {
+                Ok(glow) if (0.0..=2.0).contains(&glow) => self.leaf_glow = glow,
+                _ => return false,
+            },
             _ => return false,
         }
         true
+    }
+
+    /// What a script reads of it: `quality.scale`, or `quality.bounce` as 1 or 0.
+    pub(crate) fn value(&self, name: &str) -> Option<f32> {
+        Some(match name {
+            "msaa" => self.msaa as f32,
+            "edges" => self.edges as u8 as f32,
+            "shadows" => self.shadows as u8 as f32,
+            "scale" => self.scale,
+            "bounce" => self.bounce as u8 as f32,
+            "leaf_glow" => self.leaf_glow,
+            "grade" => self.grade as u8 as f32,
+            _ => return None,
+        })
     }
 
     /// With what `name=value` words say, and within what a card takes, as a game may set anything.
@@ -85,6 +111,7 @@ impl Quality {
         }
         self.msaa = if self.msaa > 1 { 4 } else { 1 };
         self.scale = if self.scale.is_nan() { 1.0 } else { self.scale.clamp(0.25, 2.0) };
+        self.leaf_glow = if self.leaf_glow.is_nan() { 0.0 } else { self.leaf_glow.clamp(0.0, 2.0) };
         self
     }
 }
@@ -120,6 +147,8 @@ pub(crate) struct Scaled {
     /// With many samples to a pixel, what is drawn into and then averaged into `one`.
     many: Option<wgpu::TextureView>,
     one: wgpu::TextureView,
+    /// `one` without sRGB, as the grading draws into it.
+    held: wgpu::TextureView,
     depth: wgpu::TextureView,
     stretch: wgpu::util::TextureBlitter,
     /// In its place with one sample a pixel: the same, with the edges smoothed.
@@ -194,22 +223,42 @@ impl Renderer {
             _ => (color, resolve),
         };
         let Quality { scale, edges, .. } = of(world);
-        let edges = edges && self.samples == 1;
+        let grade = crate::grade::of(world);
         // what each pixel is, is told at the size asked for
-        if (scale == 1.0 && !edges) || ids.is_some() {
-            return self.draw_scene(world, size, color, resolve, ids, depth);
+        let whole = ids.is_some();
+        let edges = edges && self.samples == 1 && !whole;
+        if (scale == 1.0 && !edges) || whole {
+            let Some(grade) = grade else { return self.draw_scene(world, size, color, resolve, ids, depth) };
+            let grader = self.grader(size, grade);
+            let (into, averaged) = match resolve {
+                Some(_) => (color, Some(grader.takes())),
+                None => (grader.takes(), None),
+            };
+            self.draw_scene(world, size, into, averaged, ids, depth);
+            let mut encoder = self.device.create_command_encoder(&Default::default());
+            self.grade(&mut encoder, &grader, resolve.unwrap_or(color), false);
+            self.queue.submit([encoder.finish()]);
+            self.grader = Some(grader);
+            return;
         }
         let most = self.device.limits().max_texture_dimension_2d;
         let share = |side: u32| ((side as f32 * scale).round() as u32).clamp(1, most);
         let small = (share(size.0), share(size.1));
         let kept = self.scaled.take().filter(|kept| kept.size == small && kept.smooth.is_some() == edges);
         let kept = kept.unwrap_or_else(|| self.scaled_to(small, edges));
+        let grader = grade.map(|grade| self.grader(small, grade));
+        let drawn = grader.as_ref().map_or(&kept.one, |grader| grader.takes());
         let (into, averaged) = match &kept.many {
-            Some(many) => (many, Some(&kept.one)),
-            None => (&kept.one, None),
+            Some(many) => (many, Some(drawn)),
+            None => (drawn, None),
         };
         self.draw_scene(world, small, into, averaged, None, &kept.depth);
         let mut encoder = self.device.create_command_encoder(&Default::default());
+        // before the edges are smoothed, which goes by what is seen
+        if let Some(grader) = grader {
+            self.grade(&mut encoder, &grader, &kept.held, true);
+            self.grader = Some(grader);
+        }
         let onto = resolve.unwrap_or(color);
         match &kept.smooth {
             Some((pipeline, group)) => {
@@ -276,12 +325,15 @@ impl Renderer {
 
     fn scaled_to(&self, size: (u32, u32), edges: bool) -> Scaled {
         let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let one = crate::render::target(&self.device, size, self.format, usage).create_view(&Default::default());
+        let picture = crate::render::target(&self.device, size, self.format, usage);
+        let one = picture.create_view(&Default::default());
+        let held = picture.create_view(&wgpu::TextureViewDescriptor { format: Some(self.format.remove_srgb_suffix()), ..Default::default() });
         Scaled {
             size,
             smooth: edges.then(|| self.smoother(&one)),
             many: (self.samples > 1).then(|| self.color_view(size.0, size.1)),
             one,
+            held,
             depth: self.depth_view(size.0, size.1),
             stretch: wgpu::util::TextureBlitterBuilder::new(&self.device, self.format)
                 .sample_type(wgpu::FilterMode::Linear)
@@ -296,10 +348,10 @@ mod tests {
 
     #[test]
     fn a_run_sets_quality_over_the_game_and_within_what_a_card_takes() {
-        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true, hair: true };
-        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true, hair: true });
-        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off hair=off edges=off");
-        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false, hair: false });
+        let game = Quality { msaa: 8, edges: true, shadows: Shadows::Low, scale: f32::NAN, bounce: true, hair: true, leaf_glow: 9.0, grade: true };
+        assert_eq!(game.over(""), Quality { msaa: 4, edges: true, shadows: Shadows::Low, scale: 1.0, bounce: true, hair: true, leaf_glow: 2.0, grade: true });
+        let run = game.over("shadows=off scale=0.5 msaa=1 size=64x64 graphics=low scale=9 bounce=off hair=off edges=off leaf_glow=0.5 leaf_glow=-1 grade=off");
+        assert_eq!(run, Quality { msaa: 1, edges: false, shadows: Shadows::Off, scale: 0.5, bounce: false, hair: false, leaf_glow: 0.5, grade: false });
         assert!(!Quality::default().set("msaa", "2") && !Quality::default().set("shadows", "medium"));
     }
 
@@ -310,5 +362,59 @@ mod tests {
         assert_eq!(drawn(false, 540), 1.0);
         // more than the screen has is what the screen has, and very few are no fewer than a quarter
         assert_eq!((drawn(true, 2160), drawn(true, 90)), (1.0, 0.25));
+    }
+
+    /// Leaves and grass between the eye and a low sun are lighter and warmer for it, and in shade, with the
+    /// sun behind the eye, or with the setting at 0, just as they were.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_sun_behind_leaves_comes_through_them_and_not_in_shade() {
+        use rapier3d::glamx::{Mat4, Quat, Vec3};
+        let sun = crate::day::at_hour(7.5).to_light;
+        for look in [crate::Look::Foliage, crate::Look::Grass] {
+            let mut world = World::new();
+            world.hour = Some(7.5);
+            // a sheet square across the way to the sun, a third of its picture leaf: one much more solid is not
+            // taken for leaves, as its small copies have no holes
+            let picture = crate::RgbaImage::from_fn(64, 64, |x, _| image::Rgba([90, 130, 50, if x < 20 { 255 } else { 0 }]));
+            let mut mesh = crate::Mesh::cuboid(Vec3::new(1.5, 1.5, 0.01), [1.0; 3]);
+            mesh.material = Some(world.add_material(picture));
+            let mesh = world.add_mesh(mesh);
+            let at = Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Z, sun), sun * 4.0);
+            world.add_batch(crate::Batch { name: "leaves".into(), levels: vec![(mesh, 100.0)], instances: vec![at], look, shadows: false });
+            let mut renderer = Renderer::offscreen();
+            // the mean red, green and blue of the leaves
+            let mut seen = |world: &mut World, glow: f32| {
+                world.quality.leaf_glow = glow;
+                let frame = renderer.capture(world, 160, 90);
+                let leaves: Vec<_> = (0..frame.ids.len()).filter(|&i| frame.ids[i] == 1).map(|i| &frame.rgba[4 * i..4 * i + 3]).collect();
+                assert!(leaves.len() > 500, "not seen: {}", leaves.len());
+                [0, 1, 2].map(|k| leaves.iter().map(|p| f32::from(p[k])).sum::<f32>() / leaves.len() as f32)
+            };
+            world.camera.fixed = Some((Vec3::ZERO, sun * 4.0));
+            let (off, on) = (seen(&mut world, 0.0), seen(&mut world, 0.7));
+            assert!(on[0] > off[0] + 15.0 && on[1] > off[1] + 10.0, "against the sun: {off:?} and {on:?}");
+            assert!(on[0] - off[0] > 2.0 * (on[2] - off[2]), "and warmer: {off:?} and {on:?}");
+            world.camera.fixed = Some((sun * 8.0, sun * 4.0));
+            assert_eq!(seen(&mut world, 0.0), seen(&mut world, 0.7), "with the sun behind the eye");
+            world.camera.fixed = Some((Vec3::ZERO, sun * 4.0));
+            let slab = world.add_mesh(crate::Mesh::cuboid(Vec3::new(6.0, 6.0, 0.5), [1.0; 3]));
+            world.add_static("slab", slab, Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Z, sun), sun * 9.0), None);
+            // (the slab is a thing, and has its number before the leaves')
+            let mut shaded = |glow: f32| {
+                world.quality.leaf_glow = glow;
+                let frame = renderer.capture(&world, 160, 90);
+                (0..frame.ids.len()).filter(|&i| frame.ids[i] == 2).map(|i| frame.rgba[4 * i..4 * i + 4].to_vec()).collect::<Vec<_>>()
+            };
+            let (off, on) = (shaded(0.0), shaded(0.7));
+            assert!(off.len() > 500 && off == on, "in shade");
+        }
+    }
+
+    #[test]
+    fn a_script_sets_the_quality_and_reads_it() {
+        let script = "expect quality.leaf_glow > 0\nquality leaf_glow=0 bounce=off\nexpect quality.leaf_glow 0\nexpect quality.bounce 0\n";
+        assert_eq!(crate::run_script(World::new(), script), 0);
+        assert!(crate::script::parse("quality leaf_glow=9").is_err() && crate::script::parse("quality").is_err());
     }
 }

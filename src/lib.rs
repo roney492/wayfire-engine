@@ -22,6 +22,7 @@ mod hair;
 mod handover;
 mod hand_pose;
 mod hands;
+mod grade;
 mod hud;
 mod lay;
 mod on_skin;
@@ -76,6 +77,7 @@ pub use on_skin::Flank;
 pub use image::RgbaImage;
 pub use rapier3d::glamx as math;
 pub use rapier3d::prelude::{ColliderBuilder, Pose, SharedShape};
+pub use grade::Grade;
 pub use quality::{Quality, Shadows};
 pub use relief::Relief;
 pub use render::{Renderer, Stats};
@@ -85,6 +87,7 @@ pub use script::run_script;
 pub use sculpt::{Clay, Pulls};
 pub use spray::Spray;
 pub use fire::Fire;
+pub use skin::blend::{Fade, Mask, Play, Stance};
 pub use skin::{Bone, Clip, Skin};
 pub use skins::Sunk;
 pub use slit::Slit;
@@ -104,7 +107,7 @@ pub use world::convoy::{Convoy, Underway, Vehicle};
 pub use world::throng::{Cycle, Errand, Passer, Throng, Told};
 pub use world::{
     Meant, Posed,
-    Astride, Batch, Berth, Bike, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
+    Astride, Batch, BentLeg, Berth, Bike, Bird, Birds, Boat, BoatBlow, BoatSeat, BoatState, Cable, Camera, Car, CarCrash, CarHit, CarState, Climb, ClimbLeg, Controls, DT, Deed, Did, Doorway, Drive, Flesh, Graphics, Grass, Grip, GroundNear, Habit, Helm, Hit, Hold, Input, Lamp, Leg, Light, Look, Manner, MapView, Mesh, Motion, Mover, Oar, Over, Passing, Place, Post, Power, Road, Rungs, Seat, Sent, Spot, Steer, Stride, Surface,
     Swim, Terrain, Thrown, Tumble, Vault, Vertex, World,
 };
 

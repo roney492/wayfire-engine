@@ -34,6 +34,7 @@ mod lay;
 mod on_skin;
 mod own;
 mod pack;
+pub mod pavement;
 mod pieces;
 mod life;
 mod live;

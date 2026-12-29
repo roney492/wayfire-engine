@@ -55,7 +55,7 @@ impl Default for Front {
             icon: logo,
             name: "Wayfire Engine".into(),
             wordmark: None,
-            note: "made with Wayfire Engine".into(),
+            note: "Made with Wayfire Engine".into(),
             loading: None,
         }
     }

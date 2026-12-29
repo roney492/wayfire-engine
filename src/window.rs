@@ -711,6 +711,12 @@ impl App {
         }
         self.fade = moving.and_then(Moving::end).map(|splash| Fade { splash, page: World::new(), since: None });
         if let Some(window) = screen.window.clone() {
+            // the window answered nobody while the world was being made, and a taskbar that asked
+            // for its icon then is left with a blank one: set them again
+            let icon = |n| Icon::from_rgba((self.front.icon)(n), n, n).ok();
+            window.set_window_icon(icon(32));
+            #[cfg(windows)]
+            winit::platform::windows::WindowExtWindows::set_taskbar_icon(&*window, icon(48));
             // what the window became while the splash had it
             let now = window.inner_size();
             if (now.width, now.height) != size && now.width > 0 && now.height > 0 {

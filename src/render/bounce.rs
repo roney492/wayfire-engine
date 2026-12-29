@@ -612,7 +612,7 @@ impl Renderer {
                 pass.set_bind_group(3, axis, &[]);
                 for run in runs {
                     let Some((vertices, indices, _)) = &self.meshes[run.mesh].buffers else { continue };
-                    let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m].0);
+                    let picture = world.meshes.head(run.mesh).material.map_or(&bound.plain, |m| &self.pictures[m].0);
                     pass.set_pipeline(&cut[usize::from(run.ground)]);
                     pass.set_bind_group(1, picture, &[]);
                     pass.set_vertex_buffer(0, vertices.slice(..));

@@ -20,10 +20,11 @@ impl World {
     /// same bones in every copy. Call it when the mesh is as it will stay: `set_mesh`, `set_vertices`
     /// and `Skin::pose` drop the copies.
     pub fn thin_far_off(&mut self, mesh: usize) {
-        let Some(whole) = self.meshes.get(mesh) else {
-            let count = self.meshes.len();
+        let count = self.meshes.len();
+        if mesh >= count {
             return self.mistake(format!("thin_far_off: there is no mesh {mesh}, of {count}"));
-        };
+        }
+        let whole = &self.meshes[mesh];
         if !whole.chunks.is_empty() || !whole.lighter.is_empty() {
             return;
         }
@@ -46,7 +47,7 @@ impl World {
 
     /// The copy of a mesh to draw where it reaches so many pixels from its origin.
     pub(crate) fn as_light_as(&self, mesh: usize, pixels: f32) -> usize {
-        self.meshes[mesh].lighter.iter().rfind(|(_, below)| pixels < *below).map_or(mesh, |found| found.0)
+        self.meshes.head(mesh).lighter.iter().rfind(|(_, below)| pixels < *below).map_or(mesh, |found| found.0)
     }
 }
 

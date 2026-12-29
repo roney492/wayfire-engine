@@ -45,6 +45,7 @@ mod mover;
 mod road;
 pub(crate) mod shot;
 mod spare;
+mod stowed;
 pub(crate) mod stand;
 mod swim;
 pub use climb::{BentLeg, Climb, ClimbLeg, Grip};
@@ -118,7 +119,7 @@ const SWING_DAMPING: f32 = 1.8;
 const LATCH: f32 = 1.0;
 
 #[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
@@ -154,6 +155,8 @@ pub struct Mesh {
     pub(crate) lighter: Vec<(usize, f32)>,
     /// How it bends when it is waved, from `waving` and `pulsing`.
     pub(crate) wave: Option<Wave>,
+    /// Its vertices and indices packed small, while no thing is drawn with it (stowed.rs).
+    pub(crate) stowed: Option<Box<stowed::Stowed>>,
 }
 
 /// How a mesh bends when it is waved.
@@ -191,7 +194,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None, stowed: None }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -1022,7 +1025,7 @@ pub(crate) fn from_file(file: PathBuf) -> Picture {
 pub struct World {
     pub(crate) skins: crate::skins::Kept,
     pub(crate) physics: PhysicsWorld,
-    pub(crate) meshes: Vec<Mesh>,
+    pub(crate) meshes: stowed::Meshes,
     /// Whether the ground has gone to the card since the last step: spare.rs.
     pub(crate) ground_sent: std::cell::Cell<bool>,
     pub(crate) materials: Vec<Material>,
@@ -1431,7 +1434,7 @@ impl World {
 
     /// Change a mesh's shape, as a moving character does. It keeps its number of vertices.
     pub fn set_vertices(&mut self, id: usize, vertices: Vec<Vertex>) {
-        let had = self.meshes.get(id).map(|m| m.vertices.len());
+        let had = (id < self.meshes.len()).then(|| self.meshes[id].vertices.len());
         if had != Some(vertices.len()) {
             let by: Vec<&str> = self.things.iter().filter(|t| t.mesh == id).map(|t| t.name.as_str()).collect();
             let said = match had {
@@ -2773,11 +2776,12 @@ impl World {
         self.frame += 1;
         self.spare();
         // (built up a piece at a time, a mesh has room for up to twice what is in it)
-        for mesh in &mut self.meshes[self.trimmed..] {
+        for mesh in self.meshes.iter_mut().skip(self.trimmed) {
             fit(&mut mesh.vertices);
             fit(&mut mesh.indices);
             fit(&mut mesh.pulled);
         }
+        self.stow_meshes(self.trimmed);
         self.trimmed = self.meshes.len();
         self.watch_shapes();
         self.blow();
@@ -3738,7 +3742,9 @@ impl World {
             }
         }
         self.yields.numbers().for_each(|n| print.floats(n));
-        for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
+        for id in (0..self.meshes.len()).filter(|&id| self.meshes.head(id).revision > 0) {
+            let passing = self.meshes.passing(id);
+            let mesh = passing.as_ref().unwrap_or_else(|| &self.meshes[id]);
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }
         for batch in &self.batches {

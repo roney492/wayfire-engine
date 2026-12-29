@@ -1625,13 +1625,17 @@ impl Renderer {
                 size.element_sum() - size.max_element() - size.min_element()
             };
             if i == self.meshes.len() {
+                let stowed = mesh.stowed.as_deref();
                 self.meshes.push(Uploaded {
                     buffers: None,
-                    count: mesh.indices.len() as u32,
+                    count: stowed.map_or(mesh.indices.len(), |s| s.index_count) as u32,
                     strands: None,
-                    radius: radius(&mesh.vertices),
-                    span: span(&mesh.vertices),
-                    wide: wide(&mesh.vertices),
+                    radius: stowed.map_or_else(|| radius(&mesh.vertices), |s| s.reach),
+                    span: stowed.map_or_else(|| span(&mesh.vertices), |s| [s.low.y, s.high.y]),
+                    wide: stowed.map_or_else(
+                        || wide(&mesh.vertices),
+                        |s| (s.high - s.low).element_sum() - (s.high - s.low).max_element() - (s.high - s.low).min_element(),
+                    ),
                     revision: mesh.revision,
                     pieces: None,
                     made: mesh.made,
@@ -1677,8 +1681,10 @@ impl Renderer {
             return 0;
         }
         // ground is let go once it is on a card, and made again for the next
-        let again = world.terrain.as_ref().filter(|_| world.meshes[id].is_let_go()).map(|t| t.mesh());
-        let mesh = again.as_ref().unwrap_or(&world.meshes[id]);
+        let again = world.terrain.as_ref().filter(|_| world.meshes.head(id).is_let_go()).map(|t| t.mesh());
+        // one that is stowed is unpacked for this and let go
+        let again = again.or_else(|| world.meshes.passing(id));
+        let mesh = again.as_ref().unwrap_or_else(|| &world.meshes[id]);
         if !mesh.chunks.is_empty() && world.things.iter().any(|t| t.mesh == id && t.look == Look::Ground) {
             world.ground_sent.set(true);
         }
@@ -1966,7 +1972,7 @@ impl Renderer {
             };
             push(runs, mesh, look == Look::Ground && !painted, found);
             let run = runs.last_mut().expect("just pushed");
-            run.skinned = !world.meshes[mesh].pulled.is_empty();
+            run.skinned = !world.meshes.head(mesh).pulled.is_empty();
             (run.glass, run.water) = (look.clear(), look == Look::Water);
             let sheer = apart.filter(|&i| list == 0 && (world.things[i].look.sheer() || world.things[i].tint[3] < 1.0));
             run.sheer = sheer.map(|i| deep(model_of(world, i).w_axis.truncate()));
@@ -1981,7 +1987,7 @@ impl Renderer {
             let mut reflected = Vec::new();
             let tints = world.batch_tints.get(&batch.name);
             let waves = world.batch_waves.get(&batch.name);
-            let long = world.meshes[batch.levels[0].0].wave.map(|wave| wave.long);
+            let long = world.meshes.head(batch.levels[0].0).wave.map(|wave| wave.long);
             let instance = |j: usize, model: Mat4, bends: bool| {
                 let mut one = instance(model, id, batch.look, bends);
                 one.tint = tints.and_then(|t| t.get(j)).copied().unwrap_or([1.0; 4]);
@@ -2302,7 +2308,7 @@ impl Renderer {
 
         let draw = |pass: &mut wgpu::RenderPass, run: &Run| {
             let mesh = &self.meshes[run.mesh];
-            let picture = world.meshes[run.mesh].material.map_or(&bound.plain, |m| &self.pictures[m].0);
+            let picture = world.meshes.head(run.mesh).material.map_or(&bound.plain, |m| &self.pictures[m].0);
             if let Some((_, vertices, indices, count)) = run.crag.and_then(|tile| self.crags.get(&tile)) {
                 pass.set_bind_group(1, picture, &[]);
                 pass.set_vertex_buffer(0, vertices.slice(..));
@@ -2321,7 +2327,7 @@ impl Renderer {
         };
         // what bends is looked for in the leaves' way
         let solid_run = |run: &Run| {
-            !run.skinned && !run.bends && world.meshes[run.mesh].material.is_none_or(|m| self.pictures[m].1)
+            !run.skinned && !run.bends && world.meshes.head(run.mesh).material.is_none_or(|m| self.pictures[m].1)
         };
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let clock = self.clock.as_ref();
@@ -2436,7 +2442,7 @@ impl Renderer {
             };
             // by a game's own light, what has no relief and nothing odd about it is drawn the short way
             let lean = |run: &Run| {
-                let (whole, one) = world.meshes[run.mesh].material.map_or((true, true), |m| (self.pictures[m].1, self.pictures[m].2));
+                let (whole, one) = world.meshes.head(run.mesh).material.map_or((true, true), |m| (self.pictures[m].1, self.pictures[m].2));
                 self.own_pipelines.as_ref().filter(|_| run.lean && one && !run.unlit).map(|own| &own[2 * usize::from(run.skinned) + usize::from(whole)])
             };
             for run in solid(false).chain(solid(true)) {

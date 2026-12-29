@@ -168,7 +168,7 @@ impl World {
         } else {
             let batch = || self.batches.iter().find(|b| b.name == name)?.levels.first().map(|l| l.0);
             let mesh = thing.map(|t| t.mesh).or_else(batch)?;
-            self.meshes[mesh].material.and_then(|m| self.materials.get(m)?.normal.clone())
+            self.meshes.head(mesh).material.and_then(|m| self.materials.get(m)?.normal.clone())
         };
         let Some(map) = normal.and_then(|n| n()) else { return Some(0.0) };
         let lean = |p: &image::Rgba<u8>| [p[0], p[1]].map(|v| (v as f64 / 127.5 - 1.0).powi(2)).iter().sum::<f64>();

@@ -47,7 +47,9 @@ pub(crate) fn memory(world: &World, renderer: &Renderer) -> Figures {
         // with what it has set aside and not used
         told.push(("memory.card", report.total_reserved_bytes as f32 / MB));
     }
-    let meshes: usize = world.meshes.iter().map(|m| size_of_val(&*m.vertices) + size_of_val(&*m.indices) + size_of_val(&*m.pulled)).sum();
+    let meshes: usize = (world.meshes.iter())
+        .map(|m| size_of_val(&*m.vertices) + size_of_val(&*m.indices) + size_of_val(&*m.pulled) + m.stowed.as_ref().map_or(0, |s| s.held()))
+        .sum();
     told.push(("memory.held_meshes", meshes as f32 / MB));
     // a head of hair that several have is there once
     let hairs = world.meshes.iter().filter_map(|m| m.strands.as_ref()).map(|s| s.held());

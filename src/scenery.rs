@@ -124,7 +124,7 @@ impl World {
         if mesh.material.is_some_and(|m| m >= count) || id >= self.meshes.len() {
             return self.mistake(format!("set_mesh: mesh {id} or its material does not exist"));
         }
-        let old = &self.meshes[id];
+        let old = self.meshes.head(id);
         let (revision, made) = (old.revision + 1, old.made + 1);
         // ground in pieces is in the far maps however it moves; a thing only while it stays put
         let cut_up = !old.chunks.is_empty() || !mesh.chunks.is_empty();

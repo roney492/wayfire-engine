@@ -61,9 +61,10 @@ impl Solids {
     }
 
     fn shape(&mut self, world: &World, mesh: usize) -> &mut Shape {
-        let source = &world.meshes[mesh];
+        // (one that is stowed has no vertices here, and tells its box without them)
+        let source = world.meshes.head(mesh);
         let fresh = || {
-            let (mut low, mut high) = (Vec3::MAX, Vec3::MIN);
+            let (mut low, mut high) = source.stowed.as_ref().map_or((Vec3::MAX, Vec3::MIN), |s| (s.low, s.high));
             for v in &source.vertices {
                 low = low.min(Vec3::from_array(v.pos));
                 high = high.max(Vec3::from_array(v.pos));
@@ -82,8 +83,9 @@ impl Solids {
 
     /// The triangles of a mesh, made the first time something is near it.
     pub(crate) fn triangles(&mut self, world: &World, mesh: usize) -> Option<&TriMesh> {
-        let source = &world.meshes[mesh];
         let made = || {
+            let passing = world.meshes.passing(mesh);
+            let source = passing.as_ref().unwrap_or_else(|| &world.meshes[mesh]);
             let points = source.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
             let faces = source.indices.chunks_exact(3).map(|f| [f[0], f[1], f[2]]).collect();
             TriMesh::new(points, faces).ok()

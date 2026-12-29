@@ -332,6 +332,7 @@ fn given(in: In, pull: Pull, gives: f32, first: u32, presses: u32) -> In {
     var out = in;
     var normal = normalize(in.normal);
     var rise = vec4f(0.0);
+    creased = vec2f(0.0);
     var dented = 0.0;
     for (var i = first; i < first + presses; i++) {
         let press = bones[i];
@@ -360,6 +361,14 @@ fn given(in: In, pull: Pull, gives: f32, first: u32, presses: u32) -> In {
             rise = vec4f(into, rim);
         }
         dented = max(dented, soft);
+        // round a dent the cloth is drawn into creases, rings that die away from it
+        let mine = 1.0 - dot(pull.weights, select(vec4f(0.0), vec4f(1.0), own));
+        let off_it = max(-over, 0.0);
+        let ring = gives * mine * smoothstep(0.003, 0.018, depth) * exp(-off_it / 0.045)
+            * (1.0 - smoothstep(0.02, 0.06, aside - 0.5 / press[1].w)) * (1.0 - smoothstep(depth, depth + UNDER, over));
+        if ring > creased.x {
+            creased = vec2f(ring, off_it * 210.0 + 2.5 * sin(dot(in.pos, vec3f(37.0, 53.0, 29.0))));
+        }
         let steep = soft * much;
         out.pos += into * select(soft * soft * BLEND, over, over > BLEND) * much;
         // the skin tilts as the dent does
@@ -489,6 +498,26 @@ struct SkinnedOut {
     @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
     @location(7) @interpolate(flat) glow: f32,
     @location(8) hair: f32,  // how much hairs are drawn over it
+    @location(9) fold: vec4f,  // folds where a joint bends and creases where something presses: how much, and where in its waves
+}
+
+// Set by `given`: how much this vertex is creased round a dent, and where in the waves of that.
+var<private> creased: vec2f;
+
+// How much the cloth on a vertex folds for the bones it hangs on being bent from one another, and where in the waves
+// of the folds it is: nothing for what does not give, and so for nobody who is not near (soft.rs).
+fn folded(in: In, pull: Pull) -> vec2f {
+    let at = pull.first + pull.bones;
+    let w = pull.weights;
+    let blend = bones[at.x] * w.x + bones[at.y] * w.y + bones[at.z] * w.z + bones[at.w] * w.w;
+    // bones that part make a blend of them shorter than either: more the nearer the joint and the further bent
+    // (by the size that the bones have, which is not 1 for a figure made taller or shorter)
+    let size = dot(bones[at.x][0].xyz, bones[at.x][0].xyz);
+    let apart = 3.0 - (dot(blend[0].xyz, blend[0].xyz) + dot(blend[1].xyz, blend[1].xyz) + dot(blend[2].xyz, blend[2].xyz)) / max(size, 0.000001);
+    let much = min(blend[0].w * 1.5, 1.0) * smoothstep(0.07, 0.34, sqrt(max(apart, 0.0) * 0.25));
+    // rings round the limb, as the weights go along it, and uneven
+    let most = max(max(w.x, w.y), max(w.z, w.w));
+    return vec2f(much, most * 26.0 + 2.5 * sin(dot(in.pos, vec3f(23.0, 41.0, 31.0))));
 }
 
 @vertex
@@ -510,6 +539,7 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
         out.worn = worn[0];
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }
+    out.fold = vec4f(folded(in, pull), creased);
     return out;
 }
 
@@ -1267,7 +1297,29 @@ fn fs_mesh(in: Out, @builtin(front_facing) front: bool) -> Targets {
 fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
     posed = true;
     hidden = in.hair;
-    return meshed(Out(in.clip, in.pos, in.normal, in.color, in.uv, in.thing, vec4f(0.0), in.glow), front, in.worn, in.height);
+    // folds: the light tilts as cloth that high would have it (Mikkelsen's bump), and is a little less in the hollows
+    // (none on bare skin, which does not hang loose)
+    let clad = 1.0 - fleshed(textureSample(picture, smp, in.uv).rgb) * select(0.0, 1.0, surface.skin.w > 0.5);
+    let waves = (in.fold.x * sin(in.fold.y) + in.fold.z * sin(in.fold.w)) * clad;
+    let high = 0.005 * waves;
+    let n = normalize(in.normal);
+    let sx = dpdx(in.pos);
+    let sy = dpdy(in.pos);
+    let r1 = cross(sy, n);
+    let r2 = cross(n, sx);
+    let det = dot(sx, r1);
+    let tilted = abs(det) * n - sign(det) * (dpdx(high) * r1 + dpdy(high) * r2);
+    let normal = select(n, normalize(tilted), abs(det) > 1e-12);
+    let color = in.color * (1.0 + clamp(waves * 0.3, -0.26, 0.07));
+    return meshed(Out(in.clip, in.pos, normal, color, in.uv, in.thing, vec4f(0.0), in.glow), front, in.worn, in.height);
+}
+
+// How much a texel of somebody is bare skin, by its having the tint of their face.
+fn fleshed(texel: vec3f) -> f32 {
+    let much = dot(texel, vec3f(1.0));
+    let tint = texel / max(much, 0.001);
+    return (1.0 - smoothstep(0.07, 0.14, distance(tint, surface.skin.rgb / dot(surface.skin.rgb, vec3f(1.0)))))
+        * smoothstep(0.12, 0.35, much / dot(surface.skin.rgb, vec3f(1.0)));
 }
 
 fn meshed(in: Out, front: bool, worn: vec4f, height: f32) -> Targets {
@@ -1359,10 +1411,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         var glance = 0.0;  // the bright spot in an eye
         if posed && surface.skin.w > 0.5 && white <= 0.5 {
             // skin is what has the tint of the face: a shirt of that colour is taken for it, which hardly shows
-            let much = dot(texel, vec3f(1.0));
-            let tint = texel / max(much, 0.001);
-            fair = (1.0 - smoothstep(0.07, 0.14, distance(tint, surface.skin.rgb / dot(surface.skin.rgb, vec3f(1.0)))))
-                * smoothstep(0.12, 0.35, much / dot(surface.skin.rgb, vec3f(1.0)));
+            fair = fleshed(texel);
             under = normalize(in.normal) * select(-1.0, 1.0, front);
             rough = mix(mix(rough, 0.46, fair * 0.7), 1.0, hidden);
             dull = 0.8;

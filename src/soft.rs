@@ -3,6 +3,10 @@
 //! when it is let go. No cloth is worked out: what presses is told to the card as a few lines, each the underside of
 //! something, and every vertex over one goes down to it (`shader.wgsl`). All of it is found by itself, from the
 //! skins as they are drawn; `World::give` says how much, and `NAME.pressed` how deep, in metres.
+//!
+//! Clothes crease too, and no more cloth is worked out for that than for a dent: the shader has folds where a
+//! joint is bent, which it tells by how the bones of a vertex part, and rings round a dent. Who has bones told as
+//! giving has them: so everybody with hands who is near enough is told, pressed or not.
 
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -243,6 +247,11 @@ impl Drawn<'_> {
         [top as f32, (top..self.mesh.skeleton.len()).take_while(|&b| under(b)).last().unwrap_or(top) as f32]
     }
 
+    /// Whether it is somebody, who has clothes to fold: they have hands.
+    fn folds(&self) -> bool {
+        self.mesh.parts.iter().any(|p| p.kind == Kind::Hand)
+    }
+
     /// Whether two parts are one limb or lie next to one another: these do not press on each other.
     fn joined(&self, a: usize, b: usize) -> bool {
         let up = |i: usize| std::iter::successors(Some(i), |&k| self.mesh.parts[k].joined).take(4);
@@ -384,7 +393,12 @@ impl World {
         if !self.frame.is_multiple_of(EVERY) {
             for body in &drawn {
                 let name = &self.things[body.thing].name;
-                let Some(k) = was.of.iter().position(|o| &o.1 == name) else { continue };
+                let Some(k) = was.of.iter().position(|o| &o.1 == name) else {
+                    if body.folds() {
+                        self.tell_yields(body, &[], &mut now.told);
+                    }
+                    continue;
+                };
                 let (_, name, mut presses) = was.of.swap_remove(k);
                 presses.iter_mut().for_each(|p| body.carry(p));
                 self.tell_yields(body, &presses, &mut now.told);
@@ -395,8 +409,10 @@ impl World {
                 let name = &self.things[body.thing].name;
                 let before = was.of.iter().position(|o| &o.1 == name).map_or(Vec::new(), |i| was.of.swap_remove(i).2);
                 let presses = self.pressing(body, &drawn, before);
-                if !presses.is_empty() {
+                if !presses.is_empty() || body.folds() {
                     self.tell_yields(body, &presses, &mut now.told);
+                }
+                if !presses.is_empty() {
                     now.of.push((body.thing, name.clone(), presses));
                 }
             }
@@ -573,6 +589,9 @@ mod tests {
             (world.value("anna.pressed").expect("hers"), world.value("ben.pressed").expect("his"))
         };
         assert_eq!(at(&mut world, 0.25), (0.0, 0.0), "beside her");
+        // one with hands has clothes to fold, and the card is told of their bones with nothing pressing
+        let told = |name: &str| !world.yields.told(world.things.iter().position(|t| t.name == name).expect("there")).1.is_empty();
+        assert!(told("ben") && !told("anna"));
         // 1.5 cm into her: she gives all of that, as far as the points looked at tell, and the hand none
         let (her, his) = at(&mut world, 0.165);
         assert!((0.006..0.017).contains(&her) && his == 0.0, "{her} {his}");

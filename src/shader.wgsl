@@ -70,6 +70,7 @@ struct Limb {
 @group(0) @binding(8) var open_map: texture_depth_2d;  // how far the rain falls
 @group(0) @binding(9) var ground_map: texture_2d<f32>;  // a metre a texel: road, how far from its middle, gravel
 @group(0) @binding(10) var fog_map: texture_2d<f32>;  // red where a side has ever seen the ground, green where it does now
+@group(0) @binding(11) var fine: texture_2d_array<f32>;  // what is too small for a thing's own pictures (fine.rs)
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var relief: texture_2d<f32>;
 @group(1) @binding(2) var shine_map: texture_2d<f32>;  // green is roughness, blue metalness
@@ -656,6 +657,38 @@ fn sky_at(d: vec3f) -> vec3f {
     return mix(textureSampleLevel(sky, smp, uv, 0.0).rgb, grey, frame.weather.z);
 }
 
+// Drifting cloud over a sky worked out from the hour, its edges `soft` for what mirrors it in a blur.
+fn clouded(color: vec3f, d: vec3f, soft: f32) -> vec3f {
+    let over = frame.weather.z;
+    let p = d.xz / (max(d.y, 0.0) + 0.12) * 1.3 + vec2f(frame.sun.w * 0.012, 0.0);
+    let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
+    let cloud = smoothstep(0.52 - 0.6 * over - soft, 0.8 - 0.7 * over + soft, thick) * smoothstep(0.0, 0.2, d.y);
+    // a whole sheet of it is lighter where it is thin
+    let sheet = mix(1.0, 1.3 - 0.6 * thick, over);
+    return mix(color, (frame.horizon.rgb + frame.sun_color.rgb * 0.16) * sheet, cloud * mix(0.8, 1.0, over));
+}
+
+// The light there was before `toned` made a colour for the screen of it.
+fn untoned(shown: vec3f) -> vec3f {
+    let y = min(shown, vec3f(0.96));
+    let a = 2.51 - 2.43 * y;
+    let b = 0.03 - 0.59 * y;
+    return (sqrt(b * b + 0.56 * a * y) - b) / (2.0 * a);
+}
+
+// The sky the way `d` as light, for what mirrors it: as blurred as that is rough.
+fn mirrored_sky(d: vec3f, rough: f32) -> vec3f {
+    if frame.zenith.w > 0.5 {
+        let up = vec3f(d.x, max(d.y, 0.0), d.z);
+        return untoned(clouded(worked_sky(up), up, rough));
+    }
+    let grey = vec3f(0.33, 0.36, 0.41) * min(frame.sky_light.g * 1.7, 1.0) * (1.0 - 0.5 * frame.weather.w);
+    let uv = vec2f(atan2(d.z, d.x) / (2.0 * PI) + 0.5, acos(clamp(d.y, 0.0, 1.0)) / PI);
+    // a blur of so many degrees is as many texels of it
+    let blur = log2(1.0 + 0.6 * f32(textureDimensions(sky).x) * rough * rough);
+    return untoned(mix(textureSampleLevel(sky, smp, uv, blur).rgb, grey, frame.weather.z));
+}
+
 // Hable's film curve, with the exposure Godot's "Filmic" gives it.
 fn rolled(c: vec3f) -> vec3f {
     const A = 0.88;
@@ -873,10 +906,17 @@ fn lit_with(thrown: vec4f, albedo: vec3f, normal: vec3f, pos: vec3f, through: f3
     sky_share = clamp(dot(around, vec3f(1.0)) / max(dot(open, vec3f(1.0)), 0.0001), 0.0, 1.0);
     if shines {
         // the sky above and the ground below, mirrored: they meet at a horizon as sharp as the
-        // surface is smooth
+        // surface is smooth, where what stands on the land is dark
         let soft = mix(0.03, 1.0, rough);
-        let up = smoothstep(-soft, soft, reflect(-view, normal).y);
-        let mirrored = mix(mix(frame.ground_light.rgb, frame.sky_light.rgb, up), open, rough * rough);
+        let bounce = reflect(-view, normal);
+        let up = smoothstep(-soft, soft, bounce.y - 0.07 * (1.0 - rough));
+        let land = frame.ground_light.rgb * mix(1.0, smoothstep(-0.1, 0.55, -bounce.y) * 0.65 + 0.35, 1.0 - rough);
+        var over = frame.sky_light.rgb;
+        if rough < 0.7 && up > 0.0 {
+            // (a blur of the sky takes in the pale of its horizon too)
+            over = mix(mirrored_sky(bounce, rough), over, smoothstep(0.0, 0.7, rough) * 0.7 + 0.3);
+        }
+        let mirrored = mix(mix(land, over, up), open, rough * rough);
         // (nor is it one at its edges, least of all at those of its relief)
         let low = pow(1.0 - max(dot(select(normal, under, dull > 0.0), view), 0.0), 5.0) * (1.0 - dull);
         back += mirrored * (f0 + (max(vec3f(1.0 - rough), f0) - f0) * low) * sky_share;
@@ -991,6 +1031,29 @@ fn crags(pos: vec3f, dx: vec3f, dy: vec3f, w: vec3f, across: f32) -> vec3f {
     return sum;
 }
 
+// ---- what is too small for a thing's own pictures ----
+
+const GRAIN = 0;  // layers of `fine`
+const WEAVE = 1;
+const PORES = 2;
+const CLOSE = 7.0;  // metres past which none of it is seen
+
+// How a surface leans besides (as its relief tells it), and how light it is: a picture of `fine`, `across` metres
+// each way however large the thing's own picture lies on it. Twice as fine a one takes over where that is stretched
+// to twice the size, so that it has no edges.
+fn finely(kind: i32, across: f32, uv: vec2f, dp1: vec3f, dp2: vec3f, duv1: vec2f, duv2: vec2f) -> vec3f {
+    let part = abs(duv1.x * duv2.y - duv1.y * duv2.x);
+    let area = length(cross(dp1, dp2));
+    if part <= area * 1e-7 {
+        return vec3f(0.0);  // it has no picture to go by
+    }
+    let k = log2(sqrt(area / part) / across);
+    let times = exp2(floor(k));
+    let one = textureSampleGrad(fine, smp, uv * times, kind, duv1 * times, duv2 * times).rgb;
+    let two = textureSampleGrad(fine, smp, uv * times * 2.0, kind, duv1 * times * 2.0, duv2 * times * 2.0).rgb;
+    return mix(one, two, fract(k)) * 2.0 - 1.0;
+}
+
 struct Targets {
     @location(0) color: vec4f,
     @location(1) id: u32,
@@ -1058,6 +1121,12 @@ fn laden(much: f32, up: f32, open: f32) -> f32 {
     return much * mix(0.78, 0.95, clamp(up, 0.0, 1.0)) * open;
 }
 
+// The picture of moss, whose own colour is a strong yellow, as the green of a meadow: `broad` is how dry it is here.
+fn grassy(moss: vec3f, broad: f32) -> vec3f {
+    let pale = mix(moss, vec3f(dot(moss, vec3f(0.3, 0.59, 0.11))), 0.5);
+    return pale * mix(vec3f(0.36, 0.62, 0.32), vec3f(0.50, 0.68, 0.33), smoothstep(0.25, 0.75, broad));
+}
+
 // Moss, rock, sand and snow blended by height and slope, after Farpost's terrain.gdshader.
 @fragment
 fn fs_ground(in: Out) -> Targets {
@@ -1102,11 +1171,18 @@ fn fs_ground(in: Out) -> Targets {
     if !covered && !own {
         moss = mix(layer(top, 6.0, 0), layer(top, 37.0, 0), 0.45);
     }
-    moss *= mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad));
-    moss *= frame.moss_tint.rgb;
+    moss = grassy(moss, broad) * frame.moss_tint.rgb;
     // (a place's own pictures are of closer by)
     let grain = select(1.0, frame.across.y / 7.0, own);
     var lies = vec3f(0.5, 0.5, 1.0);
+    // turf close by, where the picture of moss is a blur: blades and small leaves, in its own light and dark
+    let near_by = 1.0 - smoothstep(9.0, 30.0, distance(pos, frame.eye.xyz));
+    let turfy = !own && !covered && near_by > 0.0 && rocky < 1.0;
+    var patch_here = vec3f(0.0);
+    if turfy {
+        patch_here = patch_of(p);
+        moss *= mix(vec3f(1.0), patched(top, patch_here, 2.2, 4) * 4.0, near_by * 0.85);
+    }
     if own && !covered {
         let earthy = soil(top, worn_by(map.b));
         moss = earthy.color;
@@ -1150,13 +1226,12 @@ fn fs_ground(in: Out) -> Targets {
     if own {
         clinging = moss * mix(0.7, 1.0, w.y);
     } else if rocky > 0.0 && !covered && w.y < 0.996 {
-        let tint = mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), smoothstep(0.25, 0.75, broad)) * frame.moss_tint.rgb;
         clinging *= w.y;
         if w.x > 0.004 {
-            clinging += layer(Spot(pos.zy, dx.zy, dy.zy), 6.0, 0) * tint * w.x;
+            clinging += grassy(layer(Spot(pos.zy, dx.zy, dy.zy), 6.0, 0), broad) * frame.moss_tint.rgb * w.x;
         }
         if w.z > 0.004 {
-            clinging += layer(Spot(pos.xy, dx.xy, dy.xy), 6.0, 0) * tint * w.z;
+            clinging += grassy(layer(Spot(pos.xy, dx.xy, dy.xy), 6.0, 0), broad) * frame.moss_tint.rgb * w.z;
         }
     }
     var stone = mix(rock, clinging * 0.8, smoothstep(0.25, 0.8, broken.y) * 0.8);
@@ -1207,6 +1282,9 @@ fn fs_ground(in: Out) -> Targets {
         tilt = lies;
         if !own {
             tilt = bump(top, 6.0, 0);
+            if turfy {
+                tilt = mix(tilt, patched_bump(top, patch_here, 2.2, 4), near_by * 0.8);
+            }
         }
     }
     if rocky > 0.0 && !covered {
@@ -1383,7 +1461,23 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         if !front && look != 4u {
             normal = -normal;
         }
-        normal = bumped(normal, tilt, dp1, dp2, duv1, duv2);
+        var shines = 1.0;  // how rough it is, before anything lies on it
+        if surface.glow.w > 0.5 {
+            shines = clamp(surface.shine.x * shine.g, 0.0, 1.0);
+        }
+        // grain, weave or pores close by, less of them on what is polished
+        var close = vec3f(0.0);
+        let away = distance(in.pos, frame.eye.xyz);
+        if look == 0u && away < CLOSE {
+            let much = (1.0 - smoothstep(CLOSE * 0.5, CLOSE, away)) * smoothstep(0.1, 0.6, shines) * (1.0 - hidden);
+            if posed && surface.skin.w > 0.5 {
+                let bare = fleshed(texel) > 0.5;
+                close = finely(select(WEAVE, PORES, bare), select(0.05, 0.045, bare), in.uv, dp1, dp2, duv1, duv2) * much * select(vec3f(1.6, 1.6, 0.7), vec3f(1.3, 1.3, 0.13), bare);
+            } else {
+                close = finely(GRAIN, 0.22, in.uv, dp1, dp2, duv1, duv2) * much * vec3f(1.6, 1.6, 0.85);
+            }
+        }
+        normal = bumped(normal, tilt + vec3f(close.xy, 0.0), dp1, dp2, duv1, duv2);
         // cut-out pictures are leaves and fronds: let the light through them
         let through = select(0.0, 0.5, holes && textureSampleLevel(picture, smp, in.uv, 8.0).a < 0.95);
         var film = 0.0;
@@ -1403,7 +1497,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             white = laden(frame.haze.w, abs(normal.y), open_above(in.pos, vec3f(0.0, 1.0, 0.0)));
         }
         film *= 1.0 - white;
-        var laid = texel * in.color;
+        var laid = texel * in.color * (1.0 + close.z);
         if surface.shine.z > 0.0 && frame.cover.w > 0.0 && in.normal.y > 0.5 {
             let even = textureSampleLevel(picture, smp, in.uv, 6.0).rgb;
             laid = soiled(laid, dot(texel, vec3f(1.0)) / max(dot(even, vec3f(1.0)), 0.001), Spot(in.pos.xz, dp1.xz, dp2.xz));
@@ -1420,7 +1514,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             // skin is what has the tint of the face: a shirt of that colour is taken for it, which hardly shows
             fair = fleshed(texel);
             under = normalize(in.normal) * select(-1.0, 1.0, front);
-            rough = mix(mix(rough, 0.46, fair * 0.7), 1.0, hidden);
+            rough = mix(mix(rough, 0.52, fair * 0.85), 1.0, hidden);
             dull = 0.8;
             // (its light is painted on it already: with the sun's as well it would be white)
             own *= mix(1.0, 0.78, fair);
@@ -1448,7 +1542,7 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             }
         }
         // a metal's colour is all in what it mirrors
-        let f0 = mix(vec3f(0.04), own, metal);
+        let f0 = mix(vec3f(mix(0.04, 0.028, fair)), own, metal);
         var light: vec3f;
         if look == 4u {
             // wood that is of a batch of leaves has no holes in its picture, and lets nothing through
@@ -1588,8 +1682,19 @@ fn fs_glass(in: Out) -> Targets {
     let mirror = 0.04 + 0.96 * pow(1.0 - max(dot(view, normal), 0.0), 5.0);
     var bounce = reflect(-view, normal);
     bounce.y = abs(bounce.y);
-    var color = mix(toned(lit(in.color, normal, in.pos, 0.0, vec3f(0.0), MATTE)), sky_at(bounce), mirror);
+    var over = sky_at(bounce);
+    if frame.zenith.w > 0.5 {
+        over = clouded(over, bounce, 0.05);
+    }
+    var color = mix(toned(lit(in.color, normal, in.pos, 0.0, vec3f(0.0), MATTE)), over, mirror);
     var cover = mix(0.25, 1.0, mirror);
+    // the sun in it
+    let spark = smoothstep(0.9985, 0.9997, dot(bounce, frame.sun.xyz)) * (1.0 - frame.weather.z) * (1.0 - frame.horizon.w);
+    if spark > 0.0 {
+        let bright = spark * sunlit(in.pos, normal);
+        color = mix(color, vec3f(1.0, 0.97, 0.9), bright);
+        cover = max(cover, bright);
+    }
     if in.thing.y == 6u {  // a lamp behind it
         let glow = smoothstep(0.25, 1.0, frame.weather.w);
         color = mix(color, vec3f(1.0, 0.62, 0.28), 0.85 * glow);
@@ -2177,13 +2282,7 @@ fn fs_sky(in: SkyOut) -> Targets {
         let dot_of = 1.0 - smoothstep(0.2, 0.45, length(off - d * dot(off, d)));
         let star = step(0.9975, hash(vec2f(cell.x + cell.z * 449.0, cell.y))) * dot_of;
         color += vec3f(star * night * smoothstep(0.0, 0.25, d.y) * 1.4 * clear);
-        // drifting cloud
-        let p = d.xz / (max(d.y, 0.0) + 0.12) * 1.3 + vec2f(frame.sun.w * 0.012, 0.0);
-        let thick = noise(p) * 0.6 + noise(p * 2.7) * 0.3 + noise(p * 7.1) * 0.1;
-        let cloud = smoothstep(0.52 - 0.6 * over, 0.8 - 0.7 * over, thick) * smoothstep(0.0, 0.2, d.y);
-        // a whole sheet of it is lighter where it is thin
-        let sheet = mix(1.0, 1.3 - 0.6 * thick, over);
-        color = mix(color, (frame.horizon.rgb + frame.sun_color.rgb * 0.16) * sheet, cloud * mix(0.8, 1.0, over));
+        color = clouded(color, d, 0.0);
     }
     if eye_under() {
         color = sunk_sky(color, d);

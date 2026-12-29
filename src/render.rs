@@ -594,8 +594,8 @@ struct Bound {
     /// What of the ground a side has ever seen, and sees now: a texel for each square of the fog.
     fog: wgpu::Texture,
     /// What `frame` and `mirrored` are made of besides what the renderer keeps: the ground's colours
-    /// and relief, the sky, the roads and the fog, and how shadows are compared.
-    views: [wgpu::TextureView; 5],
+    /// and relief, the sky, the roads, the fog and what is drawn close by, and how shadows are compared.
+    views: [wgpu::TextureView; 6],
     compare: wgpu::Sampler,
 }
 
@@ -1312,6 +1312,7 @@ impl Renderer {
             entry(8, picture(wgpu::TextureSampleType::Depth, wgpu::TextureViewDimension::D2)),
             entry(9, picture(float, wgpu::TextureViewDimension::D2)),
             entry(10, picture(float, wgpu::TextureViewDimension::D2)),
+            entry(11, picture(float, wgpu::TextureViewDimension::D2Array)),
         ]);
         // drawing into the shadow map may not also read it, so that pass has a shorter list
         let shadow_layout = layout(&[entry(0, uniform), entry(1, filtering), bone_entry]);
@@ -1553,12 +1554,11 @@ impl Renderer {
             pack::Kind::Colour,
             self.blocks,
         );
-        let turf = world.cover.map(|_| crate::cover::turf_packed(world.textures.is_some(), self.blocks));
-        let [turf, turfs_relief] = turf.map_or([None, None], |t| t.map(Some));
-        let colours: Vec<Packed> = colours.into_iter().chain(turf).collect();
+        let [turf, turfs_relief] = crate::cover::turf_packed(world.textures.is_some(), self.blocks);
+        let colours: Vec<Packed> = colours.into_iter().chain([turf]).collect();
         let colours = texture(&self.device, &self.queue, &colours, true, array);
         let normals = ground_pictures(world.normals.as_ref(), [[128, 128, 255]; 4], pack::Kind::Relief, self.blocks);
-        let normals: Vec<Packed> = normals.into_iter().chain(turfs_relief).collect();
+        let normals: Vec<Packed> = normals.into_iter().chain([turfs_relief]).collect();
         let normals = texture(&self.device, &self.queue, &normals, false, array);
         let (sky, daylight) = sky_picture(world.sky.as_deref());
         let sky = match self.blocks {
@@ -1581,13 +1581,14 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let views = [colours, normals, sky, map, fog_view];
+        let fine = texture(&self.device, &self.queue, &crate::fine::pictures(), false, array);
+        let views = [colours, normals, sky, map, fog_view, fine];
         let [frame, mirrored] = self.frames(&views, &compare);
         Bound { frame, mirrored, daylight, plain: self.picture(None).0, fog, views, compare }
     }
 
     /// What every draw of the scene reads, as the camera sees it and as the water mirrors it.
-    fn frames(&self, [colours, normals, sky, map, fog]: &[wgpu::TextureView; 5], compare: &wgpu::Sampler) -> [wgpu::BindGroup; 2] {
+    fn frames(&self, [colours, normals, sky, map, fog, fine]: &[wgpu::TextureView; 6], compare: &wgpu::Sampler) -> [wgpu::BindGroup; 2] {
         let view = |binding, view| wgpu::BindGroupEntry { binding, resource: wgpu::BindingResource::TextureView(view) };
         [&self.uniforms, &self.mirror_uniforms].map(|uniforms| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1603,6 +1604,7 @@ impl Renderer {
                     view(8, &self.open_map),
                     view(9, map),
                     view(10, fog),
+                    view(11, fine),
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(compare) },
                     wgpu::BindGroupEntry { binding: 7, resource: self.bones.as_entire_binding() },
                 ],

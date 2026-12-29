@@ -61,8 +61,7 @@ fn soil(s: Spot, worn: f32) -> Soil {
     if frame.across.x > 0.0 {
         return Soil(earth(s), bump(s, frame.across.x, 0));
     }
-    let broad = smoothstep(0.25, 0.75, noise(s.at * 0.017));
-    return Soil(mix(layer(s, 6.0, 0), layer(s, 37.0, 0), 0.45) * mix(vec3f(0.34, 0.52, 0.30), vec3f(0.52, 0.62, 0.34), broad) * frame.moss_tint.rgb, bump(s, 6.0, 0));
+    return Soil(grassy(mix(layer(s, 6.0, 0), layer(s, 37.0, 0), 0.45), noise(s.at * 0.017)) * frame.moss_tint.rgb, bump(s, 6.0, 0));
 }
 
 // How far the ground is worn bare, of what the map has in blue: over half of it is a road of chippings.

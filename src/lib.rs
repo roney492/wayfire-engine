@@ -15,6 +15,7 @@ mod bench;
 mod body;
 mod cost;
 mod crowd;
+mod fine;
 mod fittings;
 mod flight;
 mod fog;

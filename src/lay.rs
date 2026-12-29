@@ -495,7 +495,9 @@ impl Skin {
     /// and fingers, `lies` of the way. It goes on from how the arm was `given` way at the last step, and
     /// no faster than an arm moves: of two ways round it takes the one it is on, and does not jump.
     pub fn lay_arm(&self, side: usize, at: Mat4, moves: &mut [Mat4], other: &Felt, give: f32, lies: f32, given: &mut Given) {
-        self.lay_arm_round(side, at, moves, other, None, give, lies, QUICK, given);
+        // (one that only gives way, and lies on nobody, is limp or hangs: it is pushed aside, not struck)
+        let gathers = if lies > 0.0 { QUICK } else { GATHERS };
+        self.lay_arm_round(side, at, moves, other, None, give, lies, gathers, given);
     }
 
     /// The same for an arm that may be right through another, `round` the limbs and how thick its own two

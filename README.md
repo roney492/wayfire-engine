@@ -37,7 +37,7 @@ has the `wayfire` tool; making a game of your own needs [Rust](https://rustup.rs
 |---|---|
 | 🏔️ **Terrain** | A 1 km valley from noise seeds, four ground textures with surface relief, drawn in tiles; ground too steep to walk on is broken rock with ledges and knobs, in what is drawn, what is solid and `height_at` alike |
 | 🌲 **Scenery** | Thousands of trees and rocks in one batch each, three levels of detail, grass that grows round the player |
-| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, whose hair, hems and sleeves swing as they walk and in the wind by themselves |
+| 🧍 **Characters** | The player and more walkers the game steers, as rigged glTF models the game poses each step, whose hair, hems and sleeves swing as they walk and in the wind by themselves, and whose clothes give where a hand, a chest or a seat presses on them |
 | 📦 **Models** | glTF with their base and vertex colours, colour and normal maps, roughness, metalness and glow, in files of their own or inside the model; pictures are loaded only when first drawn; quantized tangents are accepted |
 | 🪑 **Models as text** | A chair, an axe or a house written in a small text language (boxes, outlines, lathe, loft, cuts, bevels, mirrors, parts that turn), loaded as it is and made anew when the file is saved; `wayfire shape` checks it, draws it from four sides and writes a GLB ([docs/SHAPES.md](docs/SHAPES.md)) |
 | 🧱 **Physics** | Walking, jumping, small steps, crates and barrels you can push, doors that swing on hinges and stop against what is in the way, and things moved or removed while running |

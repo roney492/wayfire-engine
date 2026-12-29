@@ -1125,6 +1125,10 @@ pub struct World {
     pub loose: f32,
     /// Milliseconds a step that takes, of late: `loose_ms` in a script.
     pub(crate) loose_took: f32,
+    /// How much clothes and flesh give where something lies against them: 1, as at the start, is as deep as it
+    /// is in them, and 0 is not at all.
+    pub give: f32,
+    pub(crate) yields: crate::soft::Yields,
     /// The hour of the day, 0 to 24. Set, the sun, the moon, the sky and the lamps follow it in
     /// place of the sky photograph; none, as at the start, is the photograph's daylight.
     pub hour: Option<f32>,
@@ -1214,7 +1218,7 @@ impl World {
         world.window = (1280, 720);
         world.most_steps = 15;
         world.speed = 1.0;
-        world.loose = 1.0;
+        (world.loose, world.give) = (1.0, 1.0);
         world.ragdolls = 24;
         world.bug_key = "F8".into();
         world.throw_energy = 200.0;
@@ -2274,7 +2278,7 @@ impl World {
         self.reports.iter().filter(|(name, _)| self.engine_value(name).is_none()).map(|(n, &v)| (n.as_str(), v))
     }
 
-    fn is_walker(&self, c: ColliderHandle) -> bool {
+    pub(crate) fn is_walker(&self, c: ColliderHandle) -> bool {
         // (told by a mark on the limbs of whoever is limp, of whom there may be hundreds)
         let limp = self.physics.colliders.get(c).is_some_and(|c| c.user_data & ragdoll::LIMP != 0);
         limp || self.walkers.iter().any(|w| w.collider == c || w.limbs.contains(&c))
@@ -2720,6 +2724,7 @@ impl World {
             self.keep_out_of_cars(true);
             self.ease_up();
             self.swing_loose();
+            self.press_soft();
             self.fly();
             self.burn();
             self.pass_time();
@@ -3473,7 +3478,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
+    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `anna.through.ben` (what is left of that once both have given) and `anna.pressed` (metres, where that is deepest, see soft.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())
@@ -3497,6 +3502,7 @@ impl World {
             "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "loose_ms" => return Some(self.loose_took),
+            "soft_ms" => return Some(self.yields.took),
             "clips" => return Some(self.clips.len() as f32),
             "quit" => return Some(self.quitting as u8 as f32),
             "free_mouse" => return Some(self.free_mouse as u8 as f32),
@@ -3554,6 +3560,7 @@ impl World {
             "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| self.things[i].sway.hair().length()),
             "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).map(|i| self.things[i].sway.cloth()),
             "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).map(|i| -self.things[i].sway.hair().x),
+            "pressed" => return found.map(|i| self.yields.deepest(i)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
             "there" => return found.map(|_| 1.0).or_else(|| self.gone.contains(thing).then_some(0.0)),
             _ => {}
@@ -3593,6 +3600,7 @@ impl World {
                 thing.sway.numbers().for_each(|n| print.floats(&n));
             }
         }
+        self.yields.numbers().for_each(|n| print.floats(n));
         for mesh in self.meshes.iter().filter(|m| m.revision > 0) {
             bytemuck::cast_slice::<_, u32>(&mesh.vertices).iter().for_each(|&v| print.add(v as u64));
         }

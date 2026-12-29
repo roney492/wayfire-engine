@@ -159,6 +159,14 @@ step, trail on a run, swing on a turn or a stop, blow in `world.weather.wind` ou
 of one colour have no hem. Scripts: `expect anna.hair < 0.01`, `expect anna.trail > 0.01`, `expect anna.cloth > 0.01`, and
 `expect loose_ms < 0.5` for what all of it costs in a step.
 
+They also give where they are pressed, and the flesh under them: a hand on a back, an arm round a waist, two chests, or
+a seat, a bed or a wall makes a dent in the skin as it is drawn, up to 3.5 cm deep with a soft edge, which comes back when
+it is let go. Hands, forearms, heads and feet stay as they are. It shows on everyone with bones within 8 m of the camera, and
+only for what is in the skin: laid just on it, there is nothing to press. `world.give` says how much: 1 as it comes, 0 not at
+all. Scripts: `expect anna.pressed > 0.005`, how deep in metres the deepest dent in her is; `expect ben.through.anna < 0.01`,
+what is left of `ben.in.anna` with the dents, as it is drawn, so also what is in deeper than they go (`ben.Hand.through.anna`
+for a part); and `expect soft_ms < 0.5`.
+
 ## Weather
 
 `world.weather = Weather { overcast, gloom, haze, rain, snow, wind, wet, snowed, flash, flash_from }`, set again

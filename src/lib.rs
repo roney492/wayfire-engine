@@ -44,6 +44,7 @@ mod skin;
 mod skins;
 mod slit;
 mod soak;
+mod soft;
 mod sound;
 mod spray;
 mod fire;

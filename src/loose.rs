@@ -385,6 +385,8 @@ enum Part {
 
 /// How much of a hem each vertex is, and where it begins to swing and ends, in metres up.
 fn hem(body: &Body) -> Option<(Vec<f32>, [f32; 2])> {
+    /// How much of the swing of its hem all of a jersey has.
+    const ALL: f32 = 0.3;
     let Body { points, colours, part, hip, knee, neck, .. } = *body;
     let of = |low: f32, high: f32, on: Part| -> Vec<Vec3> {
         (0..points.len()).filter(|&i| part[i] == on && (low..high).contains(&points[i].y)).map(|i| colours[i]).collect()
@@ -412,11 +414,11 @@ fn hem(body: &Body) -> Option<(Vec<f32>, [f32; 2])> {
     }
     let skirt = skirt.is_some();
     let top = if skirt { hip + 0.05 } else { hip + 0.35 * (neck - hip) };
-    let is = |i: usize| {
+    let made = |i: usize| {
         matches!(part[i], Part::Trunk | Part::Legs)
-            && points[i].y < top
             && other.map_or(unlike(colours[i], cloth) < 0.35, |other| unlike(colours[i], cloth) < unlike(colours[i], other))
     };
+    let is = |i: usize| points[i].y < top && made(i);
     // how low it goes on each side, by most of what is there: a pocket or a shadow is no hem
     const SIDES: usize = 12;
     let side = |p: Vec3| (((p.z - middle_z).atan2(p.x) / std::f32::consts::TAU + 0.5) * SIDES as f32) as usize % SIDES;
@@ -440,10 +442,16 @@ fn hem(body: &Body) -> Option<(Vec<f32>, [f32; 2])> {
     if end > top - 0.05 || hung < 0.05 {
         return None;
     }
+    // and what is not a skirt lies loose on who wears it, and goes a little with its hem up to the shoulders
+    let loose = hip + 0.8 * (neck - hip);
     let weights = (0..points.len())
         .map(|i| {
             let low = low[side(points[i])].clamp(end - 0.05, end + 0.05);
-            if is(i) && points[i].y > low - 0.03 { smooth((low + hung - points[i].y) / hung) } else { 0.0 }
+            if points[i].y <= low - 0.03 || !made(i) {
+                return 0.0;
+            }
+            let all = if skirt || part[i] != Part::Trunk { 0.0 } else { ALL * smooth((loose - points[i].y) / (loose - end)) };
+            all.max(smooth((low + hung - points[i].y) / hung))
         })
         .collect();
     Some((evened(body, weights), [end, end + hung]))
@@ -734,7 +742,7 @@ mod tests {
             let (points, colours, part) = all;
             hem(&Body { points: &points, colours: &colours, faces: &[], part: &part, hip: 0.95, knee: 0.5, neck: 1.5 }).map(|(weights, ends)| {
                 // the lowest and the highest place that swings, and how much the end does
-                let loose = points.iter().zip(&weights).filter(|p| *p.1 > 0.1).map(|p| p.0.y).fold([f32::MAX, 0.0f32], |[l, h], y| [l.min(y), h.max(y)]);
+                let loose = points.iter().zip(&weights).filter(|p| *p.1 > 0.3).map(|p| p.0.y).fold([f32::MAX, 0.0f32], |[l, h], y| [l.min(y), h.max(y)]);
                 (loose, ends, weights.iter().copied().fold(0.0, f32::max))
             })
         };

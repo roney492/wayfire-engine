@@ -86,6 +86,7 @@ const HAIR = 64u;    // and this: how far its hem, its sleeves and its hair have
 const PICKED = 128u; // and this: lit round its edges, as something picked is
 const HIT = 256u;    // and this: blinking white, as something just hit is
 const WAVES = 512u;  // and this: bent by a wave, which way and how much being where others have their piece's middle
+const PRESSED = 16u; // over so many bits of it, how many things press on it: as many matrices, before all of those
 const CLEAR = 0.08;  // leaves keep this far off a limb
 
 struct In {
@@ -271,6 +272,62 @@ fn bent(in: In, pull: Pull) -> In {
             out.pos += off - out_of * min(dot(off, out_of), 0.0) * 0.85;
         }
     }
+    let presses = in.thing.y >> PRESSED;
+    if presses != 0u {
+        let sway = select(0u, 4u, (in.thing.y & HAIR) != 0u) + select(0u, 1u, (in.thing.y & WORN) != 0u);
+        // (a bone's corner says whether what is on it gives)
+        if blend[0].w > 0.0 {
+            out = given(out, pull, blend[0].w, pull.first - sway - presses, presses);
+        }
+    }
+    return out;
+}
+
+// Where skin and cloth give (soft.rs), `gives` of the way: each press is the underside of something, a line with a
+// width and a rounded edge, and what is over it goes down to it, the way it presses.
+fn given(in: In, pull: Pull, gives: f32, first: u32, presses: u32) -> In {
+    const BLEND = 0.006;  // metres over which a dent begins
+    const RIM = 0.012;    // and beyond that, how far out the skin stands a little higher, once however many press
+    const UNDER = 0.045;  // and under it, how far in what lies behind the skin goes along
+    var out = in;
+    var normal = normalize(in.normal);
+    var rise = vec4f(0.0);
+    var dented = 0.0;
+    for (var i = first; i < first + presses; i++) {
+        let press = bones[i];
+        let into = press[2].xyz;
+        let depth = press[2].w;
+        let long = press[1].xyz - press[0].xyz;
+        var off = out.pos - press[0].xyz;
+        off -= long * clamp(dot(off, long) / max(dot(long, long), 0.0000001), 0.0, 1.0);
+        let flat = off - into * dot(off, into);
+        let aside = max(length(flat) - press[0].w, 0.0);
+        // how far it is over the underside
+        let over = -dot(off, into) - aside * aside * press[1].w;
+        if over < -0.06 || over > depth + UNDER {
+            continue;
+        }
+        // not what presses, when that is their own, nor their arm over a hand that is under it
+        let by = vec4f(pull.bones);
+        let own = ((by >= vec4f(press[3].x)) & (by <= vec4f(press[3].y))) | ((by >= vec4f(press[3].z)) & (by <= vec4f(press[3].w)));
+        // (what is beside it and no part of the dent, as a neck beside an arm on a shoulder, stays)
+        let beside = 1.0 - smoothstep(0.01, 0.03, aside - 0.5 / press[1].w);
+        let much = gives * beside * (1.0 - smoothstep(depth, depth + UNDER, over)) * (1.0 - dot(pull.weights, select(vec4f(0.0), vec4f(1.0), own)));
+        let soft = clamp((over + BLEND) / (2.0 * BLEND), 0.0, 1.0);
+        let out_by = max(-over, 0.0) / RIM;
+        let rim = 0.2 * min(depth, 0.02) * exp(1.0 - out_by) * out_by * much;
+        if rim > rise.w {
+            rise = vec4f(into, rim);
+        }
+        dented = max(dented, soft);
+        let steep = soft * much;
+        out.pos += into * select(soft * soft * BLEND, over, over > BLEND) * much;
+        // the skin tilts as the dent does
+        let slope = into + flat * (2.0 * press[1].w * aside / max(length(flat), 0.00001));
+        normal = normalize(normal + slope * (steep * dot(into, normal) / max(1.0 - steep, 0.2)));
+    }
+    out.pos -= rise.xyz * rise.w * (1.0 - dented);
+    out.normal = normal;
     return out;
 }
 

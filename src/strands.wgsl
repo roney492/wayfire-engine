@@ -52,7 +52,7 @@ fn vs_strand(in: In, pull: Pull) -> StrandOut {
     }
     // light goes some way round a head of hair
     let soft = normalize(normal + frame.sun.xyz * 0.3);
-    out.light = lit_with(bounced(pos + normal * 0.02, soft, view), own, soft, pos, 0.0, vec3f(0.0), MATTE);
+    out.light = lit_with(bounced(pos + normal * 0.02, soft, view), own, soft, pos, 0.0, 0.0, vec3f(0.0), MATTE);
     out.color = own;
     out.sun = frame.sun_color.rgb * sunlit(pos, normal) * clamp(dot(normal, frame.sun.xyz) * 1.5 + 0.35, 0.0, 1.0);
     // as much of the sky as there is light here

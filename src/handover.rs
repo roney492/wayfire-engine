@@ -45,7 +45,7 @@ fn joints(bones: &[Bone], moves: &[Mat4]) -> Vec<(Quat, Vec3)> {
 }
 
 /// `share` of a turn, the way round its sign says: up to half of one, or from there to a whole one.
-fn part(turn: Quat, share: f32) -> Quat {
+pub(crate) fn part(turn: Quat, share: f32) -> Quat {
     let axis = Vec3::new(turn.x, turn.y, turn.z);
     Quat::from_axis_angle(axis.normalize_or(Vec3::Y), 2.0 * axis.length().atan2(turn.w) * share)
 }

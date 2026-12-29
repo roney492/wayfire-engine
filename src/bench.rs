@@ -359,7 +359,7 @@ mod tests {
             world.quality = quality;
             world
         }
-        let small = Quality { msaa: 1, edges: true, shadows: Shadows::Off, scale: 0.25, bounce: false, hair: false };
+        let small = Quality { shadows: Shadows::Off, scale: 0.25, bounce: false, hair: false, ..Quality::default() };
         let folder = std::env::temp_dir().join(format!("wayfire-bench-{}", std::process::id()));
         let timed = format!(
             "bench around 3\nexpect frame_ms > 0\nexpect own_ms > 0\nexpect own_worst_ms > 0\nexpect step_ms >= 0\nexpect p99_ms > 0\nstats 64x64\n\

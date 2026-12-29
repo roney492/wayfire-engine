@@ -96,6 +96,8 @@ pub(crate) enum Step {
     /// Whether the fingerprint is this.
     ExpectState { line: usize, state: u64 },
     Focus(bool),
+    /// Settings of `world.quality`, name and value.
+    Quality(Vec<(String, String)>),
     /// Random play for so many seconds, from a seed, with these keys; and the lines before it.
     Soak { seconds: u32, seed: u64, keys: Vec<String>, before: String },
     /// Frames with nothing held until the value compares so, `left` of them at most.
@@ -236,6 +238,11 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             // as it was read, with nothing taken off for the dead zone
             ["stick", side @ ("left" | "right"), x, y, "exact"] => {
                 Step::Stick(usize::from(*side == "right"), Vec2::new(number(x)?, number(y)?))
+            }
+            ["quality", settings @ ..] if !settings.is_empty() => {
+                let pairs = settings.iter().map(|word| word.split_once('=').filter(|(name, value)| crate::Quality::default().set(name, value)));
+                let pairs: Option<Vec<_>> = pairs.map(|pair| pair.map(|(name, value)| (name.to_string(), value.to_string()))).collect();
+                Step::Quality(pairs.ok_or_else(bad)?)
             }
             ["focus", state @ ("on" | "off")] => Step::Focus(*state == "on"),
             // like `turn`, it takes a frame, which is the one that sees it
@@ -961,6 +968,9 @@ fn play_noting(
             }
             Step::Stick(side, at) => world.sticks[*side] = *at,
             Step::Focus(has) => world.focus(*has),
+            Step::Quality(settings) => settings.iter().for_each(|(name, value)| {
+                world.quality.set(name, value);
+            }),
             Step::Wheel(notches) => world.wheel_new += notches,
             Step::Read => {
                 for (at, size, text) in world.texts() {

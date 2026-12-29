@@ -93,13 +93,14 @@ One per line; `#` starts a comment. The parser is the engine's `src/script.rs`.
 | `print anna.x` | one `value` line: anything `expect` can read, so nobody writes a failing `expect` to learn a number |
 | `wait until z > 5 600` | plays with nothing held until the value compares so, 3600 frames at most or the number given; giving up fails as an `expect` does |
 | `look` | a `see` line for each thing, and one for each kind of scenery that shows |
-| `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (`world.quality`), then `cpu_ms` and, if the card can time them, `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms` and `smooth_ms` |
+| `stats`, `stats 1920x1080` | one line: draw calls, instances, triangles (view and shadow) and ms per frame at 1280x720 or the size given, drawn as the window draws (`world.quality`), then `cpu_ms` and, if the card can time them, `shadow_ms`, `far_shadow_ms`, `scene_ms`, `corners_ms`, `smooth_ms`, `bounce_ms` and `grade_ms` |
 | `memory`, `memory 1280x720` | one line of MB with a picture of 1920x1080 or that size drawn: `textures`, `meshes`, `targets`, `probes`, `other`, `card`, `held_meshes`, `sounds`, `program`, `resident`. `expect memory.program < 2000` then holds it to a budget |
 | `print step.worst` | the milliseconds of work in the slowest step since that was last read; `expect step.worst < 30` fails and says which step. Other programs do not slow it |
 | `shot before.png` | saves a 960x540 picture, or `shot before.png 1280x720`; `"my file.png"` in quotes; the folder must exist |
 | `listen` | a `hear` line for each sound played since the last `listen`, a `loop` line for each loop and bed audible now and a `music` line for a piece that is on |
 | `tell weather rain` | a name and a word for the game to read with `told` at its next step; takes no frame. What it takes is the game's own; a name it does not ask for is a mistake |
 | `post p0 12 30`, `cable wire p0 p1`, `burn p0 1` | stands a post on the ground at x and z, hangs a cable between two posts (`cable wire p0 p1 0.1` with that much slack), sets a thing burning so hard; none takes a frame. Then `expect p0.down 1`, `p0.burnt` (0 to 1), `wire.sag` and `wire.low` in metres, `wire.held` (ends still on a post), `wire.in` (metres into anything that moves) and `wire.on.car` (links touching it) |
+| `quality bounce=off scale=0.5` | settings of `world.quality`, as `WAYFIRE_QUALITY` takes them; takes no frame. One the game sets at each step goes back. `expect quality.scale 0.5` reads one, on and off being 1 and 0 |
 | `hour 21.5` | sets the time of day; `expect hour > 21` reads it |
 | `camera at anna 90 -20 3` | the camera by a walker or thing: yaw and pitch in degrees (negative looks down), then metres off. `camera X Y Z TX TY TZ` puts it at a point looking at another; `camera follow` gives it back. Takes no frame |
 | `shot a.png raw` | the picture as the window draws it, 4x smoothed, in place of the bigger one scaled down |

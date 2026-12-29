@@ -2054,6 +2054,11 @@ impl World {
         });
     }
 
+    /// Where the heads of the walkers are, all but `but`'s.
+    pub(crate) fn heads(&self, but: &str) -> Vec<Vec3> {
+        self.walkers.iter().filter(|w| w.name != but).map(|w| self.physics.bodies[w.body].translation() + Vec3::Y * 0.7).collect()
+    }
+
     fn walker(&self, name: &str) -> Option<&Walker> {
         self.walkers.iter().find(|w| w.name == name)
     }

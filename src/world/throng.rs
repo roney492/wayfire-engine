@@ -24,6 +24,8 @@ const SOLID: [f32; 2] = [9.0, 12.0];
 const PACES: [(f32, u64); 4] = [(16.0, 1), (32.0, 2), (70.0, 4), (f32::MAX, 8)];
 /// Metres from the camera within which their soles are put on what is under them.
 const FEET: f32 = PACES[0].0;
+/// Metres from the camera within which they breathe, shift their weight and look about.
+const LIVES: f32 = 45.0;
 /// And out of the camera's sight, further than the first of those.
 const UNSEEN: u64 = 16;
 /// Metres they look ahead for somebody in their way, and keep to the side of the line they walk.
@@ -58,6 +60,8 @@ pub struct Passer {
     pub legs: Vec<Leg>,
     /// The rounds one walks and stands by when its errand gives none and it is sent somewhere.
     pub gait: (usize, usize),
+    /// Radians its back is bowed over and above its own manner, as with age.
+    pub stoop: f32,
     /// The round it runs by, for one sent somewhere in a hurry.
     pub run: Option<usize>,
     /// The rounds it swims and treads water by, and how deep the water may be before it does: its origin is
@@ -65,11 +69,13 @@ pub struct Passer {
     pub swim: Option<(usize, usize, f32)>,
     /// From the skin as its bones have it to the skin as it was loaded (`Skin::transform`).
     off: Mat4,
+    /// Its parts, if it is a person, for those near the camera to have a life of their own.
+    rig: Option<crate::life::Rig>,
 }
 
 impl Passer {
     pub fn new(mesh: usize, turn: Quat) -> Passer {
-        Passer { mesh, turn, rounds: Vec::new(), legs: Vec::new(), gait: (0, 0), run: None, swim: None, off: Mat4::IDENTITY }
+        Passer { mesh, turn, rounds: Vec::new(), legs: Vec::new(), gait: (0, 0), run: None, swim: None, stoop: 0.0, off: Mat4::IDENTITY, rig: None }
     }
 
     /// Work out a round of moves, as `Skin::bend` takes them, and give its number: it takes `seconds`, and
@@ -94,6 +100,9 @@ impl Passer {
             .collect();
         world.remove_thing(MODEL);
         self.off = skin.by.inverse();
+        if self.rig.is_none() {
+            self.rig = crate::life::Rig::of(&skin.bones, self.off);
+        }
         self.rounds.push(Cycle { frames, seconds: seconds.max(0.01), far });
         self.rounds.len() - 1
     }
@@ -216,6 +225,7 @@ struct One {
     lent: bool,
     /// To be posed at the next step, whenever its turn is.
     stale: bool,
+    life: crate::life::Life,
 }
 
 /// All of them. The game keeps it, and steps it once a step.
@@ -319,7 +329,8 @@ impl Throng {
         world.add_static(&name, self.builds[build].mesh, Mat4::from_scale(Vec3::ZERO), None);
         let phase = (self.ones.len() as f32 * 0.618).fract();
         let thing = world.things.len() - 1;
-        let one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), seldom: false, body: None, tip, chosen: None, left: 0.0, trip: None, gone: false, acting: None, pushed: Vec2::ZERO, near: false, bumped: 0.0, swims: false, back_home: false, lent: false, stale: false };
+        let mut one = One { name, thing, build, errand, miles, at, yaw, speed: 0.0, along, back: false, aside: SIDE, waited: 0.0, doing, phase, come: 1.0, was: Vec::new(), seldom: false, body: None, tip, chosen: None, left: 0.0, trip: None, gone: false, acting: None, pushed: Vec2::ZERO, near: false, bumped: 0.0, swims: false, back_home: false, lent: false, stale: false, life: crate::life::Life::new(self.ones.len() as u32) };
+        one.life.stoop += self.builds[build].stoop;
         self.ones.push(one);
     }
 
@@ -504,6 +515,10 @@ impl Throng {
         }
         let others = bars.len();
         bars.extend(self.ones.iter().take(wanted).map(|o| (flat(o.at), 0.3)));
+        // what there is to look at: each other, the walkers, the player among them, and what drives by
+        let mut heads: Vec<(usize, Vec3)> = self.ones.iter().take(wanted).enumerate().map(|(i, o)| (i, o.at + Vec3::Y * 1.55)).collect();
+        heads.extend(world.heads("").into_iter().map(|p| (usize::MAX, p)));
+        heads.extend(cars.iter().map(|&(at, _, _)| (usize::MAX, Vec3::new(at.x, player.map_or(0.0, |p| p.y) + 1.0, at.y))));
         let frame = world.frame();
         for (i, one) in self.ones.iter_mut().enumerate() {
             let build = &self.builds[one.build];
@@ -579,7 +594,8 @@ impl Throng {
                         }
                     }
                 }
-                one.pose(world, build, DT * every as f32, far);
+                let around: Vec<Vec3> = if far < LIVES { heads.iter().filter(|&&(j, p)| j != i && p.distance_squared(one.at) < 200.0).map(|h| h.1).collect() } else { Vec::new() };
+                one.pose(world, build, DT * every as f32, far, &around);
                 self.told.posed += 1;
             }
             let near = player.map_or(f32::MAX, |p| p.distance(one.at));
@@ -834,7 +850,7 @@ impl One {
         self.into(doing);
     }
 
-    fn pose(&mut self, world: &mut World, build: &Passer, dt: f32, far: f32) {
+    fn pose(&mut self, world: &mut World, build: &Passer, dt: f32, far: f32, around: &[Vec3]) {
         let Some(i) = self.find(world) else { return };
         let Some(round) = build.rounds.get(self.doing) else { return };
         // as far through a stride as the ground they have gone over
@@ -855,6 +871,12 @@ impl One {
             bones.iter_mut().for_each(|m| *m *= build.off);
             world.put_feet_down(&self.name, &build.legs, drawn, &mut bones);
             bones.iter_mut().for_each(|m| *m *= by);
+        }
+        // (further off than this it is not seen)
+        if far < LIVES
+            && let Some(rig) = &build.rig
+        {
+            self.life.lay(rig, &mut bones, stands.to_mat4() * Mat4::from_quat(build.turn), world.frame(), around, 1.0);
         }
         let thing = &mut world.things[i];
         (thing.bones, thing.hidden, thing.moved) = (bones, false, true);

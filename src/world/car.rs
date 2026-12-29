@@ -25,7 +25,7 @@ use rapier3d::glamx::Mat3;
 use rapier3d::control::{DynamicRayCastVehicleController, WheelTuning};
 
 use super::*;
-pub use bike::{Astride, Bike, Thrown};
+pub use bike::{Astride, Bike, Fit, Thrown};
 pub use crash::CarCrash;
 use model::{BASE, HELM, HELM_LEAN, HELM_RADIUS, RIDE, SEAT, TRACK, WHEEL};
 
@@ -229,6 +229,8 @@ struct Driven {
     name: String,
     spec: Car,
     form: &'static Form,
+    /// Where a bike turns and is held, for one of a game's own shape.
+    fit: Fit,
     body: RigidBodyHandle,
     control: DynamicRayCastVehicleController,
     parts: Vec<(String, Part)>,
@@ -501,6 +503,7 @@ impl World {
             name: name.into(),
             spec: car,
             form,
+            fit: Fit::default(),
             body,
             control,
             parts: Vec::new(),
@@ -629,6 +632,31 @@ impl World {
         self.car_smoke_ready();
     }
 
+    /// Draw a car or a bike as a game's own model has it. `dress` is given what each of its parts is called after the
+    /// name (`""` for the body, `door_fl`, `glass_fl`, `wheel_rr`, `beams` ...) and the mesh that it is drawn as, and
+    /// says which it is to be; with none that part is left out, but for the body. A part goes on doing what it did: a
+    /// door swings, a pane breaks, a lamp lights, and what is struck is dented. Meshes are measured as those they
+    /// stand in for: a door from the ground under its hinge, a wheel from its middle, and the body, with all that is
+    /// fixed to it, from 0.9 m above the ground of a car, and from the ground under a bike.
+    pub fn dress_car(&mut self, name: &str, mut dress: impl FnMut(&mut World, &str, usize) -> Option<usize>) -> bool {
+        let Some(i) = self.car_index(name) else { return false };
+        for (thing, _) in self.cars.list[i].parts.clone() {
+            let Some(was) = self.thing_mesh(&thing) else { continue };
+            match dress(self, thing[name.len()..].trim_start_matches('_'), was) {
+                Some(mesh) => {
+                    self.set_thing_mesh(&thing, mesh);
+                }
+                None if thing != name => {
+                    self.things.retain(|t| t.name != thing);
+                    self.cars.list[i].parts.retain(|p| p.0 != thing);
+                    self.gone.insert(thing);
+                }
+                None => {}
+            }
+        }
+        true
+    }
+
     fn car_index(&self, name: &str) -> Option<usize> {
         self.cars.list.iter().position(|c| c.name == name)
     }
@@ -693,7 +721,7 @@ impl World {
     pub fn mouth_under(&self, walker: &str) -> bool {
         if let Some((i, k)) = self.sat(walker) {
             let car = &self.cars.list[i];
-            let seat = if car.form.two { bike::SADDLE } else { seat_at(k) };
+            let seat = if car.form.two { car.fit.saddle } else { seat_at(k) };
             let mouth = self.physics.bodies[car.body].position() * seat.with_y(car.form.mouth);
             return self.water_level().is_some_and(|level| mouth.y < level);
         }
@@ -1799,6 +1827,36 @@ mod tests {
         for _ in 0..frames {
             world.step(&input);
         }
+    }
+
+    #[test]
+    fn a_car_is_drawn_as_a_game_has_it_and_its_parts_still_do_what_they_did() {
+        let mut world = road(0.0);
+        let own = world.add_mesh(Mesh::cuboid(Vec3::new(0.05, 0.3, 0.3), [1.0; 3]));
+        let mut told = Vec::new();
+        assert!(!world.dress_car("cart", |_, _, _| None));
+        assert!(world.dress_car("car", |_, part, was| {
+            told.push(part.to_string());
+            match part {
+                "" => None,
+                "door_fl" | "beams" => Some(own),
+                "wheel_fl" => Some(was),
+                _ => None,
+            }
+        }));
+        assert!(["", "glass_fl", "door_back", "wheel_rr", "tail_lit", "helm"].iter().all(|p| told.contains(&p.to_string())), "{told:?}");
+        let left: Vec<&str> = world.things.iter().map(|t| t.name.as_str()).filter(|n| n.starts_with("car")).collect();
+        assert_eq!(left.len(), 4, "the body is always there: {left:?}");
+        assert_eq!(world.thing_mesh("car_door_fl"), Some(own));
+        let place = |world: &World, name: &str| world.things.iter().find(|t| t.name == name).unwrap().local;
+        let shut = place(&world, "car_door_fl");
+        assert!(world.open_door("car", "fl", true) && place(&world, "car_beams").x_axis.length() == 0.0);
+        world.headlights("car", Some(true));
+        play(&mut world, Input::default(), 60);
+        let open = place(&world, "car_door_fl");
+        assert!(open.x_axis.dot(shut.x_axis) < 0.7 && place(&world, "car_beams").x_axis.length() > 0.9, "it swings, and the lamps light");
+        world.damage_car("car", world.car("car").unwrap().at * Vec3::new(0.0, 0.0, 2.0), 20.0);
+        assert!(world.repair_car("car") && world.remove_thing("car"));
     }
 
     fn tap(world: &mut World, key: &str) {

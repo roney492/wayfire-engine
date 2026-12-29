@@ -34,6 +34,8 @@ const BENDS: f32 = 1.5;
 /// A kind of vehicle: its mesh faces +Z and stands on the ground at its origin.
 pub struct Vehicle {
     pub mesh: usize,
+    /// What of it is seen through, as `Look::Glass`: a mesh about the same origin.
+    pub glass: Option<usize>,
     /// Half its width, height and length.
     pub half: Vec3,
     /// Metres between its axles, which are as far before its middle as behind it.
@@ -117,7 +119,7 @@ impl Convoy {
     /// `lanes` are closed: the last point of each goes on to its first. Lighter copies of every mesh are
     /// made here.
     pub fn new(world: &mut World, kinds: Vec<Vehicle>, riders: Vec<Passer>, lanes: Vec<Vec<Vec2>>, most: usize) -> Convoy {
-        kinds.iter().map(|k| k.mesh).chain(riders.iter().map(|r| r.mesh)).for_each(|mesh| world.thin_far_off(mesh));
+        kinds.iter().flat_map(|k| [Some(k.mesh), k.glass]).flatten().chain(riders.iter().map(|r| r.mesh)).for_each(|mesh| world.thin_far_off(mesh));
         let measured = |points: Vec<Vec2>| {
             let mut long = 0.0;
             let miles = (0..points.len()).map(|i| (long, long += points[i].distance(points[(i + 1) % points.len()])).0).collect();
@@ -135,6 +137,15 @@ impl Convoy {
         let (mut names, mut things) = (vec![format!("vehicle{n}")], Vec::new());
         world.add_static(&names[0], self.kinds[kind].mesh, Mat4::from_scale(Vec3::ZERO), None);
         things.push(world.things.len() - 1);
+        if let Some(glass) = self.kinds[kind].glass {
+            let name = format!("vehicle{n}_glass");
+            world.add_static(&name, glass, Mat4::from_scale(Vec3::ZERO), None);
+            world.set_look(&name, crate::Look::Glass);
+            // whoever sits behind it is seen through it, and not in it
+            world.allow("through", &name);
+            names.push(name);
+            things.push(world.things.len() - 1);
+        }
         for (k, &(who, _)) in self.kinds[kind].riders.iter().enumerate() {
             let name = format!("vehicle{n}_rider{k}");
             // they are carried: their legs are meant to be still
@@ -292,8 +303,10 @@ impl One {
             let thing = &mut world.things[i];
             thing.moved = true;
             thing.hidden = k > 0 && far > RIDERS;
-            if k > 0 {
-                let (who, round) = kind.riders[k - 1];
+            // it, its glass if it has any, and those in it
+            let first = 1 + usize::from(kind.glass.is_some());
+            if k >= first {
+                let (who, round) = kind.riders[k - first];
                 if thing.bones.is_empty() {
                     thing.bones = riders[who].still(round);
                 }
@@ -352,7 +365,8 @@ mod tests {
         world.set_terrain(Terrain::from_fn(200, 2.0, |_, _| 0.0));
         world.add_player(feet, 0.0);
         let mesh = world.add_mesh(Mesh::cuboid(Vec3::new(0.9, 0.7, 2.0), [0.5; 3]));
-        let kind = Vehicle { mesh, half: Vec3::new(0.9, 0.7, 2.0), axles: 2.4, speed: 8.0, leans: 0.0, riders: Vec::new() };
+        let glass = world.add_mesh(Mesh::cuboid(Vec3::new(0.7, 0.3, 0.8), [0.5; 3]));
+        let kind = Vehicle { mesh, glass: Some(glass), half: Vec3::new(0.9, 0.7, 2.0), axles: 2.4, speed: 8.0, leans: 0.0, riders: Vec::new() };
         let round = |from: f32, x: f32, z: f32| (0..=8).map(move |k| from + k as f32 * std::f32::consts::PI / 8.0).map(move |a| Vec2::new(x + a.sin() * 15.0, z - a.cos() * 15.0));
         let lane = round(0.0, 60.0, 15.0).chain(round(std::f32::consts::PI, -60.0, 15.0)).collect();
         let mut convoy = Convoy::new(&mut world, vec![kind], Vec::new(), vec![lane], count);
@@ -378,6 +392,8 @@ mod tests {
         assert_eq!(world.reports["convoy.waiting"], 1.0);
         assert!(world.player_motion().unwrap().feet.length() < 0.2, "nobody is pushed");
         let stood = at(&world, "vehicle0");
+        let pane = world.things.iter().find(|t| t.name == "vehicle0_glass").expect("it has its glass");
+        assert!(pane.look == crate::Look::Glass && at(&world, "vehicle0_glass").distance(stood) < 0.01, "which goes with it");
         world.move_thing("player", Pose::from_translation(Vec3::new(0.0, 0.0, -9.0)));
         (0..240).for_each(|_| world.step(&Input::default()));
         assert!(at(&world, "vehicle0").distance(stood) > 8.0);

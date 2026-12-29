@@ -13,7 +13,7 @@ use super::*;
 /// foot's rest, and the middle of a wheel.
 const HEAD: Vec3 = Vec3::new(0.0, 0.95, 0.32);
 const RAKE: f32 = 0.471;
-pub(super) const SADDLE: Vec3 = Vec3::new(0.0, 0.8, -0.2);
+const SADDLE: Vec3 = Vec3::new(0.0, 0.8, -0.2);
 const GRIP: Vec3 = Vec3::new(0.311, 1.042, 0.2255);
 const GRIP_WAY: Vec3 = Vec3::new(0.857, -0.07, -0.511);
 const REST: Vec3 = Vec3::new(0.21, 0.3, 0.02);
@@ -54,6 +54,28 @@ pub(super) static BIKE: Form = Form {
     lamp: Vec3::new(0.0, 0.9 - RIDE, 0.6),
 };
 
+/// Where a bike turns and is held: of the engine's own at first, and else as the model has it that a game draws one as
+/// (`World::dress_car`). From the ground under its middle, +Z forward; what there are two of are the left one.
+#[derive(Clone, Copy, Debug)]
+pub struct Fit {
+    /// The point the front turns about, and how far that line leans back, radians.
+    pub head: Vec3,
+    pub rake: f32,
+    /// The top of the saddle.
+    pub saddle: Vec3,
+    /// The middle of a grip, and the way it goes outward.
+    pub grip: Vec3,
+    pub along: Vec3,
+    /// The top of the rest for a foot.
+    pub rest: Vec3,
+}
+
+impl Default for Fit {
+    fn default() -> Fit {
+        Fit { head: HEAD, rake: RAKE, saddle: SADDLE, grip: GRIP, along: GRIP_WAY, rest: REST }
+    }
+}
+
 /// What a bike is made to be, for `World::add_bike`.
 #[derive(Clone, Copy)]
 pub struct Bike {
@@ -63,11 +85,12 @@ pub struct Bike {
     pub mass: f32,
     /// Newton metres at the engine, at the most.
     pub torque: f32,
+    pub fit: Fit,
 }
 
 impl Default for Bike {
     fn default() -> Bike {
-        Bike { color: [0.25, 0.015, 0.012], mass: 230.0, torque: 36.0 }
+        Bike { color: [0.25, 0.015, 0.012], mass: 230.0, torque: 36.0, fit: Fit::default() }
     }
 }
 
@@ -158,8 +181,8 @@ impl Driven {
 
     /// The point its front turns about, turned as that is.
     fn steered(&self) -> Pose {
-        let about = Vec3::new(0.0, RAKE.cos(), -RAKE.sin());
-        self.stands() * Pose::from_parts(HEAD, Quat::from_axis_angle(about, self.steer))
+        let about = Vec3::new(0.0, self.fit.rake.cos(), -self.fit.rake.sin());
+        self.stands() * Pose::from_parts(self.fit.head, Quat::from_axis_angle(about, self.steer))
     }
 
     pub(super) fn bike_local(&self, part: Part) -> Mat4 {
@@ -173,7 +196,7 @@ impl Driven {
                     wheels[w].chassis_connection_point_cs.y - if long == 0.0 { super::REST - self.form.sag } else { long }
                 };
                 let at = Vec3::new(0.0, (high(w) + high(w ^ 1)) * 0.5 + RIDE, self.form.wheels[w][1]);
-                let from = if w < 2 { self.steered() * Pose::from_translation(-HEAD) } else { self.stands() };
+                let from = if w < 2 { self.steered() * Pose::from_translation(-self.fit.head) } else { self.stands() };
                 from * Pose::from_parts(at, Quat::from_rotation_x(wheels[w].rotation))
             }
             _ => self.stands(),
@@ -202,7 +225,7 @@ impl World {
         }
         let spec = Car { color: bike.color, mass: bike.mass, torque: bike.torque };
         let mut made = self.on_wheels(name, spec, &BIKE, feet, yaw);
-        made.lean = ON_STAND;
+        (made.lean, made.fit) = (ON_STAND, bike.fit);
         for (suffix, mesh, part) in self.cars.bike.clone() {
             let thing = if suffix.is_empty() { name.to_string() } else { format!("{name}_{suffix}") };
             // one sits on it, with hands on its grips
@@ -253,10 +276,10 @@ impl World {
             floor,
             facing: yaw_of(body.rotation),
             turn: on.rotation,
-            saddle: on * SADDLE,
-            grips: both(GRIP).map(|p| bars * (p - HEAD)),
-            along: both(GRIP_WAY).map(|way| bars.rotation * way),
-            rests: both(REST).map(|p| on * p),
+            saddle: on * car.fit.saddle,
+            grips: both(car.fit.grip).map(|p| bars * (p - car.fit.head)),
+            along: both(car.fit.along).map(|way| bars.rotation * way),
+            rests: both(car.fit.rest).map(|p| on * p),
             off,
             side: side(rider.door),
         })
@@ -265,7 +288,7 @@ impl World {
     /// What `sat_at` says, for a bike: under the saddle, or on the way there from beside it.
     pub(super) fn sat_astride(&self, i: usize) -> (Vec3, f32, f32) {
         let car = &self.cars.list[i];
-        let sat = *self.physics.bodies[car.body].position() * car.stands() * SADDLE.with_y(0.0);
+        let sat = *self.physics.bodies[car.body].position() * car.stands() * car.fit.saddle.with_y(0.0);
         let Some(rider) = car.seats[0].as_ref().filter(|r| r.stood() > 0.0) else { return (sat, 0.0, 0.0) };
         let off = rider.stood();
         let ground = match rider.out {
@@ -385,7 +408,8 @@ mod tests {
         world.set_terrain(Terrain::from_fn(256, 2.0, |_, _| 0.0));
         world.add_player(Vec3::new(1.0, 0.0, 0.0), 0.0);
         world.add_bike("bike", Bike::default(), Vec3::ZERO, 0.0);
-        world.add_bike("other", Bike::default(), Vec3::new(8.0, 0.0, 0.0), 0.0);
+        let fit = Fit { saddle: Vec3::new(0.0, 0.9, -0.3), ..Fit::default() };
+        world.add_bike("other", Bike { fit, ..Bike::default() }, Vec3::new(8.0, 0.0, 0.0), 0.0);
         let meshes = |world: &World, name: &str| -> Vec<usize> { world.things.iter().filter(|t| t.name.starts_with(name)).map(|t| t.mesh).collect() };
         assert!(meshes(&world, "bike").len() > 6 && meshes(&world, "bike") == meshes(&world, "other"), "drawn from the same meshes");
         play(&mut world, Input::default(), 120);

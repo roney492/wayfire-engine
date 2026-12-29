@@ -688,9 +688,10 @@ struct Mirror {
 
 /// The view from the other side of water at `level`, and what of the world it needs: its near plane
 /// is the water, so that what lies under is not in the way. Left and right are swapped, which keeps
-/// every triangle turning the way it did; the water reads the picture swapped back.
-fn mirrored(view_proj: Mat4, level: f32) -> (Mat4, Mat4) {
-    let about = Mat4::from_translation(Vec3::Y * 2.0 * level) * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
+/// every triangle turning the way it did; the water reads the picture swapped back. What is mirrored
+/// is turned over about the height `about`: the level too, unless places are told from the eye.
+fn mirrored(view_proj: Mat4, about: f32, level: f32) -> (Mat4, Mat4) {
+    let about = Mat4::from_translation(Vec3::Y * 2.0 * about) * Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0));
     let plain = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0)) * view_proj * about;
     let water = Vec4::new(0.0, 1.0, 0.0, -level);
     let inverse = plain.inverse();
@@ -864,6 +865,11 @@ pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
 /// What the world's camera sees, in a picture `aspect` times as wide as it is high.
 pub(crate) fn view_of(world: &World, aspect: f32) -> Mat4 {
     let (eye, target) = world.camera();
+    seen_from(world, eye, target, aspect)
+}
+
+/// The same with the camera's eye and what it looks at told from any place, as from the eye itself.
+fn seen_from(world: &World, eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
     let zoom = world.camera.zoom;
     let Some(height) = world.camera.ortho else { return zoomed(eye, target, aspect, zoom) };
     let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
@@ -2117,6 +2123,8 @@ impl Renderer {
         self.upload(world);
         let (eye, target) = world.camera();
         let view_proj = view_of(world, width as f32 / height as f32);
+        // what the shader has: of places told from the eye, or too little is left of a number far from the world's middle
+        let from_eye = seen_from(world, Vec3::ZERO, target - eye, width as f32 / height as f32);
         let reach = shadow_reach(world, width as f32 / height as f32);
         // shadows are drawn round what is looked at, but a camera taken over may look far off
         let at = if eye.distance(target) > reach[0] { eye + (target - eye).normalize() * 20.0 } else { target };
@@ -2166,8 +2174,8 @@ impl Renderer {
         let (near_light, far_light) = (near_view.to_cols_array_2d(), far_view.to_cols_array_2d());
         // still water mirrors the scene, but not on low graphics nor to an eye under it
         let level = world.water_level().filter(|&y| world.graphics == Graphics::High && !world.eye_under() && eye.y > y + 0.05);
-        let reflection = level.map(|y| mirrored(view_proj, y));
-        let mirror = level.zip(reflection).map(|(y, (clipped, _))| (y, sides(clipped)));
+        let reflection = level.map(|y| mirrored(view_proj, y, y).0);
+        let mirror = level.zip(reflection).map(|(y, clipped)| (y, sides(clipped)));
         let mut room = std::mem::take(&mut self.gathered);
         room.clear();
         let (instances, visible, casters, bones, shown) =
@@ -2236,8 +2244,8 @@ impl Renderer {
         let mut real_sun = hourly(|d| d.sun, 0.0);
         real_sun[3] = f32::from(crate::grade::of(world).is_some());
         let mut uniforms = Uniforms {
-            view_proj: view_proj.to_cols_array_2d(),
-            inverse: view_proj.inverse().to_cols_array_2d(),
+            view_proj: from_eye.to_cols_array_2d(),
+            inverse: from_eye.inverse().to_cols_array_2d(),
             light: near_light,
             far_light,
             sun: sun.extend(world.frame as f32 * crate::DT).to_array(),
@@ -2285,8 +2293,8 @@ impl Renderer {
             cover: world.cover_told(),
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&uniforms));
-        if let Some((clipped, plain)) = reflection.filter(|_| mirroring) {
-            let y = level.unwrap_or(0.0);
+        if let Some(y) = level.filter(|_| mirroring) {
+            let (clipped, plain) = mirrored(from_eye, 0.0, eye.y - y);
             let under = Vec3::new(eye.x, 2.0 * y - eye.y, eye.z);
             let seen_there = Uniforms {
                 view_proj: clipped.to_cols_array_2d(),
@@ -3144,6 +3152,30 @@ mod tests {
         };
         let (here, there) = (spread(Vec3::ZERO), spread(Vec3::new(1000.0, 80.0, 700.0)));
         assert!(there < here + 0.3, "{there} from pixel to pixel far off, {here} in the middle");
+    }
+
+    /// What lies flat on a wall half a millimetre thick stays on it as the camera creeps, however far from the
+    /// world's middle: a picture's paint went in and out of its board.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn what_lies_flat_on_a_wall_is_drawn_whole_far_from_the_middle() {
+        let mut renderer = Renderer::offscreen();
+        let mut world = World::new();
+        world.hour = Some(12.0);
+        let at = Vec3::new(1000.0, 80.0, 700.0);
+        let mut wall = crate::Mesh::cuboid(Vec3::new(2.0, 2.0, 0.5), [0.0, 0.0, 0.6]);
+        let paint = crate::Mesh::cuboid(Vec3::new(1.9, 1.9, 0.5005), [0.6, 0.0, 0.0]);
+        wall.indices.extend(paint.indices.iter().map(|i| i + wall.vertices.len() as u32));
+        wall.vertices.extend(paint.vertices);
+        let mesh = world.add_mesh(wall);
+        world.add_static("wall", mesh, Mat4::from_translation(at), None);
+        for step in 0..12 {
+            let eye = at + Vec3::new(0.3 + 0.013 * step as f32, 0.1, 3.5);
+            world.camera.fixed = Some((eye, at + Vec3::new(0.2, 0.0, 0.5)));
+            let frame = renderer.capture(&world, 320, 180);
+            let gone = (0..320 * 180).filter(|i| (90..230).contains(&(i % 320)) && frame.rgba[4 * i] < frame.rgba[4 * i + 2]).count();
+            assert_eq!(gone, 0, "pixels of the wall that show through its paint, step {step}");
+        }
     }
 
     /// The sky's light does not get under a roof, by night either, when no sun's shadow says so.

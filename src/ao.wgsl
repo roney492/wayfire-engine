@@ -23,13 +23,10 @@ fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 1.0, 1.0);
 }
 
-// Where the depth picture says this pixel is, from the eye. (From the world's middle, a kilometre off, too little
-// is left of a number for the millimetres between two pixels, and flat walls come out rough.)
+// Where the depth picture says this pixel is, from the eye.
 fn found_at(pixel: vec2f, d: f32, size: vec2f) -> vec3f {
     let ndc = vec2f(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
-    let m = frame.inverse;
-    let eye = vec4f(frame.eye.xyz, 0.0);
-    let found = mat4x4f(m[0] - eye * m[0].w, m[1] - eye * m[1].w, m[2] - eye * m[2].w, m[3] - eye * m[3].w) * vec4f(ndc, d, 1.0);
+    let found = frame.inverse * vec4f(ndc, d, 1.0);
     return found.xyz / found.w;
 }
 

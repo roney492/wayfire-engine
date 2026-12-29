@@ -37,7 +37,7 @@ fn vs_strand(in: In, pull: Pull) -> StrandOut {
     let wide = half * (1.0 + 1.5 * off) * clamp((1.1 - 1.1 * off - out.own.y) * 10.0, 0.0, 1.0);
     let side = cross(way, view);
     out.pos = pos + side / max(length(side), 0.2) * wide * sign(in.uv.x);
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = vec2f(sign(in.uv.x), in.uv.y);
     out.way = way;
 

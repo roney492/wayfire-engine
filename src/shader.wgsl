@@ -6,8 +6,8 @@ struct Lamp {
 }
 
 struct Frame {
-    view_proj: mat4x4f,
-    inverse: mat4x4f,
+    view_proj: mat4x4f,   // of places told from the eye: `on_screen`
+    inverse: mat4x4f,     // and back to them
     light: mat4x4f,       // the sun's view of the square close by
     far_light: mat4x4f,   // and of the wide one
     sun: vec4f,           // direction to the sun; w is seconds since the start
@@ -380,10 +380,17 @@ fn given(in: In, pull: Pull, gives: f32, first: u32, presses: u32) -> In {
     return out;
 }
 
+// Where a place in the world is on the screen. The eye is taken off first: multiplied as it stands, a place a kilometre
+// from the world's middle is a millimetre or two nearer or farther than it is, another way with each step of the camera,
+// and what lies flat on a wall goes in and out of it.
+fn on_screen(p: vec3f) -> vec4f {
+    return frame.view_proj * vec4f(p - frame.eye.xyz, 1.0);
+}
+
 fn stood(in: In) -> Out {
     let world = placed(in);
     var out: Out;
-    out.clip = frame.view_proj * vec4f(world, 1.0);
+    out.clip = on_screen(world);
     out.pos = world;
     out.normal = (mat4x4f(in.m0, in.m1, in.m2, in.m3) * vec4f(in.normal, 0.0)).xyz;
     out.color = in.color * in.tint.rgb;
@@ -1661,7 +1668,7 @@ fn vs_water(in: In) -> Out {
     }
     // what lies on the sand is drawn a little nearer than the sand is
     let nearer = select(0.0, 0.003, in.color.r < 0.1);
-    out.clip = frame.view_proj * vec4f(mix(out.pos, frame.eye.xyz, nearer) + vec3f(0.0, nearer, 0.0), 1.0);
+    out.clip = on_screen(mix(out.pos, frame.eye.xyz, nearer) + vec3f(0.0, nearer, 0.0));
     return out;
 }
 
@@ -1848,7 +1855,7 @@ fn vs_spray(@builtin(vertex_index) i: u32) -> SprayOut {
     let up = normalize(cross(right, at - frame.eye.xyz));
     let size = (0.006 + 0.005 * strong) * (0.4 + 1.2 * hash(seed + vec2f(2.0, 9.0)));
     out.pos = at + (right * corner.x + up * corner.y * 2.0) * size;
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = corner;
     return out;
 }
@@ -1894,7 +1901,7 @@ fn vs_smoke(in: In) -> SmokeOut {
     let up = normalize(cross(right, at - frame.eye.xyz));
     var out: SmokeOut;
     out.pos = at + (right * in.pos.x + up * in.pos.y) * size;
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = in.pos.xy;
     // each turned its own way, so that no two are alike
     let turn = own * 2.0 * PI;
@@ -1916,7 +1923,7 @@ fn flame_sheet(in: In, at: vec3f, size: f32, own: f32) -> SmokeOut {
     out.pos = at + right * in.pos.x * size + up * (in.pos.y * 0.5 + 0.5) * size * (1.7 + 1.4 * heat);
     // a little nearer than it is, so that what burns does not cut it in two
     let near = out.pos + (frame.eye.xyz - out.pos) * min(0.35 * size / far, 0.3);
-    out.clip = frame.view_proj * vec4f(near, 1.0);
+    out.clip = on_screen(near);
     out.across = in.pos.xy;
     out.color = in.color;
     out.flame = vec2f(size, own);
@@ -2008,7 +2015,7 @@ fn strip(tail: vec3f, head: vec3f, corner: vec2f, cover: f32) -> DropOut {
     let side = normalize(cross(head - tail, head - frame.eye.xyz) + vec3f(1e-6, 0.0, 0.0));
     var out: DropOut;
     out.pos = mix(tail, head, corner.y) + side * corner.x * half;
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = corner;
     // one by the lens would be a bar, and the last ones off thin out
     out.cover = cover * 0.0045 / half * smoothstep(0.6, 4.0, far) * smoothstep(RAIN_BOX * 0.5, RAIN_BOX * 0.36, far);
@@ -2106,7 +2113,7 @@ fn vs_flake(@builtin(vertex_index) i: u32) -> DropOut {
     let corner = corner_of(i) * vec2f(1.0, 2.0) - vec2f(0.0, 1.0);
     var out: DropOut;
     out.pos = at + (right * corner.x + up * corner.y) * half;
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = corner;
     out.cover = 0.9 * smoothstep(0.5, 2.5, far) * smoothstep(SNOW_BOX * 0.5, SNOW_BOX * 0.36, far);
     out.flake = 1u;
@@ -2153,7 +2160,7 @@ fn fs_sky(in: SkyOut) -> Targets {
         return plain;
     }
     let far = frame.inverse * vec4f(in.ndc, 1.0, 1.0);
-    let d = normalize(far.xyz / far.w - frame.eye.xyz);
+    let d = normalize(far.xyz / far.w);
     var color = sky_at(d);
     if frame.zenith.w > 0.5 {
         let night = frame.horizon.w;

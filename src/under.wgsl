@@ -98,7 +98,7 @@ fn speck(i: u32, at: vec3f, size: vec2f, strong: f32) -> SpeckOut {
     let right = normalize(cross(at - frame.eye.xyz, vec3f(0.0, 1.0, 0.0)) + vec3f(1e-5, 0.0, 0.0));
     let up = normalize(cross(right, at - frame.eye.xyz));
     out.pos = at + right * corner.x * size.x + up * corner.y * size.y;
-    out.clip = frame.view_proj * vec4f(out.pos, 1.0);
+    out.clip = on_screen(out.pos);
     out.across = corner;
     out.strong = strong;
     return out;

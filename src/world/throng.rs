@@ -444,6 +444,11 @@ impl Throng {
         self.ones.get(i).map(|o| o.doing)
     }
 
+    /// The same, and how far through it, 0 to 1: for a game that takes it out of the crowd to go on with it.
+    pub fn moment(&self, i: usize) -> Option<(usize, f32)> {
+        self.ones.get(i).map(|o| (o.doing, o.phase))
+    }
+
     /// Whether it is laid down from standing.
     pub fn lying(&self, i: usize) -> bool {
         self.ones.get(i).is_some_and(|o| o.tip != Quat::IDENTITY)

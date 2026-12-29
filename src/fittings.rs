@@ -2,6 +2,8 @@
 //! frame with doors in them, and rows of seats. Each gives meshes and what of them is solid, for a game to
 //! put together as it likes (`Mesh::with`) and to stand as a static thing or a batch.
 
+use std::f32::consts::FRAC_PI_2;
+
 use ab_glyph::{Font, OutlineCurve, Point, ScaleFont};
 
 use crate::hud::font;
@@ -121,6 +123,99 @@ impl Mesh {
                 }
             }
         }
+        mesh
+    }
+}
+
+/// The corners of a rectangle with its corners rounded off, seen from above, for `Mesh::slab`: `steps` pieces to
+/// each corner.
+pub fn rounded_rect(size: Vec2, radius: f32, steps: usize) -> Vec<Vec2> {
+    let radius = radius.min(size.min_element() * 0.5);
+    let steps = steps.max(1);
+    let inner = size * 0.5 - Vec2::splat(radius);
+    let corners = [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)];
+    corners.into_iter().enumerate().flat_map(|(k, (x, y))| {
+        (0..=steps).map(move |i| inner * Vec2::new(x, y) + Vec2::from_angle((k as f32 + i as f32 / steps as f32) * FRAC_PI_2) * radius)
+    }).collect()
+}
+
+/// The same for a counter whose front (+Z) is bowed out by `bow` in its middle; its back is straight.
+pub fn bowed(size: Vec2, bow: f32, steps: usize) -> Vec<Vec2> {
+    let steps = steps.max(2);
+    let front = (0..=steps).map(|i| 1.0 - 2.0 * i as f32 / steps as f32).map(|t| Vec2::new(t * size.x, size.y) * 0.5 - Vec2::Y * bow * t * t);
+    [Vec2::new(size.x, -size.y) * 0.5].into_iter().chain(front).chain([-size * 0.5]).collect()
+}
+
+impl Mesh {
+    /// Something as high as it says with an outline of any kind that can be seen all over from its middle: a worktop,
+    /// a plinth, a canopy, a wall that goes round. It stands on y 0. The edges at its top and its foot are rounded by
+    /// `edge`, in `steps`; the corners of the outline that are sharp stay sharp.
+    pub fn slab(outline: &[Vec2], high: f32, edge: f32, steps: usize, color: [f32; 3]) -> Mesh {
+        let mut mesh = Mesh::new(Vec::new(), Vec::new(), None);
+        let n = outline.len();
+        if n < 3 {
+            return mesh;
+        }
+        let turned = (0..n).map(|i| outline[i].perp_dot(outline[(i + 1) % n])).sum::<f32>() < 0.0;
+        let line: Vec<Vec2> = if turned { outline.iter().rev().copied().collect() } else { outline.to_vec() };
+        let out = |i: usize| -(line[(i + 1) % n] - line[i % n]).perp().normalize_or_zero();
+        let edge = edge.clamp(0.0, high * 0.5);
+        // how far in, how high, and how much its light is from the side and from above
+        let rows: Vec<[f32; 4]> = if edge > 0.0 {
+            let steps = steps.max(1);
+            let arc = |k: usize| (k as f32 / steps as f32 * FRAC_PI_2).sin_cos();
+            let foot = (0..=steps).map(|k| arc(k)).map(|(sin, cos)| [edge * (1.0 - sin), edge * (1.0 - cos), sin, -cos]);
+            let head = (0..=steps).rev().map(|k| arc(k)).map(|(sin, cos)| [edge * (1.0 - sin), high - edge * (1.0 - cos), sin, cos]);
+            foot.chain(head).collect()
+        } else {
+            vec![[0.0, 0.0, 1.0, 0.0], [0.0, high, 1.0, 0.0]]
+        };
+        let mut add = |at: Vec2, y: f32, normal: Vec3| {
+            mesh.vertices.push(Vertex { pos: [at.x, y, at.y], normal: normal.to_array(), color, uv: [at.x, at.y] });
+            mesh.vertices.len() as u32 - 1
+        };
+        // at each corner a column of points: two where it is sharp, for the light of either side
+        let mut columns: Vec<[u32; 2]> = Vec::new();
+        for i in 0..n {
+            let (a, b) = (out(i + n - 1), out(i));
+            let inward = (a + b) / (1.0 + a.dot(b)).max(0.2);
+            let sides = if a.dot(b) < 0.8 { vec![a, b] } else { vec![(a + b).normalize_or(a)] };
+            let firsts: Vec<u32> = sides.iter().map(|side| {
+                let all: Vec<u32> = rows.iter().map(|[within, y, flat, up]| add(line[i] - inward * *within, *y, Vec3::new(side.x * flat, *up, side.y * flat))).collect();
+                all[0]
+            }).collect();
+            columns.push([firsts[0], firsts[firsts.len() - 1]]);
+        }
+        let mut indices = Vec::new();
+        for i in 0..n {
+            let (a, b) = (columns[i][1], columns[(i + 1) % n][0]);
+            for r in 0..rows.len() as u32 - 1 {
+                indices.extend([a + r, a + r + 1, b + r + 1, a + r, b + r + 1, b + r]);
+            }
+        }
+        let middle = line.iter().sum::<Vec2>() / n as f32;
+        for (y, up) in [(0.0, -1.0f32), (high, 1.0)] {
+            let hub = add(middle, y, Vec3::Y * up);
+            for i in 0..n {
+                let (a, b) = (out(i + n - 1), out(i));
+                add(line[i] - (a + b) / (1.0 + a.dot(b)).max(0.2) * edge, y, Vec3::Y * up);
+            }
+            for i in 0..n as u32 {
+                let (a, b) = (hub + 1 + i, hub + 1 + (i + 1) % n as u32);
+                indices.extend(if up > 0.0 { [hub, b, a] } else { [hub, a, b] });
+            }
+        }
+        mesh.indices = indices;
+        mesh
+    }
+
+    /// A box with every edge rounded by `radius`, its middle at the origin: for furniture and whatever is seen from
+    /// close by. It has 40 triangles more or less for each of the `steps` that its roundings have.
+    pub fn rounded_box(size: Vec3, radius: f32, steps: usize, color: [f32; 3]) -> Mesh {
+        let radius = radius.min(size.min_element() * 0.5);
+        // (a little less at the top and the foot, or the corners would be drawn in past their own middles)
+        let mut mesh = Mesh::slab(&rounded_rect(Vec2::new(size.x, size.z), radius, steps), size.y, radius * 0.85, steps, color);
+        mesh.vertices.iter_mut().for_each(|v| v.pos[1] -= size.y * 0.5);
         mesh
     }
 }
@@ -260,6 +355,40 @@ mod tests {
 
     fn faces(mesh: &Mesh) -> impl Iterator<Item = [Vec3; 3]> + '_ {
         mesh.indices.chunks(3).map(|t| [0, 1, 2].map(|k| Vec3::from_array(mesh.vertices[t[k] as usize].pos)))
+    }
+
+    #[test]
+    fn what_is_rounded_is_whole_faces_outwards_and_is_as_big_as_it_says() {
+        let size = Vec3::new(1.6, 0.4, 0.8);
+        let bow = bowed(Vec2::new(2.0, 0.9), 0.3, 8);
+        let back: Vec<Vec2> = bow.iter().rev().copied().collect();
+        let all = [
+            (Mesh::rounded_box(size, 0.05, 3, [1.0; 3]), size),
+            (Mesh::slab(&bow, 0.05, 0.02, 2, [1.0; 3]), Vec3::new(2.0, 0.05, 0.9)),
+            (Mesh::slab(&back, 1.0, 0.0, 0, [1.0; 3]), Vec3::new(2.0, 1.0, 0.9)),
+        ];
+        for (mesh, size) in all {
+            let at = |i: u32| Vec3::from_array(mesh.vertices[i as usize].pos);
+            let (low, high) = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos)).fold((Vec3::MAX, Vec3::MIN), |(l, h), p| (l.min(p), h.max(p)));
+            assert!((high - low).distance(size) < 1e-3, "{} for {size}", high - low);
+            // every side of a triangle is that of another the other way round, and all look out
+            let key = |p: Vec3| (p * 4000.0).round().as_ivec3().to_array();
+            let mut sides = std::collections::BTreeMap::new();
+            for t in mesh.indices.chunks_exact(3) {
+                let [a, b, c] = [at(t[0]), at(t[1]), at(t[2])];
+                let face = (b - a).cross(c - a);
+                if face.length() < 1e-8 {
+                    continue;
+                }
+                let light: Vec3 = t.iter().map(|&i| Vec3::from_array(mesh.vertices[i as usize].normal)).sum();
+                assert!(face.normalize().dot(light.normalize()) > 0.5, "{a} {b} {c}");
+                for (p, q) in [(a, b), (b, c), (c, a)] {
+                    *sides.entry((key(p), key(q))).or_insert(0) += 1;
+                    *sides.entry((key(q), key(p))).or_insert(0) -= 1;
+                }
+            }
+            assert!(sides.values().all(|n| *n == 0), "it has a hole");
+        }
     }
 
     #[test]

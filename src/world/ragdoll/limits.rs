@@ -154,6 +154,12 @@ impl World {
         }
     }
 
+    /// Whether `name` is held by or holds another, this step or the last. Hands laid on somebody stay there only
+    /// if nothing moves either body afterwards, so idle movement is left off meanwhile.
+    pub fn arms_round(&self, name: &str) -> bool {
+        self.limits.holds.get(name).is_some_and(|&at| at + 1 >= self.frame)
+    }
+
     pub(in crate::world) fn is_carried(&self, name: &str) -> bool {
         self.limits.carried.get(name) == Some(&self.frame)
     }

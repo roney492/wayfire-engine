@@ -335,9 +335,9 @@ impl Drawn<'_> {
         // (between two sides of them it presses neither way)
         let into = (-faces).try_normalize().filter(|_| faces.length() > 0.3 * all)?;
         let way = long.normalize_or_zero();
-        // (one that points at them presses with its end)
+        // (one that points at them presses with its end; and none is as round there as a capsule)
         let flat = into - way * into.dot(way);
-        let (into, long, from) = if flat.length_squared() > 0.25 { (flat.normalize(), long, it.axis.a) } else { (into, into.any_orthonormal_vector() * 0.01, if way.dot(into) > 0.0 { it.axis.b } else { it.axis.a }) };
+        let (into, long, from) = if flat.length_squared() > 0.25 { (flat.normalize(), long + way * it.radius, it.axis.a - way * it.radius * 0.5) } else { (into, into.any_orthonormal_vector() * 0.01, if way.dot(into) > 0.0 { it.axis.b } else { it.axis.a }) };
         let (ends, wide) = underside(it.skin, from, long, into, it.radius)?;
         let edge = (it.radius + 0.012).clamp(EDGES[0], EDGES[1]);
         // (what is behind it, as their arm over a hand on their side, is not what it presses on)
@@ -576,9 +576,9 @@ mod tests {
         // 1.5 cm into her: she gives all of that, as far as the points looked at tell, and the hand none
         let (her, his) = at(&mut world, 0.165);
         assert!((0.006..0.017).contains(&her) && his == 0.0, "{her} {his}");
-        // so none of it shows through, though the two are in one another (but for the corners of its flat ends)
+        // so none of it shows through, though the two are in one another
         let [deep, shows] = ["ben.in.anna", "ben.through.anna"].map(|asked| world.value(asked).expect("both are drawn"));
-        assert!(deep > 0.012 && shows < 0.007, "{deep} {shows}");
+        assert!(deep > 0.012 && shows < 0.005, "{deep} {shows}");
         // but no deeper than flesh goes: past that it does
         let deepest = (0..8).fold(0.0, |_, _| at(&mut world, 0.12).0);
         assert!((deepest - DEEP).abs() < 0.001, "{deepest}");

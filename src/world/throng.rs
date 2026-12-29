@@ -314,10 +314,15 @@ impl Throng {
     }
 
     /// Where whoever has been lent has got to, so that the traffic still stops for them.
-    pub fn follow(&mut self, i: usize, at: Vec3) {
+    pub fn follow(&mut self, i: usize, at: Vec3, yaw: f32) {
         if let Some(one) = self.ones.get_mut(i).filter(|o| o.lent) {
-            one.at = at;
+            (one.at, one.yaw) = (at, yaw);
         }
+    }
+
+    /// Where one is, which way it faces, and whether the game has it just now; for one that is there or lent.
+    pub fn whereabouts(&self, i: usize) -> Option<(Vec3, f32, bool)> {
+        self.ones[..self.told.shown].get(i).filter(|o| !o.gone).map(|o| (o.at, o.yaw, o.lent))
     }
 
     /// Back into the crowd where the game has left them: from there they walk back to what they were there
@@ -362,6 +367,24 @@ impl Throng {
             && self.builds[one.build].rounds.get(round).is_some()
         {
             one.acting = Some((round, seconds, face.map(flat)));
+        }
+    }
+
+    /// The rounds one who goes about walks and stands with.
+    pub fn gait(&self, i: usize) -> Option<(usize, usize)> {
+        match self.ones.get(i)?.errand {
+            Errand::Go { walk, stand, .. } | Errand::Free { walk, stand, .. } => Some((walk, stand)),
+            Errand::Stay { .. } => None,
+        }
+    }
+
+    /// Walk and stand with these from now on, as one who has taken something up, or put it down.
+    pub fn set_gait(&mut self, i: usize, walking: usize, standing: usize) {
+        if let Some(one) = self.ones.get_mut(i)
+            && [walking, standing].into_iter().all(|r| r < self.builds[one.build].rounds.len())
+            && let Errand::Go { walk, stand, .. } | Errand::Free { walk, stand, .. } = &mut one.errand
+        {
+            (*walk, *stand) = (walking, standing);
         }
     }
 
@@ -926,6 +949,8 @@ mod tests {
         }
         assert!(world.things.iter().any(|t| t.name == "passer0" && t.hidden));
         assert_eq!(throng.borrow().there().count(), 0);
+        throng.borrow_mut().follow(0, feet + Vec3::Z, 1.0);
+        assert_eq!(throng.borrow().whereabouts(0), Some((feet + Vec3::Z, 1.0, true)));
         throng.borrow_mut().give_back(0, feet + Vec3::X, 0.0);
         world.step(&Input::default());
         assert!(world.things.iter().any(|t| t.name == "passer0" && !t.hidden));

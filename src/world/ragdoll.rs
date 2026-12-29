@@ -4,7 +4,8 @@
 //! rigs give their bones: nothing is set up for a character.
 //!
 //! The physics moves no more than `World::ragdolls` of them at once, those nearest the camera; the
-//! rest play a fall, and lie. All of them get up from however they lie by `World::get_up`.
+//! rest play a fall, and lie. All of them get up from however they lie by `World::get_up`, or as somebody
+//! was recorded doing it by `Skin::get_up`.
 
 use super::*;
 use crate::handover::Handover;
@@ -13,6 +14,7 @@ mod awake;
 mod beasts;
 mod held;
 mod limits;
+mod recorded;
 pub(super) use limits::Limits;
 pub use held::Hold;
 
@@ -415,6 +417,8 @@ struct Play {
     /// Metres a second the feet still go along the ground, and the hips up or down.
     slides: Vec3,
     falling: f32,
+    /// Not by stances, but as somebody was recorded.
+    recorded: Option<Box<recorded::Recorded>>,
 }
 
 enum Act {
@@ -760,7 +764,7 @@ impl World {
         };
         let slides = way * flat(velocity).length().min((clear - 1.6).max(0.0) * 3.0);
         let keys = vec![(0.0, doll.poses[0].rotation, doll.turned()), (FALLS, hips, on)];
-        doll.act = Act::Falls(Play { t: 0.0, keys, planted: 0.0, hips: doll.poses[0].translation, feet: [feet; 2], slides, falling: velocity.y });
+        doll.act = Act::Falls(Play { t: 0.0, keys, planted: 0.0, hips: doll.poses[0].translation, feet: [feet; 2], slides, falling: velocity.y, recorded: None });
     }
 
     /// Get up in so many `seconds` from however one lies, whether they fell or the game has them so,
@@ -769,6 +773,11 @@ impl World {
     /// where it stands. The pose the game gives next is come to with no jump. False for one who has no
     /// skeleton, or is getting up as it is.
     pub fn get_up(&mut self, name: &str, to: Option<Vec3>, seconds: f32) -> bool {
+        self.gets_up(name, to, seconds, &[])
+    }
+
+    /// The same, by a recording if there is one and they lie on something.
+    fn gets_up(&mut self, name: &str, to: Option<Vec3>, seconds: f32, moments: &[Vec<Mat4>]) -> bool {
         if self.rising(name).is_some() {
             return false;
         }
@@ -780,6 +789,13 @@ impl World {
             },
         };
         self.disembody(&mut doll);
+        let scale = self.thing_at(name).map_or(1.0, |i| model_of(self, i).x_axis.truncate().length());
+        if let Some((by, end, feet)) = to.is_none().then(|| self.begins(&doll, moments, scale, seconds)).flatten() {
+            let keys = vec![(end, Quat::IDENTITY, Vec::new())];
+            let hips = doll.poses[0].translation;
+            doll.act = Act::Rises(Play { t: 0.0, keys, planted: 0.0, hips, feet, slides: Vec3::ZERO, falling: 0.0, recorded: Some(Box::new(by)) });
+            return self.starts_up(name, doll);
+        }
         let at = doll.lies();
         let (head, front) = (at.rotation * Vec3::Y, at.rotation * Vec3::Z);
         let keys = if doll.build.upright {
@@ -800,7 +816,11 @@ impl World {
         let then = doll.placed(Pose::from_parts(hips, keys[1].1), &keys[1].2);
         let feet = doll.feet(&then);
         let stand = to.or_else(|| self.stands_near(feet.with_y(hips.y))).unwrap_or(feet);
-        doll.act = Act::Rises(Play { t: 0.0, keys, planted, hips, feet: [feet, stand], slides: Vec3::ZERO, falling: 0.0 });
+        doll.act = Act::Rises(Play { t: 0.0, keys, planted, hips, feet: [feet, stand], slides: Vec3::ZERO, falling: 0.0, recorded: None });
+        self.starts_up(name, doll)
+    }
+
+    fn starts_up(&mut self, name: &str, doll: Doll) -> bool {
         if let Some(w) = self.walkers.iter_mut().find(|w| w.name == name) {
             (w.tumble, w.velocity) = (None, Vec3::ZERO);
         }
@@ -1049,6 +1069,11 @@ impl World {
     fn plays(&mut self, doll: &mut Doll) {
         let rises = matches!(doll.act, Act::Rises(_));
         let (Act::Falls(mut play) | Act::Rises(mut play)) = std::mem::replace(&mut doll.act, Act::Lies) else { return };
+        if play.recorded.is_some() {
+            self.plays_recorded(doll, &mut play);
+            doll.act = Act::Rises(play);
+            return;
+        }
         play.t += DT;
         let next = play.keys.iter().position(|k| k.0 >= play.t).unwrap_or(play.keys.len() - 1).max(1);
         let ((from, turn, on), (to, turn_to, on_to)) = (&play.keys[next - 1], &play.keys[next]);
@@ -1210,7 +1235,8 @@ impl World {
     }
 
     /// What a script reads of one who is limp: `ragdoll` (1 by the physics, 2 a fall that is played, 3
-    /// getting up, 4 on their feet and giving to a blow), `still` (seconds at rest), `strained` (the most a joint is past what it turns, in
+    /// getting up, 4 on their feet and giving to a blow), `still` (seconds at rest), `bears` (how
+    /// many hands are on the ground with their weight on them as they get up by a recording), `strained` (the most a joint is past what it turns, in
     /// degrees), `apart` (the most one has come out of itself, in metres), `asked` (the most degrees a
     /// pose the game has given them so far was past what a body does, which is not how it is drawn).
     pub(super) fn limp_value(&self, name: &str, of: &str) -> Option<f32> {
@@ -1222,6 +1248,10 @@ impl World {
                 Act::Rises(_) => 3.0,
                 Act::Eases { .. } => 0.0,
                 Act::Gives(_) => 4.0,
+            })),
+            "bears" => Some(doll.map_or(0.0, |d| match &d.act {
+                Act::Rises(Play { recorded: Some(by), .. }) => by.bears as f32,
+                _ => 0.0,
             })),
             "lain" => Some(doll.filter(|d| d.off_feet()).map_or(0.0, |d| d.now.still)),
             "asked" => Some(self.limits.asked(name)),

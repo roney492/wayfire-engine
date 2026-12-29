@@ -3704,7 +3704,7 @@ impl World {
                 let body = &self.physics.bodies[self.things[found?].body];
                 return Some((*body.rotation() * Vec3::Y).angle_between(Vec3::Y).to_degrees());
             }
-            "ragdoll" | "lain" | "strained" | "apart" | "asked" => return found.and_then(|_| self.limp_value(thing, axis)),
+            "ragdoll" | "bears" | "lain" | "strained" | "apart" | "asked" => return found.and_then(|_| self.limp_value(thing, axis)),
             "grounded" => return self.walker(thing).map(|w| w.grounded as u8 as f32),
             "facing" => return self.walker(thing).map(|w| degrees(w.facing)),
             "passing" => return self.walker(thing).map(|w| self.passing(&w.name).map_or(0.0, |p| p.how as u8 as f32 + 1.0)),

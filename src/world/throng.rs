@@ -44,10 +44,42 @@ const RUNS: f32 = 2.2;
 /// One way of moving, or of being still, that goes round and round.
 pub struct Cycle {
     /// The bones as `World::set_bones` takes them, evenly spread over the time it takes.
-    frames: Vec<Vec<Mat4>>,
+    frames: Frames,
     pub(super) seconds: f32,
     /// Metres it takes them over the ground each time round, 0 for one who stays.
     pub(super) far: f32,
+}
+
+/// Poses held small, for a crowd of many bodies has thousands: the three ways of every bone in shares of the longest
+/// of them, a tenth of a millimetre fine on a person, and where it is as it was. Half of what the matrices take.
+#[derive(Default)]
+struct Frames {
+    /// Bones to a pose.
+    bones: usize,
+    most: f32,
+    held: Vec<([[i16; 3]; 3], [f32; 3])>,
+}
+
+impl Frames {
+    fn of(poses: &[Vec<Mat4>]) -> Frames {
+        let ways = |m: &Mat4| [m.x_axis, m.y_axis, m.z_axis].map(|c| c.truncate());
+        let most = poses.iter().flatten().flat_map(ways).map(|c| c.abs().max_element()).fold(1e-9, f32::max);
+        let small = |c: Vec3| (c / most * i16::MAX as f32).round().to_array().map(|v| v as i16);
+        let held = poses.iter().flatten().map(|m| (ways(m).map(small), m.w_axis.truncate().to_array())).collect();
+        Frames { bones: poses.first().map_or(0, Vec::len), most, held }
+    }
+
+    fn len(&self) -> usize {
+        self.held.len() / self.bones.max(1)
+    }
+
+    fn pose(&self, k: usize) -> impl Iterator<Item = Mat4> {
+        let share = self.most / i16::MAX as f32;
+        self.held[k * self.bones..(k + 1) * self.bones].iter().map(move |(ways, at)| {
+            let [x, y, z] = ways.map(|w| (Vec3::from_array(w.map(f32::from)) * share).extend(0.0));
+            Mat4::from_cols(x, y, z, Vec3::from_array(*at).extend(1.0))
+        })
+    }
 }
 
 /// A body that many of them share, with all that it can do.
@@ -89,7 +121,7 @@ impl Passer {
         }
         let mut moves = moves.to_vec();
         skin.keep_round_off_itself(&mut moves);
-        let frames = moves
+        let frames: Vec<Vec<Mat4>> = moves
             .into_iter()
             .map(|moves| {
                 let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * skin.by).collect();
@@ -103,15 +135,15 @@ impl Passer {
         if self.rig.is_none() {
             self.rig = crate::life::Rig::of(&skin.bones, self.off);
         }
-        self.rounds.push(Cycle { frames, seconds: seconds.max(0.01), far });
+        self.rounds.push(Cycle { frames: Frames::of(&frames), seconds: seconds.max(0.01), far });
         self.rounds.len() - 1
     }
 
     /// So far through a round, 0 to 1, which begins again at its end.
     pub(super) fn posed(&self, round: usize, phase: f32) -> Vec<Mat4> {
-        let Some(frames) = self.rounds.get(round).map(|r| &r.frames).filter(|f| !f.is_empty()) else { return Vec::new() };
+        let Some(frames) = self.rounds.get(round).map(|r| &r.frames).filter(|f| f.len() > 0) else { return Vec::new() };
         let x = phase.rem_euclid(1.0) * frames.len() as f32;
-        between(&frames[x as usize % frames.len()], &frames[(x as usize + 1) % frames.len()], x.fract())
+        frames.pose(x as usize % frames.len()).zip(frames.pose((x as usize + 1) % frames.len())).map(|(a, b)| a + (b - a) * x.fract()).collect()
     }
 
     /// The same for one gone through once, from its first pose to its last.
@@ -122,7 +154,7 @@ impl Passer {
 
     /// The first pose of a round, for one that stays in it.
     pub(super) fn still(&self, round: usize) -> Vec<Mat4> {
-        self.rounds.get(round).and_then(|r| r.frames.first()).cloned().unwrap_or_default()
+        self.rounds.get(round).filter(|r| r.frames.len() > 0).map_or_else(Vec::new, |r| r.frames.pose(0).collect())
     }
 }
 
@@ -862,8 +894,8 @@ impl One {
         let Some(round) = build.rounds.get(self.doing) else { return };
         // it begins where that is most like how they are, as a walk does with one foot by the other
         if self.come == 0.0 {
-            let apart = |frame: &Vec<Mat4>| -> f32 { frame.iter().zip(&self.last).map(|(a, b)| (a.y_axis - b.y_axis).length_squared() + (a.w_axis - b.w_axis).length_squared()).sum() };
-            if let Some(k) = (0..round.frames.len()).min_by(|&a, &b| apart(&round.frames[a]).total_cmp(&apart(&round.frames[b]))).filter(|_| !self.last.is_empty()) {
+            let apart = |k: usize| -> f32 { round.frames.pose(k).zip(&self.last).map(|(a, b)| (a.y_axis - b.y_axis).length_squared() + (a.w_axis - b.w_axis).length_squared()).sum() };
+            if let Some(k) = (0..round.frames.len()).min_by(|&a, &b| apart(a).total_cmp(&apart(b))).filter(|_| !self.last.is_empty()) {
                 self.phase = k as f32 / round.frames.len() as f32;
             }
             self.was.clone_from(&self.last);
@@ -871,7 +903,7 @@ impl One {
         // as far through a stride as the ground they have gone over
         self.phase = (self.phase + if round.far > 0.0 { self.speed * dt / round.far } else { dt / round.seconds }).fract();
         // (what is between two frames is not seen from further off)
-        let mut bones = if far < PACES[1].0 { build.posed(self.doing, self.phase) } else { round.frames[(self.phase * round.frames.len() as f32) as usize % round.frames.len()].clone() };
+        let mut bones = if far < PACES[1].0 { build.posed(self.doing, self.phase) } else { round.frames.pose((self.phase * round.frames.len() as f32) as usize % round.frames.len().max(1)).collect() };
         if self.come < 1.0 && self.was.len() == bones.len() {
             self.come = (self.come + dt / EASE).min(1.0);
             bones = between(&self.was, &bones, self.come * self.come * (3.0 - 2.0 * self.come));
@@ -1092,15 +1124,28 @@ mod tests {
             world.skins_in("anna", "anna").first().map_or(0.0, |s| s.depth)
         };
         assert!(deep(pose(0.03)) > 0.03, "this pose is in it");
-        for frame in build.rounds.iter().flat_map(|r| &r.frames) {
-            let deep = deep(frame.clone());
+        for frame in build.rounds.iter().flat_map(|r| (0..r.frames.len()).map(|k| r.frames.pose(k).collect())) {
+            let deep = deep(frame);
             assert!(deep < 0.015, "{deep}");
         }
         // and what goes round has no jump in it, its end to its beginning neither
         let round = &build.rounds[1].frames;
-        let hand = |k: usize| skin.joint(&round[k % 24], bone("LeftHand"));
+        let hand = |k: usize| skin.joint(&round.pose(k % 24).collect::<Vec<_>>(), bone("LeftHand"));
         let quickest = (0..24).map(|k| hand(k).distance(hand(k + 1))).fold(0.0, f32::max);
         assert!(quickest < 0.08, "{quickest} m from one frame to the next");
+    }
+
+    #[test]
+    fn poses_held_small_are_the_poses_they_were() {
+        let bone = |k: usize, j: usize| Mat4::from_scale_rotation_translation(Vec3::splat(0.97), Quat::from_euler(rapier3d::glamx::EulerRot::XYZ, k as f32 * 0.3, j as f32 * 0.2, 1.0), Vec3::new(j as f32 * 0.1, k as f32, -0.4));
+        let poses: Vec<Vec<Mat4>> = (0..5).map(|k| (0..65).map(|j| bone(k, j)).collect()).collect();
+        let held = Frames::of(&poses);
+        assert_eq!((held.len(), held.pose(4).count()), (5, 65));
+        let far = Vec3::new(0.6, 1.8, 0.3);
+        let off = (0..5).flat_map(|k| held.pose(k).zip(&poses[k]).map(|(a, b)| a.transform_point3(far).distance(b.transform_point3(far))).collect::<Vec<_>>()).fold(0.0, f32::max);
+        assert!(off < 1e-4, "{off} m");
+        assert!(size_of_val(&held.held[0]) <= size_of::<Mat4>() / 2);
+        assert_eq!(Frames::of(&[]).len(), 0);
     }
 
     #[test]

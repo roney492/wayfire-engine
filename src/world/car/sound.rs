@@ -4,10 +4,9 @@
 //! replaces with a recording.
 
 use std::f32::consts::TAU;
-use std::sync::Arc;
 
 use super::*;
-use crate::sound::RATE;
+use crate::sound::{RATE, Samples, held_small};
 
 /// The revs the motor is made at; it is played faster or slower for others.
 pub(crate) const REVS: f32 = 1500.0;
@@ -238,7 +237,7 @@ pub(crate) fn starter() -> Vec<f32> {
 const BIKE: &str = "bike_";
 
 /// Every sound a car or a bike makes, made once and shared by all of them.
-pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
+pub(crate) fn all() -> Vec<(String, Samples)> {
     let mut all = vec![
         ("motor".into(), motor(false, false)),
         ("pull".into(), motor(true, false)),
@@ -258,7 +257,7 @@ pub(crate) fn all() -> Vec<(String, Arc<[f32]>)> {
         ("shut".into(), slam()),
     ];
     all.extend(SURFACES.iter().map(|s| (format!("tyres_{s}"), tyres(s))));
-    all.into_iter().map(|(name, sound): (String, Vec<f32>)| (name, sound.into())).collect()
+    all.into_iter().map(|(name, sound): (String, Vec<f32>)| (name, held_small(&sound))).collect()
 }
 
 impl World {
@@ -271,8 +270,8 @@ impl World {
         for (what, sound) in &all {
             let own = all.iter().any(|(other, _)| other.strip_prefix(BIKE) == Some(what));
             match what.strip_prefix(BIKE) {
-                Some(what) if two => self.add_synth(&format!("{car}.{what}"), sound.clone()),
-                None if !(two && own) => self.add_synth(&format!("{car}.{what}"), sound.clone()),
+                Some(what) if two => self.add_made(&format!("{car}.{what}"), sound.clone()),
+                None if !(two && own) => self.add_made(&format!("{car}.{what}"), sound.clone()),
                 _ => {}
             }
         }
@@ -376,7 +375,7 @@ mod tests {
 
     #[test]
     fn every_sound_of_a_car_can_be_heard_and_no_two_surfaces_alike() {
-        let all = all();
+        let all: Vec<(String, Vec<f32>)> = all().into_iter().map(|(name, s)| (name, s.iter().map(|&v| v as f32 / i16::MAX as f32).collect())).collect();
         assert_eq!(all.len(), 16 + SURFACES.len());
         for (name, sound) in &all {
             let loud = sound.iter().fold(0.0f32, |m, v| m.max(v.abs()));

@@ -48,14 +48,28 @@ impl Road {
     }
 }
 
+/// Metres up to 16 either way, half a millimetre fine: a map has millions of them.
+#[derive(Clone, Copy)]
+struct Metres(i16);
+
+impl Metres {
+    fn of(v: f32) -> Metres {
+        Metres((v * 2000.0).round() as i16)
+    }
+
+    fn get(self) -> f32 {
+        self.0 as f32 / 2000.0
+    }
+}
+
 /// What the roads have done to a terrain.
 #[derive(Default)]
 pub(crate) struct Roads {
     /// A map of squares a metre each, `side` by `side`, row by row along z: how far each is outside
     /// the nearest road's edge (up to 8 m), how far from its middle, and what it is made of.
     pub(crate) side: usize,
-    edge: Vec<f32>,
-    middle: Vec<f32>,
+    edge: Vec<Metres>,
+    middle: Vec<Metres>,
     gravel: Vec<bool>,
     /// Grid points of the ground that a road has levelled, which later ones leave be.
     pub(super) level: Vec<bool>,
@@ -359,7 +373,7 @@ impl Terrain {
         if self.roads.side == 0 {
             let side = self.map_side();
             let roads = &mut self.roads;
-            (roads.side, roads.edge, roads.middle, roads.gravel) = (side, vec![8.0; side * side], vec![8.0; side * side], vec![false; side * side]);
+            (roads.side, roads.edge, roads.middle, roads.gravel) = (side, vec![Metres::of(8.0); side * side], vec![Metres::of(8.0); side * side], vec![false; side * side]);
         }
         let (side, half) = (self.roads.side as isize, road.width * 0.5);
         let origin = -(side as f32) * 0.5;
@@ -373,8 +387,8 @@ impl Terrain {
                     let along = ((p - pair[0]).dot(way) / way.length_squared().max(1e-6)).clamp(0.0, 1.0);
                     let d = p.distance(pair[0] + way * along);
                     let k = (z * side + x) as usize;
-                    if d - half < self.roads.edge[k] {
-                        (self.roads.edge[k], self.roads.middle[k], self.roads.gravel[k]) = (d - half, d, road.gravel);
+                    if d - half < self.roads.edge[k].get() {
+                        (self.roads.edge[k], self.roads.middle[k], self.roads.gravel[k]) = (Metres::of(d - half), Metres::of(d), road.gravel);
                     }
                 }
             }
@@ -390,7 +404,7 @@ impl Terrain {
 
     /// Whether `x`, `z` is on a road or within `margin` metres (up to 2) of its edge.
     pub fn road_near(&self, x: f32, z: f32, margin: f32) -> bool {
-        self.square(x, z).is_some_and(|k| self.roads.edge[k] < margin)
+        self.square(x, z).is_some_and(|k| self.roads.edge[k].get() < margin)
     }
 
     /// How far a point is outside the edge of the nearest road (below 0 on it), smooth from one
@@ -398,7 +412,7 @@ impl Terrain {
     pub(super) fn road_off(&self, x: f32, z: f32) -> Option<(f32, bool)> {
         let at = self.square(x, z)?;
         let (u, v) = ((x - 0.5).floor(), (z - 0.5).floor());
-        let edge = |i: f32, j: f32| self.square(u + i + 0.5, v + j + 0.5).map_or(8.0, |k| self.roads.edge[k]);
+        let edge = |i: f32, j: f32| self.square(u + i + 0.5, v + j + 0.5).map_or(8.0, |k| self.roads.edge[k].get());
         let (a, b) = (x - 0.5 - u, z - 0.5 - v);
         let row = |j: f32| edge(0.0, j) * (1.0 - a) + edge(1.0, j) * a;
         let off = row(0.0) * (1.0 - b) + row(1.0) * b;
@@ -407,7 +421,7 @@ impl Terrain {
 
     /// On a road: whether it is a gravel one.
     pub(crate) fn road_under(&self, x: f32, z: f32) -> Option<bool> {
-        self.square(x, z).filter(|&k| self.roads.edge[k] < 0.2).map(|k| self.roads.gravel[k])
+        self.square(x, z).filter(|&k| self.roads.edge[k].get() < 0.2).map(|k| self.roads.gravel[k])
     }
 
     /// The road map as a picture for the ground to be painted from: red is how much is road, green
@@ -421,9 +435,9 @@ impl Terrain {
             // (blue up to 0.45 is how far it is worn bare, and over it chippings)
             let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             let worn = self.worn_square(k);
-            let Some(&edge) = self.roads.edge.get(k) else { return image::Rgba([0, 255, byte(worn * 0.45), sand]) };
+            let Some(edge) = self.roads.edge.get(k).map(|e| e.get()) else { return image::Rgba([0, 255, byte(worn * 0.45), sand]) };
             let chippings = self.roads.gravel[k] && (edge < 1.5 || self.worn.is_empty());
-            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k] / 8.0), if chippings { 255 } else { byte(worn * 0.45) }, sand])
+            image::Rgba([byte(0.5 - edge), byte(self.roads.middle[k].get() / 8.0), if chippings { 255 } else { byte(worn * 0.45) }, sand])
         })
     }
 
@@ -431,7 +445,7 @@ impl Terrain {
     /// said.
     fn worn_square(&self, k: usize) -> f32 {
         let Some(&worn) = self.worn.get(k) else { return 0.0 };
-        let shoulder = self.roads.edge.get(k).map_or(0.0, |edge| 1.0 - (edge - 0.2) / 1.8);
+        let shoulder = self.roads.edge.get(k).map_or(0.0, |edge| 1.0 - (edge.get() - 0.2) / 1.8);
         (worn as f32 / 255.0).max(shoulder.clamp(0.0, 1.0))
     }
 

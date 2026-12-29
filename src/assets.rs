@@ -234,7 +234,7 @@ pub(crate) fn material_of(
     let cut_out = material.alpha_mode() == gltf::material::AlphaMode::Mask;
     let pbr = material.pbr_metallic_roughness();
     let color = pbr.base_color_texture().and_then(|t| later(path, buffers, t.texture(), cut_out, most));
-    let shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false, if body { TEXTURE_LIMIT / 2 } else { TEXTURE_LIMIT }));
+    let shine_map = pbr.metallic_roughness_texture().and_then(|t| later(path, buffers, t.texture(), false, TEXTURE_LIMIT / 2));
     let surface = surface_of(material, shine_map.is_some());
     if color.is_none() && surface.is_none() {
         return None;

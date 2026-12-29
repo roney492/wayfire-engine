@@ -201,7 +201,7 @@ pub(crate) struct Cars {
     /// Who had to be put out of a car's way in the last step.
     brushed: BTreeSet<String>,
     /// Every sound a car makes, by what it is of.
-    sounds: Vec<(String, std::sync::Arc<[f32]>)>,
+    sounds: Vec<(String, crate::sound::Samples)>,
     /// The smoke in the air, and whether there has been any.
     smoke: Vec<damage::Puff>,
     /// Who came off a bike in the last step.

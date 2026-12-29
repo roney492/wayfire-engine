@@ -75,10 +75,17 @@ impl Sounds {
     }
 }
 
+/// A made sound as it is held, in the 16 bits a recording has: half of what it is made in.
+pub(crate) type Samples = Arc<[i16]>;
+
+pub(crate) fn held_small(samples: &[f32]) -> Samples {
+    samples.iter().map(|v| (v.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16).collect()
+}
+
 pub(crate) struct Sound {
     files: Vec<PathBuf>,
     /// One the engine made, in place of files.
-    made: Option<Arc<[f32]>>,
+    made: Option<Samples>,
     pub(crate) played: usize,
     /// The file played last.
     last: Option<usize>,
@@ -139,7 +146,12 @@ impl World {
     /// Name a sound made by the game or the engine rather than recorded: mono samples of -1 to 1 at
     /// 44100 a second. It is played and looped as any other, and `set_pitch` bends its loop.
     pub fn add_synth(&mut self, name: &str, samples: impl Into<Arc<[f32]>>) {
-        let made = Some(samples.into());
+        self.add_made(name, held_small(&samples.into()));
+    }
+
+    /// The same of one that several names share.
+    pub(crate) fn add_made(&mut self, name: &str, samples: Samples) {
+        let made = Some(samples);
         self.sounds.known.insert(name.into(), Sound { files: Vec::new(), made, played: 0, last: None, group: Group::Effects });
     }
 
@@ -274,7 +286,7 @@ fn round_and_round(files: &[PathBuf]) -> impl Source + Send + use<> {
 
 /// A made sound as it is played: once, or round and round, at a pitch that may change as it goes.
 struct Made {
-    samples: Arc<[f32]>,
+    samples: Samples,
     at: f64,
     pitch: Arc<AtomicU32>,
     round: bool,
@@ -288,8 +300,9 @@ impl Iterator for Made {
         if i >= n {
             return None;
         }
-        let next = if i + 1 < n { self.samples[i + 1] } else if self.round { self.samples[0] } else { 0.0 };
-        let value = self.samples[i] + (next - self.samples[i]) * self.at.fract() as f32;
+        let sample = |i: usize| self.samples[i] as f32 / i16::MAX as f32;
+        let next = if i + 1 < n { sample(i + 1) } else if self.round { sample(0) } else { 0.0 };
+        let value = sample(i) + (next - sample(i)) * self.at.fract() as f32;
         self.at += f32::from_bits(self.pitch.load(Relaxed)) as f64;
         if self.round {
             self.at %= n as f64;
@@ -435,7 +448,7 @@ mod tests {
 
     #[test]
     fn a_made_sound_goes_round_and_its_pitch_bends_it() {
-        let wave: Arc<[f32]> = (0..441).map(|i| (i as f32 / 441.0 * std::f32::consts::TAU).sin()).collect();
+        let wave = held_small(&(0..441).map(|i| (i as f32 / 441.0 * std::f32::consts::TAU).sin()).collect::<Vec<_>>());
         // how many times it rises through nothing in a tenth of a second
         let rises = |pitch: f32, round: bool| {
             let samples: Vec<f32> = Made { samples: wave.clone(), at: 0.0, pitch: shared(pitch), round }.take(4410).collect();

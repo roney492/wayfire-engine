@@ -1,5 +1,5 @@
 //! The shapes of scenery stowed small: the vertices and indices of a mesh that no thing is drawn with, packed
-//! by meshopt's codecs with nothing lost, and unpacked for whoever asks. A town is mostly such meshes, drawn by
+//! by meshopt's codecs, places to a quarter of a millimetre, and unpacked for whoever asks. A town is mostly such meshes, drawn by
 //! batches, and many are seldom near enough to be drawn at all.
 
 use std::cell::OnceCell;
@@ -29,6 +29,12 @@ pub(crate) struct Stowed {
 
 impl Stowed {
     fn new(vertices: &[Vertex], indices: &[u32]) -> Option<Stowed> {
+        // (the last bits of a number are noise to the codec, and finer than anybody sees)
+        let to = |v: f32, fine: f32| (v * fine).round() / fine;
+        let vertices: Vec<Vertex> = (vertices.iter())
+            .map(|v| Vertex { pos: v.pos.map(|p| to(p, 4096.0)), normal: v.normal.map(|n| to(n, 1024.0)), color: v.color.map(|c| to(c, 1024.0)), uv: v.uv.map(|t| to(t, 8192.0)) })
+            .collect();
+        let vertices = &vertices[..];
         let (mut low, mut high, mut reach) = (Vec3::MAX, Vec3::MIN, 0.0f32);
         for v in vertices {
             let at = Vec3::from_array(v.pos);
@@ -175,7 +181,11 @@ mod tests {
         assert!(head.vertices.is_empty() && head.stowed.as_ref().is_some_and(|s| s.held() < vertices.len() / 2 && s.index_count == indices.len()));
         assert!(world.meshes.head(drawn).stowed.is_none(), "too small to be worth it");
         let back = world.meshes.passing(stowed).expect("stowed");
-        assert_eq!((bytemuck::cast_slice::<_, u8>(&back.vertices), &back.indices), (&vertices[..], &indices));
+        assert_eq!(back.indices, indices);
+        let was: &[[f32; size_of::<crate::Vertex>() / 4]] = bytemuck::cast_slice(&vertices);
+        let now: &[[f32; size_of::<crate::Vertex>() / 4]] = bytemuck::cast_slice(&back.vertices);
+        assert_eq!(was.len(), now.len());
+        assert!(was.as_flattened().iter().zip(now.as_flattened()).all(|(a, b)| (a - b).abs() < 6e-4), "no more than half a millimetre off");
         assert_eq!(world.mesh(stowed).indices, indices);
         world.set_vertices(stowed, back.vertices);
         assert!(world.mistakes.is_empty() && world.meshes.head(stowed).stowed.is_none() && world.meshes.head(stowed).indices == indices);

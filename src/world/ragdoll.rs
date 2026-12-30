@@ -836,6 +836,20 @@ impl World {
         })
     }
 
+    /// How far one who is getting up has come from how they lay to what is done for that, 0 to 1, and the middle of them.
+    pub(crate) fn stirs_to_rise(&self, name: &str) -> Option<(f32, Vec3)> {
+        let doll = self.dolls.iter().find(|d| d.name == name)?;
+        let Act::Rises(play) = &doll.act else { return None };
+        Some((awake::smooth(0.0, 0.3, play.t), doll.poses[0].translation))
+    }
+
+    /// How high the ground is under a point that may be a little in it; none for one that is in a wall.
+    pub(crate) fn ground_at(&self, p: Vec3) -> Option<f32> {
+        // (looked for from so far over it, or nearer where that is in something, as what it is under)
+        let from = |up: f32| Some(self.lying_on(p + Vec3::Y * (up - 0.4)).0.y).filter(|&high| high < p.y + up - 0.001);
+        [0.4, 0.2, 0.1, 0.05].into_iter().find_map(from)
+    }
+
     /// How one who is limp is getting on.
     pub(super) fn limp(&self, name: &str) -> Option<Tumble> {
         self.dolls.iter().find(|d| d.name == name && d.off_feet()).map(|d| d.now)

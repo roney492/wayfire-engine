@@ -3669,7 +3669,7 @@ impl World {
     /// (degrees), `door.swung` (degrees from shut), `door.there` (0 once removed), `heard.knock` (times played), `wind` (how hard it blows on plants, 0 to 1), `loop.wind`
     /// (volume now), `ragdolls` (how many the physics moves limb by limb) and `anna.ragdoll` (see `limp_value`), `anna.seen` (1 where the side whose view is drawn sees her), `camera.yaw`, `camera.pitch` (degrees), `paused`, `fullscreen`, `splashes` (in water),
     /// `bubbles` (bursts of them made), `camera.depth` (metres the camera is under water), `anna.under` (1 with her mouth under), `anna.depth` (of water over her feet),
-    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `anna.through.ben` (what is left of that once both have given) and `anna.pressed` (metres, where that is deepest, see soft.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
+    /// `anna.trunk_in` (metres her head or trunk is in a wall), `anna.in.ben`, `anna.Hand.in.ben` and `anna.Hand.off.ben` (metres one skin is in or off another, see skins.rs), `anna.LeftHand.in.ground` (metres that part of it is in what is under it), `anna.through.ben` (what is left of that once both have given) and `anna.pressed` (metres, where that is deepest, see soft.rs), `walls.relief` (degrees the relief on a thing or batch leans) ...
     pub(crate) fn value(&self, name: &str) -> Option<f32> {
         let timed = || self.timed.iter().find(|t| t.0 == name).map(|t| t.1);
         self.engine_value(name).or_else(timed).or_else(|| self.reports.get(name).copied())

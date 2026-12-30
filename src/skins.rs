@@ -297,7 +297,7 @@ impl World {
         bent(&self.meshes[self.things[i].mesh], vertices, model_of(self, i), &self.things[i].bones)
     }
 
-    /// `anna.in.ben`, `anna.Hand.in.ben`, `anna.Hand.off.ben`: what comes after the first point.
+    /// `anna.in.ben`, `anna.Hand.in.ben`, `anna.Hand.off.ben`, `anna.Hand.in.ground`: what comes after the first point.
     pub(crate) fn skins_value(&self, one: &str, asked: &str) -> Option<f32> {
         let words: Vec<&str> = asked.split('.').collect();
         let (part, how, other) = match words[..] {
@@ -306,6 +306,11 @@ impl World {
             _ => return None,
         };
         match how {
+            "in" if other == "ground" => {
+                let drawn = Drawn::of(self, one, "", false)?;
+                let mine = drawn.at.iter().zip(&drawn.parts).filter(|&(_, &k)| drawn.names[k].contains(part));
+                Some(mine.filter_map(|(&p, _)| Some(self.ground_at(p)? - p.y)).fold(0.0, f32::max))
+            }
             "in" | "through" => {
                 Drawn::of(self, one, "", false).and(Drawn::of(self, other, "", false))?;
                 Some(self.skins_sunk(one, other, how == "through").iter().filter(|s| s.part.contains(part)).map(|s| s.depth).fold(0.0, f32::max))

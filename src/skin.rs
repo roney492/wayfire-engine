@@ -407,7 +407,67 @@ impl Skin {
     pub fn limp(&self, world: &World, name: &str) -> Option<(Mat4, Vec<Mat4>)> {
         let back = self.by.inverse();
         let (at, moves) = world.limbs_of(name)?;
-        Some((at, moves.into_iter().map(|m| m * back).collect()))
+        let mut moves: Vec<Mat4> = moves.into_iter().map(|m| m * back).collect();
+        if world.rising(name).is_some() {
+            self.settle_wrists(&mut moves, true);
+            self.keep_hands_out(world, name, at, &mut moves);
+        }
+        Some((at, moves))
+    }
+
+    /// The hands of one who is getting up out of what they get up from, by their skin as it is drawn: lifted by as much
+    /// as they are in it, their arms with them. A palm is put flat on the ground, but a wrist does not bend that far
+    /// under a steep forearm, and then it is the fingers that go in. `limp` gives them so already; a game that lays
+    /// something over that asks for it again, last.
+    pub fn keep_hands_out(&self, world: &World, name: &str, at: Mat4, moves: &mut [Mat4]) {
+        let Some((share, middle)) = world.stirs_to_rise(name) else { return };
+        let back = at.inverse();
+        // (in a wall there is no telling: as high as it is just out of that, on their side of it)
+        let beside = |p: Vec3, by: f32| p + (middle - p).with_y(0.0).clamp_length_max(by);
+        let deep = |p: Vec3| [0.0, 0.05, 0.1, 0.2, 0.3].into_iter().find_map(|by| world.ground_at(beside(p, by))).map_or(0.0, |high| high - p.y);
+        for side in 0..2 {
+            let Some(HandBones { upper, fore, hand, .. }) = self.hand_bones(side) else { continue };
+            // the skin of it, by the bone that has the most of each point
+            let most = |(by, w): &Pull| by[(1..4).fold(0, |a, k| if w[k] > w[a] { k } else { a })];
+            let skin: Vec<(usize, Vec3, &Pull)> = self.rest.iter().zip(&self.pulls).map(|(v, pull)| (most(pull), Vec3::from_array(v.pos), pull)).filter(|p| self.hangs(p.0, hand)).collect();
+            // (they may have lain with it a little in: out of that no sooner than they stir, or the arm would leap)
+            let mut left = None;
+            // (again, for a shoulder that does not turn as far as that asks)
+            for _ in 0..3 {
+                // the lowest of each part of it: the ground need not be level under a hand
+                let mut lows: Vec<Option<Vec3>> = vec![None; self.bones.len()];
+                for &(bone, p, (by, w)) in &skin {
+                    let p = at.transform_point3((0..4).map(|k| moves[by[k]].transform_point3(p) * w[k]).sum());
+                    let low = &mut lows[bone];
+                    *low = low.filter(|l| l.y < p.y).or(Some(p));
+                }
+                // (what is further in is by the edge of something, and not on it)
+                let deep = lows.into_iter().flatten().map(deep).filter(|&deep| deep < 0.2).fold(0.0, f32::max);
+                let deep = deep - *left.get_or_insert(deep * (1.0 - share));
+                if deep < 0.001 {
+                    break;
+                }
+                // an arm that lies along the ground all but straight is swung up as it is, or its elbow would leap,
+                // and any other bends, its hand straight up; the hand stays turned as it is, or its fingers would go in
+                // as its wrist comes out
+                let [from, elbow, wrist] = [upper, fore, hand].map(|i| self.joint(moves, i));
+                let along = at.transform_vector3(wrist - from);
+                let (out, straight) = (along.with_y(0.0).length(), from.distance(wrist) / (from.distance(elbow) + elbow.distance(wrist)));
+                let lies = ((out / along.length().max(0.01) - 0.3) / 0.4).clamp(0.0, 1.0) * ((straight - 0.9) / 0.08).clamp(0.0, 1.0);
+                if lies > 0.0 {
+                    let about = back.transform_vector3(along.cross(Vec3::Y)).normalize_or(Vec3::X);
+                    let held = Quat::from_mat4(&moves[hand]);
+                    self.swing(moves, upper, Quat::from_axis_angle(about, lies * deep / out));
+                    let turned = Quat::from_mat4(&moves[hand]);
+                    self.swing(moves, hand, held * turned.inverse());
+                }
+                let [from, elbow, wrist] = [upper, fore, hand].map(|i| self.joint(moves, i));
+                let up = back.transform_vector3(Vec3::Y * deep * (1.0 - lies));
+                // (an elbow that is all but straight does not tell which way it bends: up, and not into the ground; and
+                // by no more than the hand goes, or the arm would leap as this sets in)
+                self.bend_arm(side, moves, wrist + up, elbow - from.lerp(wrist, 0.5) + up);
+            }
+        }
     }
 }
 

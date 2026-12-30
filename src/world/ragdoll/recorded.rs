@@ -80,14 +80,17 @@ impl Doll {
         self.is_arm(i) || matches!(self.build.links[i].role, Role::Thigh | Role::Shin | Role::Foot)
     }
 
-    /// How low each arm is over a plane, and all the rest of them.
-    fn lows(&self, poses: &[Pose], (ground, faces): (Vec3, Vec3)) -> [f32; 2] {
+    /// How low one link is over a plane.
+    fn low(&self, i: usize, at: Pose, (ground, faces): (Vec3, Vec3)) -> f32 {
+        self.flesh[i].iter().map(|&(a, b, r)| (at * a - ground).dot(faces).min((at * b - ground).dot(faces)) - r).fold(f32::MAX, f32::min)
+    }
+
+    /// How low the arms are over a plane, and all the rest of them.
+    fn lows(&self, poses: &[Pose], plane: (Vec3, Vec3)) -> [f32; 2] {
         let mut lows = [f32::MAX; 2];
-        for (i, (of, at)) in self.flesh.iter().zip(poses).enumerate() {
+        for (i, &at) in poses.iter().enumerate() {
             let low = &mut lows[usize::from(self.is_arm(i))];
-            for &(a, b, r) in of {
-                *low = low.min((*at * a - ground).dot(faces) - r).min((*at * b - ground).dot(faces) - r);
-            }
+            *low = low.min(self.low(i, at, plane));
         }
         lows
     }
@@ -275,11 +278,14 @@ impl World {
         // (turned most of the way first: a hand sent there sooner goes through its own shoulder)
         let lands = smooth((over - 0.6) / 0.4);
         let put: Vec<(Vec3, f32)> = by.ends.iter().map(|e| (e.put[k].0.lerp(e.put[k + 1].0, part), (e.put[k].1 + (e.put[k + 1].1 - e.put[k].1) * part) * lands)).collect();
-        let hands = by.ends.iter().zip(&put).filter(|(e, _)| doll.is_arm(e.limb[2])).map(|(_, p)| p.1);
-        by.bears = hands.clone().filter(|&share| share >= 1.0).count();
-        let bears = hands.fold(0.0, f32::max);
+        let hands = by.ends.iter().zip(&put).filter(|(e, _)| doll.is_arm(e.limb[2]));
+        by.bears = hands.clone().filter(|(_, p)| p.1 >= 1.0).count();
         let [body, arms] = doll.lows(&poses, (ground, faces));
-        let low = body - (body - arms).max(0.0) * (1.0 - bears);
+        // (each arm for itself: one that is still under them as the other is put down has them lie on it, or it would
+        // go into the ground)
+        let under = |e: &End| e.limb.iter().map(|&i| doll.low(i, poses[i], (ground, faces))).fold(f32::MAX, f32::min);
+        let on_arms = hands.map(|(e, p)| (body - under(e)).max(0.0) * (1.0 - p.1)).reduce(f32::max).unwrap_or((body - arms).max(0.0));
+        let low = body - on_arms;
         // (from how they lay, which may not have been on the plane of the ground)
         let up = -low / faces.y.max(0.3) * (play.t / 0.3).min(1.0);
         for pose in &mut poses {
@@ -302,7 +308,7 @@ impl World {
                 let head = by.faced * by.moments[0].hips.rotation * doll.build.front * Vec3::Y;
                 let ahead = (turn * lies * Vec3::X + head).reject_from_normalized(faces).normalize_or(faces.any_orthonormal_vector());
                 turn = turn.slerp(carried([lies * Vec3::X, lies * Vec3::Y], [ahead, -faces]), share);
-                let under = doll.flesh[last].iter().map(|&(a, b, r)| (turn * a).y.min((turn * b).y) - r).fold(f32::MAX, f32::min);
+                let under = doll.low(last, Pose::from_parts(Vec3::ZERO, turn), (Vec3::ZERO, faces)) / faces.y.max(0.3);
                 to.with_y(there - under)
             } else {
                 to.with_y(is[2].y + there - plane(is[2]))
@@ -327,7 +333,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{draw, drawn, falls, level, person, with};
+    use super::super::tests::{draw, drawn, falls, level, person_with_hands, with};
     use super::*;
 
     /// A getting up out of our own heads: a push up off the hands, on to the knees, a squat, and up, as
@@ -378,7 +384,7 @@ mod tests {
             if steep > 0.0 {
                 world.set_terrain(Terrain::from_fn(128, 0.5, |x, _| steep * x));
             }
-            let skin = person(&mut world);
+            let skin = person_with_hands(&mut world);
             let out = wall.map(|at| (at, -at.normalize()));
             if let Some((at, out)) = out {
                 world.add_box("wall", at + Vec3::Y * 1.5, out.abs() * 0.1 + (Vec3::new(1.0, 0.0, 1.0) - out.abs()) * 4.0 + Vec3::Y * 1.5, [0.5; 3], false);
@@ -393,6 +399,7 @@ mod tests {
             let named = |end: &str| skin.bones.iter().position(|b| b.name.ends_with(end)).unwrap();
             let hand = [named("LeftHand"), named("RightHand")];
             let mut held = [None::<Vec3>; 2];
+            let mut shown = was.1.clone();
             for step in 0..300 {
                 world.step(&Input::default());
                 if world.rising("anna").is_none() {
@@ -402,7 +409,27 @@ mod tests {
                 }
                 let now = drawn(&world, "anna");
                 let at = |b: usize| (now.0 * now.1[b]).transform_point3(skin.bones[b].rest);
+                if world.rising("anna").is_some() {
+                    // (as a game draws them: the skin of neither hand in the ground, whatever its wrist does)
+                    let (_, moves) = skin.limp(&world, "anna").unwrap();
+                    skin.bend(&mut world, "anna", &moves);
+                    let now = drawn(&world, "anna");
+                    for hand in ["LeftHand", "RightHand"] {
+                        let deep = world.value(&format!("anna.{hand}.in.ground")).unwrap();
+                        // (they may have lain with it a little in)
+                        assert!(deep < if step < 18 { 0.03 } else { 0.01 }, "{way} {wall:?} {steep} step {step}: the skin of the {hand} is {deep:.3} in the ground");
+                    }
+                    for (bone, (now, was)) in skin.bones.iter().zip(now.1.iter().zip(&shown)) {
+                        let turned = Quat::from_mat4(now).angle_between(Quat::from_mat4(was)).to_degrees();
+                        assert!(turned < 30.0, "{way} {wall:?} {steep} step {step}: {} snaps by {turned} degrees", bone.name);
+                    }
+                    shown = now.1;
+                }
                 for (b, bone) in skin.bones.iter().enumerate() {
+                    // (fingers go by their skin, above)
+                    if hand.iter().any(|&h| b != h && skin.hangs(b, h)) {
+                        continue;
+                    }
                     let far = at(b).distance((was.0 * was.1[b]).transform_point3(bone.rest));
                     assert!(far < 0.1, "{way} step {step}: {} leapt {far} m", bone.name);
                     let over = at(b).y - steep * at(b).x;

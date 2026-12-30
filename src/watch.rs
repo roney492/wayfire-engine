@@ -375,7 +375,7 @@ impl Watch {
 /// Whether a thing is not to be met where its mesh lies: not drawn, or a skin bent away from how it
 /// was made, as clothes on somebody are. A posed body is measured by its limbs.
 fn elsewhere(world: &World, thing: &Thing) -> bool {
-    thing.hidden || (!thing.bones.is_empty() && !world.meshes[thing.mesh].pulled.is_empty())
+    thing.hidden || (!thing.bones.is_empty() && !world.meshes.head(thing.mesh).pulled.is_empty())
 }
 
 /// A skinned character as posed: each part's capsule in the world, none for a part put away.
@@ -429,7 +429,7 @@ fn sunk(world: &World, me: &Body, i: usize, (other, skin, there): (&Body, &OnceC
 pub(crate) fn posed(world: &World) -> Vec<Body<'_>> {
     let mut bodies = Vec::new();
     for (i, thing) in world.things.iter().enumerate() {
-        let parts = &world.meshes[thing.mesh].parts;
+        let parts = &world.meshes.head(thing.mesh).parts;
         if parts.is_empty() || thing.bones.is_empty() {
             continue;
         }
@@ -536,7 +536,7 @@ impl Watch {
             if thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water)
                 || world.gives_way(&thing.name, thing.look)
                 || world.is_person(thing.body)
-                || !world.meshes[thing.mesh].parts.is_empty()
+                || !world.meshes.head(thing.mesh).parts.is_empty()
                 || elsewhere(world, thing)
             {
                 continue;
@@ -704,7 +704,7 @@ mod tests {
         let mut world = flat();
         let (bones, skin) = crate::body::tests::rig();
         let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
-        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
+        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls).into();
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);

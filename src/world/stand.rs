@@ -625,7 +625,7 @@ mod tests {
             tube(&mut rig, first + 2, Vec3::new(x, 0.04, 0.08), Vec3::new(x, 0.04, -0.22), 0.04);
         }
         let mut mesh = Mesh::new(rig.rest.clone(), rig.faces.clone(), None);
-        mesh.parts = crate::body::fit(&bones, &rig.rest, &rig.pulls);
+        mesh.parts = crate::body::fit(&bones, &rig.rest, &rig.pulls).into();
         mesh.pulled = rig.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let skin = Skin::of(world.add_mesh(mesh), bones, rig.rest, rig.pulls);
         let legs = [[1, 2, 3], [4, 5, 6]].map(|leg| Leg::of(&skin, leg).expect("a boot"));

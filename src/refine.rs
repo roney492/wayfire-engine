@@ -150,7 +150,7 @@ mod tests {
         let mut world = World::new();
         // six faces of their own: every edge of a cube is a seam
         let mut cube = Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]);
-        cube.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; cube.vertices.len()];
+        cube.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; cube.vertices.len()].into();
         let rest = cube.vertices.clone();
         let pulls: Vec<Pull> = rest.iter().map(|v| ([(v.pos[1] > 0.0) as usize, 0, 0, 0], [1.0, 0.0, 0.0, 0.0])).collect();
         let bones = (0..2).map(|i| Bone { name: format!("b{i}"), parent: None, rest: Vec3::ZERO }).collect();

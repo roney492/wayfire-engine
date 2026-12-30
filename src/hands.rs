@@ -199,7 +199,7 @@ impl Skin {
     /// stands), and of the old hand if it says nowhere. Call it as `add_bone`. Returns how many
     /// hands it made.
     pub fn remake_hands(&mut self, world: &mut World, bare: impl Fn(Vec3) -> bool) -> usize {
-        let material = world.meshes[self.mesh].material;
+        let material = world.meshes.head(self.mesh).material;
         let picture = material.and_then(|m| (world.materials[m].color)());
         let bare: Vec<bool> = self.rest.iter().map(|v| bare(Vec3::from_array(v.pos))).collect();
         let tone = self.tone(&world.meshes[self.mesh].indices, &bare, picture.as_ref());
@@ -468,7 +468,7 @@ mod tests {
         indices.extend([first_of[1], first_of[2], first_of[2] + 1].map(|b| put(bones[b].rest, b)));
         let mut world = World::new();
         let mut mesh = Mesh::new(vertices.clone(), indices.clone(), None);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; vertices.len()].into();
         let mesh = world.add_mesh(mesh);
         let skin = Skin::of(mesh, bones, vertices, pulls);
         (world, skin, indices, first_of)

@@ -261,7 +261,7 @@ impl World {
         let eye = self.camera().0;
         for i in 0..self.things.len() {
             let (hair, cloth) = {
-                let mesh = &self.meshes[self.things[i].mesh];
+                let mesh = self.meshes.head(self.things[i].mesh);
                 (mesh.hair, mesh.cloth)
             };
             if hair.is_none() && cloth.iter().all(Option::is_none) || self.things[i].bones.is_empty() {
@@ -305,7 +305,7 @@ impl World {
                 let past = (air - swung.springs[0].going).length().min(8.0) * much.min(1.0);
                 (swung.shift, swung.ends) = (of(0, skull.extend(past)), of(1, Vec4::ZERO));
             }
-            if let Some(tail) = &self.meshes[self.things[i].mesh].tail {
+            if let Some(tail) = &self.meshes.head(self.things[i].mesh).tail {
                 tail.swing(&mut sway.tail, model, &self.things[i].bones, air, worn.soak.clamp(0.0, 1.0), much);
             }
             sway.on = true;
@@ -336,7 +336,7 @@ impl World {
 
     /// How far a tenth of somebody's hair, or more, is drawn from where it lies; and how far back that is.
     pub(crate) fn hair_off(&self, thing: usize) -> Option<(f32, f32)> {
-        let swing = self.meshes[self.things[thing].mesh].hair?;
+        let swing = self.meshes.head(self.things[thing].mesh).hair?;
         let off = self.swung_off(thing, |hair| hair > 0.0 && hair < 2.0);
         let off = *off.get(off.len() * 9 / 10)?;
         let head = model_of(self, thing) * *self.things[thing].bones.get(swing.bone)?;
@@ -596,7 +596,7 @@ impl Skin {
 
     /// The picture that it is painted with.
     pub(crate) fn picture(&self, world: &World) -> Option<image::RgbaImage> {
-        world.meshes[self.mesh].material.and_then(|m| (world.materials[m].color)())
+        world.meshes.head(self.mesh).material.and_then(|m| (world.materials[m].color)())
     }
 
     /// Each vertex as it is seen.
@@ -725,13 +725,13 @@ mod tests {
     fn hair_swings_as_the_head_moves_and_comes_to_rest() {
         let mut world = World::new();
         let mut mesh = Mesh::cuboid(Vec3::splat(0.1), [1.0; 3]);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 1.0 }; mesh.vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 1.0 }; mesh.vertices.len()].into();
         // long hair behind a head that faces +Z
         let spots = [Vec3::new(0.0, 0.0, -0.1), Vec3::new(0.1, 0.0, 0.1), Vec3::new(-0.1, 0.0, 0.1), Vec3::new(0.0, 0.1, 0.0)];
         mesh.hair = Some(crate::hair::hair(0, spots, Vec3::ZERO, [Vec3::Z, Vec3::Y, Vec3::NEG_X], 0.2, TALL));
         let mesh = world.add_mesh(mesh);
         world.add_static("one", mesh, Mat4::IDENTITY, None);
-        let reach = world.meshes[mesh].hair.expect("set").reach;
+        let reach = world.meshes.head(mesh).hair.expect("set").reach;
         let step = |world: &mut World, at: Vec3| {
             world.set_bones("one", vec![Mat4::from_translation(at)]);
             world.step(&Default::default());

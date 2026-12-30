@@ -345,7 +345,7 @@ mod tests {
         }
         let mut world = World::new();
         let mut mesh = Mesh::new(rest.clone(), Vec::new(), None);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; rest.len()];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; rest.len()].into();
         let mesh = world.add_mesh(mesh);
         let mut skin = Skin::of(mesh, bones, rest, pulls);
         assert_eq!(skin.add_twist_bones(&mut world), 1);

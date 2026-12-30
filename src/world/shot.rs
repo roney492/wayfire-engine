@@ -96,7 +96,7 @@ impl World {
         // who has a skin is met by it, not by the capsule or box they walk in
         let skinned: Vec<usize> = (0..self.things.len())
             .filter(|&i| {
-                let mesh = &self.meshes[self.things[i].mesh];
+                let mesh = self.meshes.head(self.things[i].mesh);
                 !mesh.parts.is_empty() && !mesh.pulled.is_empty()
             })
             .collect();
@@ -442,7 +442,7 @@ mod tests {
         let mut world = range();
         let (bones, skin) = crate::body::tests::rig();
         let mut mesh = Mesh::new(skin.rest.clone(), skin.faces.clone(), None);
-        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls);
+        mesh.parts = crate::body::fit(&bones, &skin.rest, &skin.pulls).into();
         mesh.pulled = skin.pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
         world.add_static("anna", mesh, Mat4::from_translation(Vec3::new(5.0, 0.0, 4.0)), None);

@@ -152,7 +152,7 @@ impl Watch {
             }
             there += 1;
             let now = self.middle(world, i).filter(|(_, size)| size.max_element() >= SMALL).map(|(at, _)| at);
-            let mesh = (thing.mesh, world.meshes[thing.mesh].revision);
+            let mesh = (thing.mesh, world.meshes.head(thing.mesh).revision);
             let (was, same) = match self.notice.last.get_mut(&thing.body) {
                 Some(last) => {
                     let same = std::mem::replace(&mut last.2, mesh) == mesh;
@@ -209,7 +209,7 @@ impl Watch {
             Some(i) != but
                 && !matches!(t.look, Look::Ground | Look::Water | Look::Falls)
                 && !world.is_person(t.body)
-                && world.meshes[t.mesh].parts.is_empty()
+                && world.meshes.head(t.mesh).parts.is_empty()
                 && !super::elsewhere(world, t)
         });
         let mut near: Vec<(usize, Mat4)> = things.map(|(i, t)| (t.mesh, model_of(world, i))).collect();
@@ -266,7 +266,7 @@ impl Watch {
                 || world.is_boat(thing.body)
                 || thing.look.clear() || matches!(thing.look, Look::Ground | Look::Water | Look::Foliage)
                 || world.is_person(thing.body)
-                || !world.meshes[thing.mesh].parts.is_empty()
+                || !world.meshes.head(thing.mesh).parts.is_empty()
                 || super::elsewhere(world, thing)
             {
                 continue;

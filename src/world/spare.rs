@@ -53,7 +53,7 @@ mod tests {
         assert!(world.meshes[0].is_let_go());
         // other ground in its place leaves none of the old to be drawn from it
         world.set_terrain(Terrain::from_fn(8, 2.0, |_, _| 0.0));
-        assert!(world.meshes[0].chunks.is_empty() && !world.meshes[2].vertices.is_empty());
+        assert!(world.meshes.head(0).chunks.is_empty() && !world.meshes[2].vertices.is_empty());
     }
 
     #[test]

@@ -1196,9 +1196,10 @@ impl Card {
             features |= wgpu::Features::PIPELINE_CACHE;
         }
         // The default takes graphics memory in very large blocks, so one more small picture can
-        // cost hundreds of megabytes.
+        // cost hundreds of megabytes; and what is asked for least of it still ends in blocks of 64 MB, the last of
+        // each kind mostly empty.
         let wanted = wgpu::DeviceDescriptor {
-            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: 8 << 20..16 << 20 },
             // so that `stats` can say what each pass took, on the cards that tell, and pictures be
             // held in blocks, on those that read them
             required_features: adapter.features() & features,
@@ -1727,7 +1728,7 @@ impl Renderer {
     fn hairs_near(&mut self, world: &World, visible: &[Run], instances: &[Instance]) -> Vec<(usize, u32)> {
         let mut near = Vec::new();
         for run in visible.iter().filter(|r| r.skinned && r.sheer.is_none() && !r.unlit) {
-            let Some(strands) = &world.meshes[run.mesh].strands else { continue };
+            let Some(strands) = &world.meshes.head(run.mesh).strands else { continue };
             near.extend((run.from..run.to).filter(|&i| instances[i as usize].look & STRANDS != 0).map(|i| (run.mesh, i)));
             if near.last().is_some_and(|n| n.0 == run.mesh) && self.meshes[run.mesh].strands.is_none() {
                 let strands = strands.ribbons();
@@ -1864,7 +1865,7 @@ impl Renderer {
         let painted = world.terrain.as_ref().is_some_and(|t| t.is_painted());
         for (i, thing) in world.things.iter().enumerate().filter(|(i, thing)| !thing.hidden && !world.hides(*i)) {
             let model = model_of(world, i);
-            let skinned = !world.meshes[thing.mesh].pulled.is_empty();
+            let skinned = !world.meshes.head(thing.mesh).pulled.is_empty();
             let scale = [model.x_axis, model.y_axis, model.z_axis].map(|a| a.truncate().length());
             let mut radius = self.meshes[thing.mesh].radius * scale[0].max(scale[1]).max(scale[2]);
             let bends = world.gives_way(&thing.name, thing.look)
@@ -1872,7 +1873,7 @@ impl Renderer {
             let mut one = instance(model, i + 1, thing.look, bends);
             one.tint = thing.tint;
             one.wave = thing.wave;
-            if let Some(wave) = world.meshes[thing.mesh].wave {
+            if let Some(wave) = world.meshes.head(thing.mesh).wave {
                 // the card is told how far in the mesh's units, of a share of its length
                 one.wave[1] *= wave.long;
                 one.look |= WAVES;
@@ -1885,7 +1886,7 @@ impl Renderer {
                 one.look |= HIT;
             }
             // (its hair is some way from where it stands)
-            if hairs && world.meshes[thing.mesh].strands.is_some() && model.w_axis.truncate().distance(eye) < crate::strands::FAR + 2.0 {
+            if hairs && world.meshes.head(thing.mesh).strands.is_some() && model.w_axis.truncate().distance(eye) < crate::strands::FAR + 2.0 {
                 one.look |= STRANDS;
             }
             if skinned && !thing.bones.is_empty() && UNMOVED + bones.len() + thing.bones.len() <= BONES {
@@ -1912,7 +1913,7 @@ impl Renderer {
                 bones[from..].iter_mut().zip(gives).for_each(|(bone, gives)| bone[0][3] = *gives);
             }
             let ground = thing.look == Look::Ground && !painted;
-            let chunks = &world.meshes[thing.mesh].chunks;
+            let chunks = &world.meshes.head(thing.mesh).chunks;
             if chunks.is_empty() {
                 let mut big = radius;
                 if skinned {
@@ -3380,7 +3381,7 @@ mod tests {
     fn bones_carry_what_is_drawn() {
         let mut world = World::new();
         let mut mesh = crate::Mesh::cuboid(Vec3::splat(0.5), [1.0; 3]);
-        mesh.pulled = vec![Pulled { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [1, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()].into();
         let mesh = world.add_mesh(mesh);
         for name in ["one", "two"] {
             world.add_static(name, mesh, Mat4::from_translation(Vec3::Z * 5.0), None);

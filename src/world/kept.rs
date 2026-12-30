@@ -228,7 +228,7 @@ impl World {
     fn item(&self, kept: &mut Kept, name: &str) -> Option<(usize, Item)> {
         let i = self.thing_at(name)?;
         let mesh = self.things[i].mesh;
-        let item = kept.items.entry((mesh, self.meshes[mesh].revision)).or_insert_with(|| Item::of(&self.meshes[mesh]));
+        let item = kept.items.entry((mesh, self.meshes.head(mesh).revision)).or_insert_with(|| Item::of(&self.meshes[mesh]));
         Some((i, item.clone()))
     }
 
@@ -236,10 +236,13 @@ impl World {
     fn sample_bodies(&mut self) {
         let mut samples = std::mem::take(&mut self.kept.samples);
         for (i, thing) in self.things.iter().enumerate() {
-            let mesh = &self.meshes[thing.mesh];
+            let mesh = self.meshes.head(thing.mesh);
             if !mesh.parts.is_empty() && !thing.bones.is_empty() {
                 let size = || model_of(self, i).x_axis.truncate().length();
-                samples.entry((thing.mesh, mesh.revision)).or_insert_with(|| Arc::new(sample(mesh, size())));
+                samples.entry((thing.mesh, mesh.revision)).or_insert_with(|| {
+                    let passing = self.meshes.passing(thing.mesh);
+                    Arc::new(sample(passing.as_ref().unwrap_or_else(|| &self.meshes[thing.mesh]), size()))
+                });
             }
         }
         self.kept.samples = samples;
@@ -249,7 +252,7 @@ impl World {
         let bodies = posed(self);
         let sample = |body: &Body| {
             let mesh = self.things[body.thing].mesh;
-            self.kept.samples[&(mesh, self.meshes[mesh].revision)].clone()
+            self.kept.samples[&(mesh, self.meshes.head(mesh).revision)].clone()
         };
         let samples = bodies.iter().map(sample).collect();
         let skin = bodies.iter().map(|b| b.parts.iter().map(|_| OnceCell::new()).collect()).collect();
@@ -366,7 +369,7 @@ impl World {
             if matches!(thing.look, Look::Ground | Look::Water | Look::Falls | Look::Smoke | Look::Fish)
                 || self.gives_way(&thing.name, thing.look)
                 || self.is_person(thing.body)
-                || !self.meshes[thing.mesh].parts.is_empty()
+                || !self.meshes.head(thing.mesh).parts.is_empty()
                 || thing.hidden
                 || !thing.bones.is_empty()
                 || self.kept.who.contains_key(&thing.name)

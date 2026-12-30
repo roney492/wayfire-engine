@@ -45,6 +45,7 @@ mod mover;
 mod road;
 pub(crate) mod shot;
 mod spare;
+mod shared;
 mod stowed;
 pub(crate) mod stand;
 mod swim;
@@ -140,9 +141,9 @@ pub struct Mesh {
     /// Pieces of a large mesh that can be left out on their own; none means all or nothing.
     pub(crate) chunks: Vec<Chunk>,
     /// The bones that pull each vertex of a skinned mesh; none means it does not bend.
-    pub(crate) pulled: Vec<Pulled>,
+    pub(crate) pulled: shared::Shared<Pulled>,
     /// A skinned mesh's body, a capsule to a bone, for the script watcher.
-    pub(crate) parts: Vec<crate::body::Part>,
+    pub(crate) parts: shared::Shared<crate::body::Part>,
     /// And its skeleton: the bone above each, and where its joint is at rest, in the mesh's own space.
     pub(crate) skeleton: Vec<(Option<usize>, Vec3)>,
     /// How its hair swings, and its hem and sleeves, as `loose` found them.
@@ -195,7 +196,7 @@ pub(crate) struct Chunk {
 
 impl Mesh {
     pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, material: Option<usize>) -> Mesh {
-        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Vec::new(), parts: Vec::new(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None, stowed: None }
+        Mesh { vertices, indices, material, revision: 0, made: 0, chunks: Vec::new(), pulled: Default::default(), parts: Default::default(), skeleton: Vec::new(), hair: None, tail: None, strands: None, cloth: Default::default(), lighter: Vec::new(), wave: None, stowed: None }
     }
 
     /// A flat square from -1 to 1 each way, for a [`Look::Smoke`] batch.
@@ -1609,7 +1610,7 @@ impl World {
     /// parts of it that are lowest, where the plants are, each where its bone has it.
     fn posed_limbs(&self, most: usize) -> impl Iterator<Item = (RigidBodyHandle, Vec3, Vec<(Vec3, Vec3, f32)>)> + '_ {
         self.things.iter().enumerate().filter_map(move |(i, thing)| {
-            let parts = &self.meshes[thing.mesh].parts;
+            let parts = &self.meshes.head(thing.mesh).parts;
             if parts.is_empty() || thing.bones.is_empty() || self.walker(&thing.name).is_some() {
                 return None;
             }
@@ -2813,9 +2814,10 @@ impl World {
         for mesh in self.meshes.iter_mut().skip(self.trimmed) {
             fit(&mut mesh.vertices);
             fit(&mut mesh.indices);
-            fit(&mut mesh.pulled);
+            mesh.pulled.fit();
         }
         self.stow_meshes(self.trimmed);
+        self.restow();
         self.trimmed = self.meshes.len();
         self.watch_shapes();
         self.blow();
@@ -3640,7 +3642,7 @@ impl World {
     fn part_middle(&self, who: &str, part: &str) -> Option<Vec3> {
         let found = self.things.iter().position(|t| t.name == who)?;
         let thing = &self.things[found];
-        let part = self.meshes[thing.mesh].parts.iter().find(|p| p.name == part)?;
+        let part = self.meshes.head(thing.mesh).parts.iter().find(|p| p.name == part)?;
         let by = model_of(self, found) * *thing.bones.get(part.bone)?;
         Some(by.transform_point3((part.a + part.b) * 0.5))
     }
@@ -3736,10 +3738,10 @@ impl World {
             "line" => return found.map(|i| self.things[i].worn.line),
             "top" => return found.map(|i| self.things[i].worn.top),
             "legs" => return found.map(|i| self.things[i].worn.legs),
-            "hair" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.0),
-            "tail" => return found.filter(|&i| self.meshes[self.things[i].mesh].tail.is_some()).map(|i| self.things[i].sway.tail()),
-            "cloth" => return found.filter(|&i| self.meshes[self.things[i].mesh].cloth.iter().any(Option::is_some)).and_then(|i| self.swung_off(i, |hair| hair < 0.0).last().map(|off| off.length())),
-            "trail" => return found.filter(|&i| self.meshes[self.things[i].mesh].hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.1),
+            "hair" => return found.filter(|&i| self.meshes.head(self.things[i].mesh).hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.0),
+            "tail" => return found.filter(|&i| self.meshes.head(self.things[i].mesh).tail.is_some()).map(|i| self.things[i].sway.tail()),
+            "cloth" => return found.filter(|&i| self.meshes.head(self.things[i].mesh).cloth.iter().any(Option::is_some)).and_then(|i| self.swung_off(i, |hair| hair < 0.0).last().map(|off| off.length())),
+            "trail" => return found.filter(|&i| self.meshes.head(self.things[i].mesh).hair.is_some()).and_then(|i| self.hair_off(i)).map(|off| off.1),
             // only with a name before it: a bare `pressed` is left for a game to report
             "pressed" if name.contains('.') => return found.map(|i| self.yields.deepest(i)),
             "swung" => return self.swung(thing).map(|(angle, _)| angle.to_degrees()),
@@ -4898,7 +4900,7 @@ mod tests {
         let mut world = World::new();
         let mesh = world.add_mesh(Mesh::cuboid(Vec3::splat(0.2), [1.0; 3]));
         let hand = crate::body::Part { bone: 0, name: "LeftHand".into(), kind: crate::body::Kind::Hand, joined: None, a: Vec3::ZERO, b: Vec3::X, radius: 0.05, vertices: Vec::new() };
-        world.meshes[mesh].parts = vec![hand];
+        world.meshes[mesh].parts = vec![hand].into();
         world.add_prop("anna", mesh, Vec3::new(3.0, 0.0, 0.0), ColliderBuilder::ball(0.1));
         world.set_bones("anna", vec![Mat4::from_translation(Vec3::Y * 2.0)]);
         assert_eq!(world.middle_of("anna.LeftHand"), Some(Vec3::new(3.5, 2.0, 0.0)));

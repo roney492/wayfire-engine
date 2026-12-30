@@ -188,9 +188,8 @@ impl World {
             return None;
         }
         let thing = &self.things[self.thing_at(name)?];
-        let mesh = &self.meshes[thing.mesh];
-        let build = self.limits.builds.entry((thing.mesh, mesh.revision));
-        let build = build.or_insert_with(|| Build::of(mesh).filter(|b| b.upright).map(std::sync::Arc::new));
+        let build = self.limits.builds.entry((thing.mesh, self.meshes.head(thing.mesh).revision));
+        let build = build.or_insert_with(|| Build::of(&self.meshes[thing.mesh]).filter(|b| b.upright).map(std::sync::Arc::new));
         let build = build.clone().filter(|b| b.of.len() == bones.len())?;
         // (hidden, or the engine has their limbs)
         if bones[build.links[0].bone].determinant().abs() < 1e-9 || self.dolls.iter().any(|d| d.name == name && !matches!(d.act, Act::Gives(_) | Act::Eases { .. })) {

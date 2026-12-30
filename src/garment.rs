@@ -28,7 +28,7 @@ impl Mesh {
         }
         // with no skin to lie on it stays as it is
         if pulled.len() == what.vertices.len() {
-            what.pulled = pulled;
+            what.pulled = pulled.into();
             what.cloth = self.cloth;
         }
         what

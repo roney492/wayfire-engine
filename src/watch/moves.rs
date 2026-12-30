@@ -46,7 +46,7 @@ impl Moves {
         if let Some(body) = posed(world).into_iter().find(|b| b.name == self.name) {
             let thing = &world.things[body.thing];
             let model = model_of(world, body.thing);
-            let skeleton = &world.meshes[thing.mesh].skeleton;
+            let skeleton = &world.meshes.head(thing.mesh).skeleton;
             // (every part begins at a joint of its own)
             let now: Vec<Vec3> = body.parts.iter().map(|p| (model * thing.bones[p.bone]).transform_point3(skeleton[p.bone].1)).collect();
             let [was, before] = &self.was;

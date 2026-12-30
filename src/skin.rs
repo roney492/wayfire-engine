@@ -107,7 +107,7 @@ impl Skin {
             vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); vertices]
         };
         let rest = mesh.vertices.clone();
-        mesh.parts = crate::body::fit(&bones, &rest, &pulls);
+        mesh.parts = crate::body::fit(&bones, &rest, &pulls).into();
         mesh.skeleton = bones.iter().map(|b| (b.parent, b.rest)).collect();
         mesh.pulled = pulls.iter().map(|&(b, weights)| Pulled { bones: b.map(|b| b as u16), weights, hair: 0.0 }).collect();
         let mesh = world.add_mesh(mesh);
@@ -457,14 +457,14 @@ mod tests {
         let vertex = |x| Vertex { pos: [x, 0.0, 0.0], normal: [0.0, 1.0, 0.0], color: [1.0; 3], uv: [0.0; 2] };
         let rest = vec![vertex(0.5), vertex(2.0)];
         let mut mesh = Mesh::new(rest.clone(), Vec::new(), None);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; 2];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; 2].into();
         let bones = vec![Bone { name: "head".into(), parent: None, rest: Vec3::ZERO }];
         let pulls = vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); 2];
         let mut skin = Skin::of(world.add_mesh(mesh), bones, rest, pulls);
         let jaw = skin.add_bone(&mut world, "jaw", 0, Vec3::X, |p| if p.x > 1.0 { 0.5 } else { 0.0 });
         assert_eq!((jaw, skin.bones[jaw].parent), (1, Some(0)));
         // the card is told as much as the arithmetic here
-        assert_eq!(world.meshes[skin.mesh].pulled[1].weights.iter().sum::<f32>(), 1.0);
+        assert_eq!(world.meshes.head(skin.mesh).pulled[1].weights.iter().sum::<f32>(), 1.0);
         let turn = Mat4::from_translation(Vec3::X) * Mat4::from_rotation_z(std::f32::consts::PI) * Mat4::from_translation(-Vec3::X);
         let bent = skinned(&skin.rest, &skin.pulls, &[Mat4::IDENTITY, turn]);
         assert_eq!(bent[0].pos, [0.5, 0.0, 0.0], "what it does not take stays");

@@ -364,7 +364,7 @@ fn throws_back(look: Look) -> bool {
 /// Whether a thing is drawn into the blocks at all: bodies that bend are not, nor people.
 fn counts(world: &World, i: usize) -> bool {
     let thing = &world.things[i];
-    throws_back(thing.look) && !thing.hidden && world.meshes[thing.mesh].pulled.is_empty() && !world.hides(i) && !world.is_person(thing.body)
+    throws_back(thing.look) && !thing.hidden && world.meshes.head(thing.mesh).pulled.is_empty() && !world.hides(i) && !world.is_person(thing.body)
 }
 
 fn stays(world: &World, i: usize) -> bool {
@@ -550,7 +550,7 @@ impl Renderer {
             if !counts(world, i) || self.slight(world, i) {
                 continue;
             }
-            let mesh = &world.meshes[thing.mesh];
+            let mesh = world.meshes.head(thing.mesh);
             let model = model_of(world, i);
             if !mesh.chunks.is_empty() {
                 for chunk in &mesh.chunks {

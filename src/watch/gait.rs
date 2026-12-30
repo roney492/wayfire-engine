@@ -67,14 +67,14 @@ impl Watch {
             let turns: Vec<Quat> = thing.bones.iter().map(|m| m.to_scale_rotation_translation().1).collect();
             let model = model_of(world, body.thing);
             let (size, stood, at) = model.to_scale_rotation_translation();
-            let skeleton = &world.meshes[thing.mesh].skeleton;
+            let skeleton = &world.meshes.head(thing.mesh).skeleton;
             let joint = |(m, &(above, rest)): (&Mat4, &(Option<usize>, Vec3))| {
                 let here = m.transform_point3(rest);
                 let held = above.and_then(|p| thing.bones.get(p)).map_or(rest, |p| p.transform_point3(rest));
                 ((here - held) * size, model.transform_point3(here))
             };
             let joints: Vec<(Vec3, Vec3)> = thing.bones.iter().zip(skeleton).map(joint).collect();
-            let pulled = &world.meshes[thing.mesh].pulled;
+            let pulled = &world.meshes.head(thing.mesh).pulled;
             let pulls = |bone: usize| pulled.iter().any(|v| v.bones.iter().zip(v.weights).any(|(&b, w)| b as usize == bone && w > 0.0));
             // a bone with no part goes by the name of the nearest above that has one
             let named = |mut bone: usize| loop {

@@ -424,7 +424,7 @@ impl World {
     /// Whether this is somebody with bones who could be seen to give.
     fn near_enough(&self, i: usize, eye: Vec3) -> bool {
         let thing = &self.things[i];
-        let mesh = &self.meshes[thing.mesh];
+        let mesh = self.meshes.head(thing.mesh);
         if mesh.parts.is_empty() || thing.bones.len() < mesh.skeleton.len() || thing.hidden || self.hides(i) {
             return false;
         }
@@ -532,7 +532,7 @@ impl World {
         let of = |b: usize| std::iter::successors(Some(b), |&b| body.mesh.skeleton[b].0).find_map(|b| body.mesh.parts.iter().position(|p| p.bone == b));
         let gives: Vec<f32> = (0..body.mesh.skeleton.len()).map(|b| if of(b).is_none_or(|t| body.parts[t].2 > 0.0) { 1.0 } else { 0.0 }).collect();
         for (i, worn) in self.things.iter().enumerate() {
-            let mesh = &self.meshes[worn.mesh];
+            let mesh = self.meshes.head(worn.mesh);
             let over = mesh.parts.is_empty() && !mesh.pulled.is_empty() && !worn.hidden && worn.bones.first().is_some_and(|b| b.abs_diff_eq(body.bones[0], 0.01));
             if i != body.thing && !over {
                 continue;

@@ -391,7 +391,7 @@ fn thinned(mesh: &Mesh, ratio: f32, light: f32) -> Mesh {
         });
     }
     let mut light = Mesh::new(vertices, indices, mesh.material);
-    light.pulled = pulled;
+    light.pulled = pulled.into();
     light.wave = mesh.wave;
     // the body the watcher knows, by the vertices that are left
     let left = |p: &crate::body::Part| crate::body::Part { vertices: p.vertices.iter().flat_map(|&i| kept.range((i, 0)..=(i, u32::MAX)).map(|(_, &at)| at)).collect(), ..p.clone() };

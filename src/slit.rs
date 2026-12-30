@@ -245,7 +245,7 @@ mod tests {
         }
         let mut mesh = Mesh::new(vertices.clone(), indices, None);
         let pulls: Vec<Pull> = vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); vertices.len()];
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; vertices.len()].into();
         let bones = vec![Bone { name: "head".into(), parent: None, rest: Vec3::ZERO }];
         let mesh = world.add_mesh(mesh);
         Skin::of(mesh, bones, vertices, pulls)

@@ -129,7 +129,7 @@ impl Skin {
     /// The body as `moves` have it, stood at `at`: a capsule round what each bone pulls, as thick as
     /// the skin there, with the bone it goes with.
     pub fn limbs<'a>(&'a self, world: &'a World, moves: &'a [Mat4], at: Mat4) -> impl Iterator<Item = (usize, Limb)> + 'a {
-        world.mesh(self.mesh).parts.iter().map(move |part| {
+        world.meshes.head(self.mesh).parts.iter().map(move |part| {
             let by = at * moves[part.bone] * self.by;
             let radius = part.radius * by.x_axis.truncate().length();
             (part.bone, (by.transform_point3(part.a), by.transform_point3(part.b), radius))

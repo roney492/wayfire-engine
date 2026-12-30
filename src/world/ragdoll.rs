@@ -876,7 +876,7 @@ impl World {
     fn ease(&mut self, mut doll: Doll) {
         let Some(i) = self.things.iter().position(|t| t.name == doll.name) else { return };
         let scale = doll.keep[doll.build.links[0].bone].x_axis.truncate().length();
-        let skeleton = &self.meshes[self.things[i].mesh].skeleton;
+        let skeleton = &self.meshes.head(self.things[i].mesh).skeleton;
         let bones: Vec<crate::Bone> = skeleton.iter().map(|&(parent, rest)| crate::Bone { name: String::new(), parent, rest: rest * scale }).collect();
         let mut over = Box::new(Handover::default());
         let shown = self.things[i].bones.clone();

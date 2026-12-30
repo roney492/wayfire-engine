@@ -1205,7 +1205,7 @@ impl World {
         let Some(i) = self.car_index(car).filter(|&i| !self.cars.list[i].form.two) else { return false };
         let Some(t) = self.things.iter().find(|t| t.name == thing) else { return false };
         let body = t.body;
-        let living = !self.meshes[t.mesh].pulled.is_empty() || self.walkers.iter().any(|w| w.body == body);
+        let living = !self.meshes.head(t.mesh).pulled.is_empty() || self.walkers.iter().any(|w| w.body == body);
         let loose = &self.physics.bodies[body];
         // one in somebody's hands is carried as a thing that nothing pushes
         if living || self.is_car(body) || !(loose.is_dynamic() || self.hands.holds_body(body)) || loose.mass() > super::hold::HEAVIEST {
@@ -1508,7 +1508,7 @@ impl World {
             let fresh = self.cars.struck.get(&thing.name).is_none_or(|&last| frame > last + 30);
             if speed > 1.0 && fresh {
                 self.cars.struck.insert(thing.name.clone(), frame);
-                let alive = !self.meshes[thing.mesh].pulled.is_empty();
+                let alive = !self.meshes.head(thing.mesh).pulled.is_empty();
                 let throw = thrown(middle, speed, other.mass()).filter(|_| alive).unwrap_or_default();
                 if throw != Vec3::ZERO {
                     spent += other.mass() / (mass + other.mass());
@@ -1549,7 +1549,7 @@ impl World {
 
     /// Whether what a car has struck is somebody, or an animal: soft, and with bones.
     fn alive(&self, name: &str) -> bool {
-        self.walkers.iter().any(|w| w.name == name) || self.things.iter().any(|t| t.name == name && !self.meshes[t.mesh].pulled.is_empty())
+        self.walkers.iter().any(|w| w.name == name) || self.things.iter().any(|t| t.name == name && !self.meshes.head(t.mesh).pulled.is_empty())
     }
 
     /// What there is under a wheel: its grip and how hard it is to roll over.
@@ -1965,7 +1965,7 @@ mod tests {
     /// A beast as a game has one: a mesh with bones, stood across the road and moved by hand.
     fn cow(world: &mut World, kilos: f32, at: Vec3, yaw: f32) {
         let mut mesh = crate::Mesh::cuboid(Vec3::new(0.3, 0.4, 1.0), [0.5; 3]);
-        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()];
+        mesh.pulled = vec![Pulled { bones: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }; mesh.vertices.len()].into();
         let mesh = world.add_mesh(mesh);
         world.add_prop("cow", mesh, at, ColliderBuilder::cuboid(0.3, 0.45, 1.0).translation(Vec3::Y * 0.7).mass(kilos));
         world.pin("cow", true);

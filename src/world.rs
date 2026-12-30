@@ -749,11 +749,14 @@ pub struct Camera {
     /// the view is high. Things are as big however far off they are, and all from the eye to twenty
     /// such heights away is drawn. None, as at the start, is the eye's own perspective.
     pub ortho: Option<f32>,
+    /// How far it leans to its right, radians about the way it looks: from the cockpit of what banks, the
+    /// horizon is seen aslant. A camera that a script has placed stands level.
+    pub roll: f32,
 }
 
 impl Default for Camera {
     fn default() -> Camera {
-        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0, ortho: None }
+        Camera { yaw: 0.0, pitch: -0.22, distance: 4.2, height: 0.6, fixed: None, aside: 0.0, zoom: 1.0, ortho: None, roll: 0.0 }
     }
 }
 
@@ -3673,6 +3676,7 @@ impl World {
             "ragdolls" => return Some(self.limp_now() as f32),
             "dents" => return Some(self.hands.dents.len() as f32),
             "camera.zoom" => return Some(self.camera.zoom),
+            "camera.roll" => return Some(self.camera.roll),
             "marks" | "holes" | "cracks" | "patches" | "broken" => return self.harm_count(name).map(|n| n as f32),
             "hour" => return self.hour,
             "wind" => return Some(self.blowing()),
@@ -3859,6 +3863,29 @@ mod tests {
         assert_eq!(world.to_screen(Vec3::new(3.0, 2.0, 5.0)), Some(Vec2::new(640.0, 360.0)));
         world.camera.ortho = None;
         assert_eq!(world.to_screen(Vec3::new(3.0, 2.0, 11.0)), None, "behind the eye");
+    }
+
+    #[test]
+    fn a_camera_that_leans_sees_the_horizon_aslant_and_finds_places_on_it() {
+        let mut world = World::new();
+        // looking to -z, its right is +x
+        world.camera.fixed = Some((Vec3::new(0.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 0.0)));
+        let middle = Vec2::new(640.0, 360.0);
+        for ortho in [None, Some(9.0)] {
+            (world.camera.ortho, world.camera.roll) = (ortho, 0.0);
+            let level = world.to_screen(Vec3::new(3.0, 2.0, 0.0)).unwrap() - middle;
+            assert!(level.x > 50.0 && level.y.abs() < 0.01, "{level}");
+            world.camera.roll = 0.5;
+            let leant = world.to_screen(Vec3::new(3.0, 2.0, 0.0)).unwrap() - middle;
+            // leaning to its right, what is on that side of it comes up the picture, as far from the middle as it was
+            assert!((leant - Vec2::new(0.5f32.cos(), -0.5f32.sin()) * level.x).length() < 0.05, "{ortho:?}: {level} became {leant}");
+            assert!((world.to_screen(Vec3::new(0.0, 2.0, 0.0)).unwrap() - middle).length() < 0.01, "what it looks at stays");
+            let at = Vec2::new(200.0, 640.0);
+            let (from, way) = world.screen_ray(at);
+            assert!((world.to_screen(from + way * 7.0).unwrap() - at).length() < 0.05);
+        }
+        world.eye = Some(Eye::Fixed(Vec3::new(0.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 0.0)));
+        assert!((world.to_screen(Vec3::new(3.0, 2.0, 0.0)).unwrap() - middle).y.abs() < 0.01, "a script's camera stands level");
     }
 
     #[test]

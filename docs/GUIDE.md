@@ -409,7 +409,7 @@ Before `run`, or each frame inside `world.on_step(|world| ...)`:
 | `knock("anna", way)` | knock a walker off their stride; a thrown thing does this by itself |
 | `hit_stop(&["player", "anna"], seconds)`, `stopped("anna")`, `nudge_camera(way)` | a blow lands: both stop where they met for a few frames, a knock waits until then, and the camera gives with it |
 | `first_hit(from, toward, reach)` | the name of the first solid thing that way, walkers left out, and how far |
-| `aim()`, `camera.aside = 0.6`, `camera.zoom = 4.0` | where the camera is and looks; stand it over a shoulder, or look through a sight. A script line `aim anna.Head` turns it onto something |
+| `aim()`, `camera.aside = 0.6`, `camera.zoom = 4.0` | where the camera is and looks; stand it over a shoulder, or look through a sight. `camera.roll` leans it to its right, as from a cockpit in a turn. A script line `aim anna.Head` turns it onto something |
 | `shoot("player", from, way, reach)`, `shot_lands(&hit, power)` | what a shot meets first (name, body part, point, material, water), then what that does: marks and holes by material, chips, sparks, splashes, sounds, a push |
 | `muzzle_flash(at, way)`, `scatter("sparks", from, way)` | a gun's flash and smoke, or one lot of chips, dust or leaves |
 | `car_crashes()`, `breaks(solid, round, speed, kilos)` | what a car ran into that does not move, and which of it gives way at speed; a crash is heard as what was struck |

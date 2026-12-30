@@ -863,15 +863,16 @@ fn adapter(
 }
 
 pub(crate) fn projection(eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
-    zoomed(eye, target, aspect, 1.0)
+    zoomed(eye, target, aspect, 1.0, Mat4::IDENTITY)
 }
 
-/// The same with things `zoom` times as near.
-pub(crate) fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32) -> Mat4 {
+/// The same with things `zoom` times as near, and what is seen turned by `leant` about the way it looks.
+fn zoomed(eye: Vec3, target: Vec3, aspect: f32, zoom: f32, leant: Mat4) -> Mat4 {
     // a camera taken over may look straight down, where "up the screen" cannot be up
     let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
     let fov = 2.0 * (30f32.to_radians().tan() / zoom.max(0.1)).atan();
     camera::rh::proj::directx::perspective(fov, aspect, 0.1, 2000.0)
+        * leant
         * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
@@ -884,10 +885,12 @@ pub(crate) fn view_of(world: &World, aspect: f32) -> Mat4 {
 /// The same with the camera's eye and what it looks at told from any place, as from the eye itself.
 fn seen_from(world: &World, eye: Vec3, target: Vec3, aspect: f32) -> Mat4 {
     let zoom = world.camera.zoom;
-    let Some(height) = world.camera.ortho else { return zoomed(eye, target, aspect, zoom) };
+    let leant = Mat4::from_rotation_z(if world.eye.is_none() { world.camera.roll } else { 0.0 });
+    let Some(height) = world.camera.ortho else { return zoomed(eye, target, aspect, zoom, leant) };
     let up = if (target - eye).normalize_or_zero().y.abs() > 0.999 { Vec3::Z } else { Vec3::Y };
     let high = (height / zoom.max(0.1)).max(1e-3) * 0.5;
     camera::rh::proj::directx::orthographic(-high * aspect, high * aspect, -high, high, 0.0, 20.0 * height.max(1e-3))
+        * leant
         * camera::rh::view::look_at_mat4(eye, target, up)
 }
 
@@ -3164,6 +3167,29 @@ mod tests {
         };
         let (behind, beside) = (light(Vec3::ZERO), light(across * 6.0));
         assert!(behind + 30 < beside, "no shadow: {behind} behind the slab, {beside} beside it");
+    }
+
+    /// A camera that leans half the way round sees the same upside down: the sky, the shadows, the fog and all that is
+    /// worked out from the depth of a picture lean with it.
+    #[test]
+    #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
+    fn a_camera_on_its_head_sees_the_same_upside_down() {
+        const ALL: usize = 320 * 180;
+        let mut world = World::new();
+        world.set_terrain(Terrain::from_fn(256, 2.0, |x, z| (x * 0.05).sin() * 3.0 + (z * 0.04).cos() * 2.0));
+        world.hour = Some(16.0);
+        let mesh = world.add_mesh(crate::Mesh::cuboid(Vec3::new(2.0, 6.0, 1.0), [0.7, 0.3, 0.2]));
+        world.add_static("post", mesh, Mat4::from_translation(Vec3::new(5.0, 6.0, 0.0)), None);
+        world.camera.fixed = Some((Vec3::new(-4.0, 12.0, 30.0), Vec3::new(2.0, 9.0, 0.0)));
+        let mut seen = |roll: f32| {
+            world.camera.roll = roll;
+            Renderer::offscreen().capture(&world, 320, 180).rgba
+        };
+        let (level, turned) = (seen(0.0), seen(std::f32::consts::PI));
+        let off = |i: usize, j: usize| (0..3).map(|c| (i32::from(level[4 * i + c]) - i32::from(turned[4 * j + c])).abs()).max().unwrap_or(0);
+        let changed = (0..ALL).filter(|&i| off(i, i) > 24).count();
+        let wrong = (0..ALL).filter(|&i| off(i, ALL - 1 - i) > 24).count();
+        assert!(changed > ALL / 3 && wrong < ALL / 50, "{changed} pixels changed, {wrong} of them not to what is across from them, of {ALL}");
     }
 
     /// A bare wall is as even a kilometre from the world's middle as it is there: its corners are looked for from the

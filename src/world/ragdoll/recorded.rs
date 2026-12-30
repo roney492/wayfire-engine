@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::Skin;
-use crate::world::stand::{hinged, reaches};
+use crate::world::stand::{hinged, reaches, within};
 
 /// One who turns over: their arms before the chest, and their legs together.
 const TUCKED: Stance = Stance { lean: 0.0, curl: 0.0, nod: 0.0, arm: [0.3, -0.75, 0.6], roll: 0.0, elbow: 118.0, thigh: [0.04, -1.0, 0.05], knee: 12.0, flat: false };
@@ -307,11 +307,13 @@ impl World {
             } else {
                 to.with_y(is[2].y + there - plane(is[2]))
             };
-            let to = is[2].lerp(to, share);
+            // (nor does it lock on the way: a limb that is straight there throws its elbow or its knee out as it bends again)
+            let long = (is[0].distance(is[1]), is[1].distance(is[2]));
+            let to = within(is[0], is[2].lerp(to, share), long, (4.0 * share).min(1.0));
             // (one that is all but straight does not tell which way it bends: a knee to the front, an elbow back)
             let bends = poses[0].rotation * doll.build.front * if doll.is_arm(last) { Vec3::NEG_Z } else { Vec3::Z };
             let pole = (is[1] - is[0].lerp(is[2], 0.5) + bends * 0.05 * share).normalize_or(bends);
-            let (joint, tip) = reaches(is[0], to, (is[0].distance(is[1]), is[1].distance(is[2])), pole);
+            let (joint, tip) = reaches(is[0], to, long, pole);
             let by = hinged(is, [is[0], joint, tip], [pole, pole]);
             poses[upper].rotation = (by[0] * poses[upper].rotation).normalize();
             poses[lower] = Pose::from_parts(joint, (by[1] * poses[lower].rotation).normalize());

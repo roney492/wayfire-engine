@@ -193,7 +193,7 @@ pub fn unlocked(far: f32, full: f32) -> f32 {
 }
 
 /// `to`, or as near to it as a leg from `hip` goes that is not to lock, by that `share`.
-fn within(hip: Vec3, to: Vec3, long: (f32, f32), share: f32) -> Vec3 {
+pub(super) fn within(hip: Vec3, to: Vec3, long: (f32, f32), share: f32) -> Vec3 {
     let far = hip.distance(to).max(1e-6);
     hip + (to - hip) * (1.0 + (unlocked(far, long.0 + long.1) / far - 1.0) * share)
 }
@@ -284,6 +284,8 @@ impl World {
         let speed = gone.length() / DT;
         let goes = smooth(0.1, 0.3, speed);
         let into = at.inverse();
+        // (sooner where something else sees to them, that they may be where it wants them)
+        let comes = if holds { COMES } else { 1.5 * COMES };
         let turning = |angle: f32| Quat::from_rotation_y(angle);
         let mut now: Vec<Held> = Vec::with_capacity(legs.len());
         for (k, leg) in legs.iter().enumerate() {
@@ -306,8 +308,8 @@ impl World {
             // held as it was seen, or on its way back to its pose
             let faces = |m: &Mat4| level(m.transform_vector3(leg.ahead));
             let round = faces(&was.given).normalize_or(Vec3::Z).cross(faces(&given).normalize_or(Vec3::Z)).y.clamp(-1.0, 1.0).asin();
-            let [x, z] = [(was.off.x, was.goes.x), (was.off.z, was.goes.z)].map(|at| glides(at, 0.0, COMES).0);
-            let (mut off, mut turned) = (Vec3::new(x, 0.0, z), was.turned * (-0.5 * COMES * DT).exp());
+            let [x, z] = [(was.off.x, was.goes.x), (was.off.z, was.goes.z)].map(|at| glides(at, 0.0, comes).0);
+            let (mut off, mut turned) = (Vec3::new(x, 0.0, z), was.turned * (-0.5 * comes * DT).exp());
             turned += ((was.turned - round).clamp(-TWIST, TWIST) - turned) * planted;
             let about = |turned: f32, off: Vec3| Mat4::from_translation(ankle + off) * Mat4::from_quat(turning(turned)) * Mat4::from_translation(-ankle) * given;
             let held = level(was.seen.transform_point3(stands) - about(turned, Vec3::ZERO).transform_point3(stands));

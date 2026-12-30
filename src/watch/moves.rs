@@ -25,8 +25,9 @@ const SPAN: usize = 6;
 /// Under these a hand rests, in metres a second, and a head, in degrees a second.
 const HAND_STILL: f32 = 0.15;
 const HEAD_STILL: f32 = 10.0;
-/// The most points of a hand's skin that its way to a thing is measured from.
+/// The most points of a hand's skin that its way to a thing is measured from, and how near one is for them to touch.
 const SKIN: usize = 200;
+const TOUCH: f32 = 0.02;
 
 /// How something goes, from where it has been at each step.
 #[derive(Default)]
@@ -170,13 +171,17 @@ pub(crate) struct Moves {
     has: [bool; 3],
     /// The furthest the head has been turned to a side from the chest, in degrees.
     turn: f32,
-    /// What the hands' way to is measured, and the nearest that each has come to it.
-    to: Option<String>,
+    /// What the hands' way to is measured, and a spot of it if not the whole of it; how far each hand is from that
+    /// now and the nearest it has come; and the steps it was measured at and those of them it touched.
+    to: Option<(String, Option<Vec3>)>,
+    off: [f32; 2],
     nearest: [f32; 2],
+    asked: [u32; 2],
+    touched: [u32; 2],
 }
 
 impl Moves {
-    pub(crate) fn of(name: &str, file: Option<&str>, to: Option<&str>) -> Moves {
+    pub(crate) fn of(name: &str, file: Option<&str>, to: Option<(String, Option<Vec3>)>) -> Moves {
         Moves {
             name: name.into(),
             file: file.map(Into::into),
@@ -190,8 +195,11 @@ impl Moves {
             paces: [Pace::new(HAND_STILL), Pace::new(HAND_STILL), Pace::new(HEAD_STILL)],
             has: [false; 3],
             turn: 0.0,
-            to: to.map(Into::into),
+            to,
+            off: [f32::INFINITY; 2],
             nearest: [f32::INFINITY; 2],
+            asked: [0; 2],
+            touched: [0; 2],
         }
     }
 
@@ -209,8 +217,9 @@ impl Moves {
     /// the most its velocity changed in a second; `.bumps`, the most times that one movement, from rest to rest, sped
     /// up (a person's reach does once); and `.surge`, the least that the fastest of a movement was over its mean (1 is
     /// one speed all the way, as a machine goes; a person's reach is about 1.5; 0 until a movement has ended). Of a
-    /// hand `.nearest`, the metres its skin has come nearest to what `to` named; of the head `.turn`, the degrees it has
-    /// been furthest to a side.
+    /// hand, with `to`: `.off`, the metres its skin is from the thing or the spot now; `.nearest`, the least that has
+    /// been; and `.held`, the share of the steps that it was within 2 cm. Of the head `.turn`, the degrees it has been
+    /// furthest to a side.
     pub(crate) fn step(&mut self, world: &World) -> Vec<(String, f32)> {
         if let Some(body) = posed(world).into_iter().find(|b| b.name == self.name) {
             let thing = &world.things[body.thing];
@@ -270,11 +279,23 @@ impl Moves {
                     let wrist = joint(hand.bone);
                     let velocity = turned * self.paces[k].step(turned.inverse() * (wrist - from));
                     let fingers = fingers(skeleton, hand.bone);
-                    if let Some(there) = self.to.as_ref().and_then(|to| world.thing_at(to)) {
+                    if let Some((to, spot)) = &self.to
+                        && let Some(there) = world.thing_at(to)
+                    {
                         // (by its skin, so much of it that no part goes by unasked)
                         let skin = hand.vertices.iter().copied().step_by(hand.vertices.len().div_ceil(SKIN).max(1));
                         let points = bent(&world.meshes[thing.mesh], skin, model, &thing.bones);
-                        self.nearest[k] = off(world, there, &points, self.nearest[k]);
+                        let now = match (spot, world.thing_pose(to)) {
+                            // (a spot goes where the thing goes and turns as it turns)
+                            (Some(spot), Some(pose)) => {
+                                let at = pose.translation + pose.rotation * *spot;
+                                points.iter().map(|p| p.distance(at)).fold(f32::INFINITY, f32::min)
+                            }
+                            _ => off(world, there, &points, f32::INFINITY),
+                        };
+                        (self.off[k], self.nearest[k]) = (now, self.nearest[k].min(now));
+                        self.asked[k] += 1;
+                        self.touched[k] += u32::from(now < TOUCH);
                     }
                     if self.file.is_none() {
                         continue;
@@ -335,8 +356,9 @@ impl Moves {
             told.extend(self.paces[k].told(&of));
             if k == 2 {
                 told.push((format!("{of}.turn"), self.turn));
-            } else if self.nearest[k].is_finite() {
-                told.push((format!("{of}.nearest"), self.nearest[k]));
+            } else if self.asked[k] > 0 {
+                let held = self.touched[k] as f32 / self.asked[k] as f32;
+                told.extend([("off", self.off[k]), ("nearest", self.nearest[k]), ("held", held)].map(|(what, much)| (format!("{of}.{what}"), much)));
             }
         }
         told

@@ -807,6 +807,9 @@ mod tests {
         let eased = |t: f32| t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
         let told = "expect anna.lefthand.bumps == 1\nexpect anna.lefthand.surge > 1.35\nexpect anna.lefthand.speed > 1.8\nexpect anna.lefthand.speed < 2.3\nexpect anna.lefthand.nearest < 0.06\nexpect anna.lefthand.nearest > 0.04";
         assert_eq!(run(eased, told), 0);
+        // it is there still, and never touched; to a spot of the block, its near face, the same
+        let told = "expect anna.lefthand.off < 0.06\nexpect anna.lefthand.off > 0.04\nexpect anna.lefthand.held == 0\nmotion anna to block -0.05 0 0\nwait 2\nexpect anna.lefthand.off < 0.06\nexpect anna.lefthand.off > 0.04\nmotion anna to block 0.3 0 0\nwait 2\nexpect anna.lefthand.off > 0.35";
+        assert_eq!(run(eased, told), 0);
         // and at one speed, as a machine does
         assert_eq!(run(|t| t, "expect anna.lefthand.surge < 1.25\nexpect anna.lefthand.speed < 1.2"), 0);
         // nothing is told of a hand or a head that is not there

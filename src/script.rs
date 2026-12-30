@@ -49,7 +49,7 @@ pub(crate) enum Step {
     Bench(Input, Vec<String>, u32, bool),
     Listen,
     /// Measure how somebody moves from here on, write their joints down in a file, and measure their hands' way to a thing.
-    Motion(String, Option<String>, Option<String>),
+    Motion(String, Option<String>, Option<(String, Option<Vec3>)>),
     /// What the window's close button does.
     Close,
     /// A picture, at its size; drawn as the window draws it if `raw`.
@@ -213,10 +213,21 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
-            ["motion", name] => Step::Motion(name.to_string(), None, None),
-            ["motion", name, "to", thing] => Step::Motion(name.to_string(), None, Some(thing.to_string())),
-            ["motion", name, file] => Step::Motion(name.to_string(), Some(file.to_string()), None),
-            ["motion", name, file, "to", thing] => Step::Motion(name.to_string(), Some(file.to_string()), Some(thing.to_string())),
+            ["motion", name, rest @ ..] => {
+                let at = rest.iter().position(|&w| w == "to").unwrap_or(rest.len());
+                let file = match rest[..at] {
+                    [] => None,
+                    [file] => Some(file.to_string()),
+                    _ => return Err(bad()),
+                };
+                let to = match rest[at..] {
+                    [] => None,
+                    [_, thing] => Some((thing.to_string(), None)),
+                    [_, thing, x, y, z] => Some((thing.to_string(), Some(Vec3::new(number(x)?, number(y)?, number(z)?)))),
+                    _ => return Err(bad()),
+                };
+                Step::Motion(name.to_string(), file, to)
+            }
             ["close"] => Step::Close,
             ["mouse", "off"] => Step::Mouse(None),
             ["touch", id, "off"] => Step::Touch(id.parse().map_err(|_| bad())?, None),
@@ -908,7 +919,7 @@ fn play_noting(
             Step::Motion(name, file, to) => {
                 // asked again, from nothing
                 watch.moves.retain(|m| !m.is(name));
-                watch.moves.push(Moves::of(name, file.as_deref(), to.as_deref()));
+                watch.moves.push(Moves::of(name, file.as_deref(), to.clone()));
             }
             Step::Close => {
                 if !world.quitting {

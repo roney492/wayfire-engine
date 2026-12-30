@@ -217,9 +217,12 @@ impl Skin {
             let mut was = moves.to_vec();
             self.as_given(side, &mut was, given);
             self.give_way(side, moves, QUICK, 0.0, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| if holds { None } else { beside.deep(dot, p) }, PRESS, false, false));
-            // it has two frames for this step: half of it now and the rest in the next, or it would go by jerks
-            self.halfway(side, &was, moves);
-            self.settle_wrists(moves, true);
+            // it has two frames for this step: half of it now and the rest in the next, or it would go by jerks (but arms
+            // round somebody are where they are to be)
+            if !holds {
+                self.halfway(side, &was, moves);
+                self.settle_wrists(moves, true);
+            }
         }
     }
 }

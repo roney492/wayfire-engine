@@ -50,7 +50,9 @@ impl Footing {
         if let Some((side, was)) = self.stepping {
             let now = (was + DT / STEP).min(1.0);
             high[side] = (now * PI).sin().max(0.0) * HIGH;
-            self.lag[side] *= (1.0 - now) / (1.0 - was);
+            // (it is off the ground before it goes, and there before it is down)
+            let left = |t: f32| 1.0 - t * t * (3.0 - 2.0 * t);
+            self.lag[side] *= left(now) / left(was);
             self.stepping = (now < 1.0).then_some((side, now));
         }
         [(self.lag[0], high[0]), (self.lag[1], high[1])]

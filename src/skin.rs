@@ -113,6 +113,7 @@ impl Skin {
         let mesh = world.add_mesh(mesh);
         let skin = Skin { mesh, bones, clips: Vec::new(), nodes: Vec::new(), rest, pulls, by: Mat4::IDENTITY, wrists: [None; 2], arms: Default::default(), known: Default::default(), grips: Grips::default(), felt: Dots::default(), own: Default::default() };
         skin.loosen(world);
+        skin.place_head(world);
         skin
     }
 

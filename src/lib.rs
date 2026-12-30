@@ -20,6 +20,7 @@ mod fittings;
 mod flight;
 mod fog;
 mod day;
+mod complexion;
 mod dyed;
 pub mod facade;
 mod footing;

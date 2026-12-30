@@ -994,6 +994,8 @@ pub(crate) struct Material {
     pub(crate) tints: Option<[Vec3; 2]>,
     /// The eyes of that face, as `Skin::set_eyes` found them on the picture and the shader takes them.
     pub(crate) eyes: Option<[[f32; 4]; 3]>,
+    /// What takes a place on the mesh of whoever it is of to where that is on their head (complexion.rs).
+    pub(crate) head: Option<[[f32; 4]; 3]>,
 }
 
 /// How a material takes light, as glTF's metallic-roughness materials say it. Without one a
@@ -1407,6 +1409,7 @@ impl World {
             tints: of.tints,
             // (they may be shut on it)
             eyes: None,
+            head: of.head,
         };
         self.materials.push(copy);
         count
@@ -1420,7 +1423,7 @@ impl World {
 
     pub(crate) fn add_material_later(&mut self, color: Picture) -> usize {
         crate::loading::breathe();
-        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None, tints: None, eyes: None });
+        self.materials.push(Material { color, normal: None, surface: None, shine_map: None, glow_map: None, tints: None, eyes: None, head: None });
         self.materials.len() - 1
     }
 

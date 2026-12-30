@@ -176,6 +176,10 @@ Leaves let them through, and none is seen under water. It costs nothing while it
 where it is level; `snowed` is how much snow lies; let both change slowly. `flash` is lightning, from
 `flash_from`. `set_worn(name, Worn { line, soak, top, legs })` shows a `Skin` character wet up to a height or all
 over, and snowy on top and on the legs. Whether somebody is under a roof is the game's to say.
+Grass bends in `weather.wind` by itself, in gusts that travel with it, and stands still where that is zero. Trees and bushes
+do when their batch is told to: `world.sways("leaves", Sways::TREE)`, and the trunks under them, in a batch of the same
+origins, `Sways::TREE.wood()`. Do not name what stands indoors or is solid. It is only drawn, and costs the program nothing.
+
 For tests, let the game take its weather from a script: `world.told("weather")` gives what `tell weather rain` said, once.
 
 ## Playing it

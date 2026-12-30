@@ -48,8 +48,8 @@ pub(crate) enum Step {
     /// So many live frames, each a step and a picture, timed; and whether the camera goes once round.
     Bench(Input, Vec<String>, u32, bool),
     Listen,
-    /// Measure how somebody moves from here on, and write their joints down in a file.
-    Motion(String, Option<String>),
+    /// Measure how somebody moves from here on, write their joints down in a file, and measure their hands' way to a thing.
+    Motion(String, Option<String>, Option<String>),
     /// What the window's close button does.
     Close,
     /// A picture, at its size; drawn as the window draws it if `raw`.
@@ -213,8 +213,10 @@ pub(crate) fn parse(text: &str) -> Result<Vec<Step>, String> {
             }
             ["listen"] => Step::Listen,
             ["read"] => Step::Read,
-            ["motion", name] => Step::Motion(name.to_string(), None),
-            ["motion", name, file] => Step::Motion(name.to_string(), Some(file.to_string())),
+            ["motion", name] => Step::Motion(name.to_string(), None, None),
+            ["motion", name, "to", thing] => Step::Motion(name.to_string(), None, Some(thing.to_string())),
+            ["motion", name, file] => Step::Motion(name.to_string(), Some(file.to_string()), None),
+            ["motion", name, file, "to", thing] => Step::Motion(name.to_string(), Some(file.to_string()), Some(thing.to_string())),
             ["close"] => Step::Close,
             ["mouse", "off"] => Step::Mouse(None),
             ["touch", id, "off"] => Step::Touch(id.parse().map_err(|_| bad())?, None),
@@ -903,10 +905,10 @@ fn play_noting(
                 watch.jumped();
             }
             Step::Listen => listen(&mut world),
-            Step::Motion(name, file) => {
+            Step::Motion(name, file, to) => {
                 // asked again, from nothing
                 watch.moves.retain(|m| !m.is(name));
-                watch.moves.push(Moves::of(name, file.as_deref()));
+                watch.moves.push(Moves::of(name, file.as_deref(), to.as_deref()));
             }
             Step::Close => {
                 if !world.quitting {

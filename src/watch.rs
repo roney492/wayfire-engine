@@ -787,6 +787,60 @@ mod tests {
     }
 
     #[test]
+    fn how_a_hand_goes_and_how_near_it_comes_is_there_for_a_script_to_expect() {
+        // the arm brought from hanging to straight out in 48 steps, by `share` of the way, past a block at the end of it
+        let run = |share: fn(f32) -> f32, told: &str| {
+            let mut world = rigs(&[("anna", 0.0, -90.0, 0.0)]);
+            let block = world.add_mesh(Mesh::cuboid(Vec3::splat(0.05), [1.0; 3]));
+            world.add_static("block", block, Mat4::from_translation(Vec3::new(1.02, 1.4, 0.0)), None);
+            let shoulder = Mat4::from_translation(crate::body::tests::rig().0[1].rest);
+            let step = std::cell::Cell::new(0);
+            world.on_step(move |w| {
+                step.set(step.get() + 1);
+                let t = share(((step.get() as f32 - 20.0) / 48.0).clamp(0.0, 1.0));
+                let arm = shoulder * Mat4::from_rotation_z((90.0 * t - 90.0).to_radians()) * shoulder.inverse();
+                w.set_bones("anna", vec![Mat4::IDENTITY, arm, arm, arm, arm]);
+            });
+            run_script(world, &format!("motion anna to block\nwait 120\n{told}"))
+        };
+        // as a person moves it: up to speed and down again, once; the finger's end stops 5 cm short of the block
+        let eased = |t: f32| t * t * t * (10.0 - 15.0 * t + 6.0 * t * t);
+        let told = "expect anna.lefthand.bumps == 1\nexpect anna.lefthand.surge > 1.35\nexpect anna.lefthand.speed > 1.8\nexpect anna.lefthand.speed < 2.3\nexpect anna.lefthand.nearest < 0.06\nexpect anna.lefthand.nearest > 0.04";
+        assert_eq!(run(eased, told), 0);
+        // and at one speed, as a machine does
+        assert_eq!(run(|t| t, "expect anna.lefthand.surge < 1.25\nexpect anna.lefthand.speed < 1.2"), 0);
+        // nothing is told of a hand or a head that is not there
+        assert_eq!(run(eased, "expect anna.righthand.speed == 0"), 2);
+        assert_eq!(run(eased, "expect anna.head.turn == 0"), 2);
+    }
+
+    #[test]
+    fn how_far_and_how_fast_a_head_turns_is_told() {
+        let mut world = rigs(&[("anna", 0.0, 0.0, 0.0)]);
+        // the same skin with a head of its own above the chest
+        let mesh = world.things.iter().find(|t| t.name == "anna").expect("anna").mesh;
+        let mut head = world.mesh(mesh).part(|_, _| true);
+        let mut parts = world.meshes[mesh].parts.to_vec();
+        parts.truncate(1);
+        parts.push(crate::body::Part { bone: 1, name: "Head".into(), kind: crate::body::Kind::Head, joined: Some(0), ..parts[0].clone() });
+        head.parts = parts.into();
+        head.skeleton = vec![(None, Vec3::new(0.0, 0.9, 0.0)), (Some(0), Vec3::new(0.0, 1.5, 0.0))];
+        head.pulled = world.meshes[mesh].pulled.clone();
+        let head = world.add_mesh(head);
+        world.add_static("bo", head, Mat4::from_translation(Vec3::X * 2.0), None);
+        let step = std::cell::Cell::new(0);
+        world.on_step(move |w| {
+            step.set(step.get() + 1);
+            // to the left by 60 degrees at 90 a second, and held
+            let turn = ((step.get() as f32 - 20.0) * 1.5).clamp(0.0, 60.0);
+            let neck = Mat4::from_translation(Vec3::new(0.0, 1.5, 0.0));
+            w.set_bones("bo", vec![Mat4::IDENTITY, neck * Mat4::from_rotation_y(turn.to_radians()) * neck.inverse()]);
+        });
+        let told = "motion bo\nwait 90\nexpect bo.head.turn > 59\nexpect bo.head.turn < 61\nexpect bo.head.speed > 85\nexpect bo.head.speed < 95\nexpect bo.head.bumps == 1\nexpect bo.head.surge < 1.25";
+        assert_eq!(run_script(world, told), 0);
+    }
+
+    #[test]
     fn a_finger_that_snaps_and_a_bone_that_leaps_without_turning_are_told() {
         // from the arm hanging by the side to `to`, in one frame
         let run = |to: fn(&mut [Mat4]), told: &str| {

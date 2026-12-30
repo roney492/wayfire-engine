@@ -26,7 +26,7 @@ const fn digit(finger: usize, joint: usize) -> usize {
 
 /// Unit: from the wrist to the knuckles, from the index finger to the little one, and out of the
 /// palm. `knuckles` are the four fingers', index first; `side` 0 is the left hand and 1 the right.
-fn axes(wrist: Vec3, knuckles: [Vec3; 4], side: usize) -> Option<(Vec3, Vec3, Vec3)> {
+pub(crate) fn axes(wrist: Vec3, knuckles: [Vec3; 4], side: usize) -> Option<(Vec3, Vec3, Vec3)> {
     let along = (knuckles.iter().sum::<Vec3>() / 4.0 - wrist).try_normalize()?;
     let across = knuckles[3] - knuckles[0];
     let across = (across - along * across.dot(along)).try_normalize()?;

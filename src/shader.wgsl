@@ -99,6 +99,9 @@ var<private> dull: f32 = 0.0;
 var<private> posed: bool = false;
 // Where on a head it is, its height being 1: to its left, up from its joint, and ahead. Far under it for what has none.
 var<private> on_head: vec3f = vec3f(0.0, -9.0, 0.0);
+// And how much of it is skin, and cloth.
+var<private> bare: f32 = 0.0;
+var<private> cloth: f32 = 0.0;
 var<private> hidden: f32 = 0.0;
 
 // How far across an eye and up it a way on the picture goes.
@@ -541,9 +544,9 @@ struct SkinnedOut {
     @location(6) height: f32,  // of this point as the body stands: 0 at the soles, 1 at the top
     @location(7) @interpolate(flat) glow: f32,
     @location(8) hair: f32,  // how much hairs are drawn over it
-    @location(9) fold: vec3f,  // folds where a joint bends, and creases where something presses: how much, and where in their waves
-    @location(10) rest: vec3f,  // where it is on the body as that was made, in metres
-    @location(11) on_head: vec3f,
+    @location(9) fold: vec4f,  // folds where a joint bends, and creases where something presses: how much, and where
+                               // in their waves; and how many metres `rest` is
+    @location(10) rest: vec3f,  // where it is on the mesh as that was made
 }
 
 // Set by `given`: how much this vertex is creased round a dent, and where in the waves of that.
@@ -591,9 +594,8 @@ fn vs_skinned(in: In, pull: Pull) -> SkinnedOut {
         out.height = (in.pos.y - worn[1].x) / worn[1].y;
     }
     let fold = folded(in, pull);
-    out.fold = vec3f(fold.x, creased);
-    out.rest = in.pos * fold.y * length(in.m0.xyz);
-    out.on_head = vec3f(dot(surface.head[0], vec4f(in.pos, 1.0)), dot(surface.head[1], vec4f(in.pos, 1.0)), dot(surface.head[2], vec4f(in.pos, 1.0)));
+    out.fold = vec4f(fold.x, creased, fold.y * length(in.m0.xyz));
+    out.rest = in.pos;
     return out;
 }
 
@@ -887,7 +889,7 @@ fn let_through(albedo: vec3f, view: vec3f) -> vec3f {
     return vec3f(0.8 * albedo.r + 0.5 * albedo.g, albedo.g, 0.25 * albedo.b) * (near * near);
 }
 
-const THIN = 0.02;      // metres toward the sun from an ear that the rest of the head has to be out of the way for
+const THIN = 0.02;      // metres toward the sun from an ear where it is asked whether anything shades it
 const THIN_SEEN = 9.0;  // and how near one has to be for that to be drawn
 
 // The same, with what comes off other things, or in at a door, known already (bounce.wgsl), and `thin`, how
@@ -1447,10 +1449,14 @@ fn fs_skinned(in: SkinnedOut, @builtin(front_facing) front: bool) -> Targets {
     // (none on bare skin, which does not hang loose)
     var clad = 1.0;
     if surface.skin.w > 0.5 {
-        on_head = in.on_head;
-        clad = clothed(textureSample(picture, smp, in.uv).rgb);
+        let at = vec4f(in.rest, 1.0);
+        on_head = vec3f(dot(surface.head[0], at), dot(surface.head[1], at), dot(surface.head[2], at));
+        let texel = textureSample(picture, smp, in.uv).rgb;
+        cloth = clothed(texel);
+        bare = fleshed(texel);
+        clad = cloth;
     }
-    let waves = (0.8 * in.fold.x * drawn_in(in.rest) + in.fold.y * sin(in.fold.z)) * clad;
+    let waves = (0.8 * in.fold.x * drawn_in(in.rest * in.fold.w) + in.fold.y * sin(in.fold.z)) * clad;
     let high = 0.005 * waves;
     let n = normalize(in.normal);
     let sx = dpdx(in.pos);
@@ -1580,11 +1586,10 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
             let much = (1.0 - smoothstep(CLOSE * 0.5, CLOSE, away)) * smoothstep(0.1, 0.6, shines) * (1.0 - hidden);
             if posed && surface.skin.w > 0.5 {
                 // (between the two there is neither, so that they do not meet at an edge)
-                let cloth = clothed(texel);
                 if cloth > 0.0 {
                     close = finely(WEAVE, 0.05, in.uv, dp1, dp2, duv1, duv2) * (much * cloth) * vec3f(1.6, 1.6, 0.7);
                 } else {
-                    let open = fleshed(texel) * (1.0 - 0.85 * red_lipped(texel)) * mix(0.75, 1.0, max(oily(), 1.0 - headed()));
+                    let open = bare * (1.0 - 0.85 * red_lipped(texel)) * mix(0.75, 1.0, max(oily(), 1.0 - headed()));
                     if open > 0.0 {
                         close = finely(PORES, 0.045, in.uv, dp1, dp2, duv1, duv2) * (much * open) * vec3f(1.3, 1.3, 0.13);
                     }
@@ -1628,11 +1633,11 @@ fn shaded(in: Out, front: bool, worn: vec4f, height: f32, cover: f32, texel: vec
         var glance = 0.0;  // the bright spot in an eye
         if posed && surface.skin.w > 0.5 && white <= 0.5 {
             // skin is what has the tint of the face: a shirt of that colour is taken for it, which hardly shows
-            fair = fleshed(texel);
+            fair = bare;
             under = normalize(in.normal) * select(-1.0, 1.0, front);
             rough = mix(mix(rough, mix(0.6, 0.42, max(oily(), 0.8 * red_lipped(texel))), fair * 0.85), 1.0, hidden);
             // (nor is what people wear as smooth as some of them are painted: it would look wet)
-            rough = max(rough, 0.55 * clothed(texel) * (1.0 - metal));
+            rough = max(rough, 0.55 * cloth * (1.0 - metal));
             dull = 0.8;
             // its light is painted on it already: what is painted lighter than the face is comes most of the way back
             // to it, and no skin is so pale that the sun leaves no shape in it

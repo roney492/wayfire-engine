@@ -71,7 +71,7 @@ mod tests {
 
     #[test]
     #[ignore = "needs a graphics card: cargo test --release -- --ignored"]
-    fn cloth_has_a_weave_and_a_beard_none_and_a_thin_ear_lets_the_sun_through() {
+    fn cloth_has_a_weave_and_a_beard_none_and_an_ear_lets_the_sun_through() {
         let (mut world, skin) = drawn(Quat::IDENTITY, 1.0, &["Hips", "Arm", "Head", "Foot", "Toe"]);
         // one grey sheet before the chest and one before the face, of somebody who is not grey
         let sheet = |middle: Vec3, bone: usize, deep: f32| {
@@ -97,7 +97,7 @@ mod tests {
         stand("shirt", [150, 150, 150], sheet(Vec3::new(0.0, 1.0, 0.1), 0, 0.05));
         stand("beard", [150, 150, 150], sheet(Vec3::new(0.0, 1.65, 0.1), 2, 0.05));
         stand("ear", [178, 128, 102], sheet(Vec3::new(0.21, 1.6, 0.0), 2, 0.004));
-        stand("thick", [178, 128, 102], sheet(Vec3::new(-0.21, 1.6, 0.0), 2, 0.1));
+        stand("arm", [178, 128, 102], sheet(Vec3::new(-0.21, 1.2, 0.0), 1, 0.004));
         let mut renderer = crate::render::Renderer::offscreen();
         let mut seen = |world: &mut World, id: u32, at: Vec3, from: f32| {
             world.camera.fixed = Some((at + Vec3::new(0.0, 20.0, from), at + Vec3::Y * 20.0));
@@ -111,9 +111,9 @@ mod tests {
         let beard = seen(&mut world, 2, Vec3::new(0.0, 1.65, 0.1), 0.35).1;
         assert!(shirt > 2.0 && beard < shirt * 0.3, "uneven by {shirt} on the shirt and {beard} on the beard");
         // the sun is on the far side of them, toward -Z as it is all day
-        world.hour = Some(9.0);
+        world.hour = Some(12.0);
         let red = |mean: [f32; 3]| mean[0] - mean[2];
-        let (ear, thick) = (seen(&mut world, 3, Vec3::new(0.21, 1.6, 0.0), 0.35).0, seen(&mut world, 4, Vec3::new(-0.21, 1.6, 0.0), 0.35).0);
-        assert!(red(ear) > red(thick) + 8.0, "the sun through an ear: {ear:?}, and not through what is thick: {thick:?}");
+        let (ear, arm) = (seen(&mut world, 3, Vec3::new(0.21, 1.6, 0.0), 0.35).0, seen(&mut world, 4, Vec3::new(-0.21, 1.2, 0.0), 0.35).0);
+        assert!(red(ear) > red(arm) + 8.0, "the sun through an ear: {ear:?}, and not through an arm: {arm:?}");
     }
 }

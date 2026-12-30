@@ -2276,6 +2276,21 @@ impl World {
         }
     }
 
+    /// Hang bones of somebody who is drawn already on others of theirs: each `(bone, on, by)` goes where `on` has
+    /// it, moved `by` so much on the mesh as it was loaded. This is for one that a `Throng` or a `Convoy` poses, as
+    /// for the jaw of a passer-by who talks: call it after these have been stepped.
+    pub fn hang_bones(&mut self, name: &str, hung: &[(usize, usize, Mat4)]) {
+        let Some(i) = self.thing_at(name) else { return };
+        let bones = &mut self.things[i].bones;
+        for &(bone, on, by) in hung {
+            if let Some(&under) = bones.get(on)
+                && let Some(bone) = bones.get_mut(bone)
+            {
+                *bone = under * by;
+            }
+        }
+    }
+
     /// Hold a walker in a pose, as sitting or lying: it no longer walks or falls, its feet are put at
     /// `feet`, and in place of the capsule it is solid along `limbs`, each two ends and a radius in
     /// the world, so that the clip check measures the body itself. Call it each step the pose moves.
@@ -4905,5 +4920,22 @@ mod tests {
         world.set_bones("anna", vec![Mat4::from_translation(Vec3::Y * 2.0)]);
         assert_eq!(world.middle_of("anna.LeftHand"), Some(Vec3::new(3.5, 2.0, 0.0)));
         assert_eq!(world.middle_of("anna.RightHand"), None);
+    }
+
+    #[test]
+    fn a_bone_hung_on_another_goes_where_that_one_is() {
+        let mut world = World::new();
+        let mesh = world.add_mesh(Mesh::cuboid(Vec3::ONE, [1.0; 3]));
+        world.add_static("who", mesh, Mat4::IDENTITY, None);
+        let head = Mat4::from_translation(Vec3::Y * 2.0);
+        world.set_bones("who", vec![head, Mat4::IDENTITY]);
+        let down = Mat4::from_rotation_x(0.1);
+        // again and again, and it is no further down; nor is anything done for a bone there is not
+        for _ in 0..3 {
+            world.hang_bones("who", &[(1, 0, down), (7, 0, down), (1, 9, down)]);
+        }
+        let bones = &world.things.iter().find(|t| t.name == "who").unwrap().bones;
+        assert_eq!(bones[..], [head, head * down]);
+        world.hang_bones("nobody", &[(1, 0, down)]);
     }
 }

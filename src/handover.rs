@@ -169,68 +169,12 @@ impl Handover {
 /// and what does is no movement but two poses that do not agree.
 const QUICKEST: f32 = 29.8;
 
-/// How much faster a bone turns on its parent from one step to the next at the most, in radians a step: a blow
-/// gathers less than this, and what gathers more is a pose that jumps.
-const GAINS: f32 = 0.07;
-/// How quickly it comes to where it jumped to instead, in time constants a second.
-const COMES: f32 = 12.0;
-/// One that goes on as fast for so many steps does go as fast as that.
-const GOES_ON: u8 = 3;
-/// How much of the speed it had it may take up again a step later: a blow that is checked for a moment, and goes on, is
-/// no jump.
-const RECALLS: f32 = 0.85;
-
-/// A bone on its parent: how the pose has it, how that turned in the last step, how far it is seen from there and how
-/// fast that changes, and how many steps in a row it was told to jump the same way.
-#[derive(Clone, Copy)]
-struct Calm {
-    given: Quat,
-    turns: Vec3,
-    /// The fastest it turned lately.
-    quick: f32,
-    off: Vec3,
-    goes: Vec3,
-    again: (u8, Vec3),
-}
-
-impl Calm {
-    fn new(given: Quat) -> Calm {
-        Calm { given, turns: Vec3::ZERO, quick: 0.0, off: Vec3::ZERO, goes: Vec3::ZERO, again: (0, Vec3::ZERO) }
-    }
-
-    /// A step later the pose has it like that. One that is told to jump goes on as it went, and what it is off by
-    /// dies down: where it only flicks over and back nothing is seen of it.
-    fn step(self, given: Quat) -> Calm {
-        let Calm { given: was, turns, quick, mut off, mut goes, again: (mut again, way) } = self;
-        let turned = axis_of(given * was.inverse());
-        goes -= (off * COMES + 2.0 * goes) * COMES * DT;
-        off += goes * DT;
-        let more = turned - turns;
-        let quick = turns.length().max(quick * RECALLS);
-        if turned.length() < quick + GAINS || more.length() < GAINS {
-            return Calm { given, turns: turned, quick, off, goes, again: (0, way) };
-        }
-        again = if more.dot(way) > 0.0 { again + 1 } else { 1 };
-        if again >= GOES_ON {
-            return Calm { given, turns: turned, quick, off, goes, again: (0, more) };
-        }
-        off = axis_of(Quat::from_scaled_axis(turns) * Quat::from_scaled_axis(off) * was * given.inverse());
-        Calm { given, turns, quick, off, goes, again: (again, more) }
-    }
-
-    fn seen(&self) -> Quat {
-        (Quat::from_scaled_axis(self.off) * self.given).normalize()
-    }
-}
-
 /// The last thing before the skin, whatever has posed a body: nothing of it snaps from where it was seen the
-/// step before. A bone whose pose jumps comes there in a moment, from as fast as it was going; one that is told to
-/// turn further than a bone can comes after as fast as it can, and what hangs from it is carried along as it is held.
+/// step before. A bone that is told to turn further than one can comes after as fast as it can, and what
+/// hangs from it is carried along as it is held.
 #[derive(Clone, Default)]
 pub struct Steady {
     step: u64,
-    /// Each bone on its parent, the step before and at this one.
-    calm: [Vec<Calm>; 2],
     /// The pose as seen the step before and at this one, in the world.
     before: Vec<Mat4>,
     now: Vec<Mat4>,
@@ -242,17 +186,9 @@ impl Steady {
     pub fn keep(&mut self, step: u64, bones: &[Bone], at: Mat4, mut moves: Vec<Mat4>) -> Vec<Mat4> {
         if self.step != step {
             // (not seen the step before, it is simply there)
-            let [was, now] = &mut self.calm;
-            if self.step + 1 == step {
-                std::mem::swap(&mut self.before, &mut self.now);
-                std::mem::swap(was, now);
-            } else {
-                self.before.clear();
-                was.clear();
-            }
+            self.before = if self.step + 1 == step { std::mem::take(&mut self.now) } else { Vec::new() };
             self.step = step;
         }
-        self.keep_calm(bones, at, &mut moves);
         self.now.clear();
         self.now.extend(moves.iter().map(|&m| at * m));
         let cosine = |a: &Mat4, b: &Mat4| (a.x_axis.dot(b.x_axis) + a.y_axis.dot(b.y_axis) + a.z_axis.dot(b.z_axis) - 1.0) * 0.5;
@@ -279,32 +215,6 @@ impl Steady {
         let back = at.inverse();
         moves.iter_mut().zip(&self.now).for_each(|(m, now)| *m = back * *now);
         moves
-    }
-
-    /// `moves` with no bone jumping on the one it hangs from.
-    fn keep_calm(&mut self, bones: &[Bone], at: Mat4, moves: &mut [Mat4]) {
-        let [was, now] = &mut self.calm;
-        let given: Vec<Quat> = moves.iter().map(Quat::from_mat4).collect();
-        // (put somewhere else, they are simply there)
-        let there = self.before.first().is_some_and(|b| b.transform_point3(bones[0].rest).distance((at * moves[0]).transform_point3(bones[0].rest)) < 1.0);
-        let on = |i: usize| bones[i].parent.map_or(given[i], |p| given[p].inverse() * given[i]).normalize();
-        now.clear();
-        now.extend((0..moves.len()).map(|i| was.get(i).filter(|_| there).map_or(Calm::new(on(i)), |was| was.step(on(i)))));
-        if now.iter().all(|c| c.off.length_squared() < 1e-6) {
-            return;
-        }
-        let mut seen: Vec<(Quat, Vec3)> = Vec::with_capacity(moves.len());
-        for i in 0..moves.len() {
-            let joint = moves[i].transform_point3(bones[i].rest);
-            let (turned, joint) = match bones[i].parent {
-                Some(p) => (seen[p].0 * now[i].seen(), seen[p].1 + seen[p].0 * (given[p].inverse() * (joint - moves[p].transform_point3(bones[p].rest)))),
-                None => (now[i].seen(), joint),
-            };
-            seen.push((turned.normalize(), joint));
-        }
-        for ((m, &(turned, joint)), bone) in moves.iter_mut().zip(&seen).zip(bones) {
-            *m = Mat4::from_rotation_translation(turned, joint - turned * bone.rest);
-        }
     }
 }
 
@@ -359,48 +269,24 @@ mod tests {
         let turned = |a: &[Mat4], b: &[Mat4]| (0..3).map(|i| Quat::from_mat4(&a[i]).angle_between(Quat::from_mat4(&b[i])).to_degrees()).fold(0.0, f32::max);
         let mut was = body.keep(1, &bones, Mat4::IDENTITY, arm(&bones, 0.0));
         for step in 2..5 {
-            // (it gathers its speed, as a blow does)
-            let quick = arm(&bones, [0.05, 0.15, 0.3][step as usize - 2]);
+            let quick = arm(&bones, 0.16 * (step - 1) as f32);
             was = body.keep(step, &bones, Mat4::IDENTITY, quick.clone());
-            assert_eq!(was, quick, "26 degrees in a step is as quick as a blow");
+            assert_eq!(was, quick, "27 degrees in a step is as quick as a blow");
         }
         let given = arm(&bones, -0.5);
-        for step in 5..65 {
+        for step in 5..20 {
             // drawn first by what it would be doing, and then by what is done to it
             body.keep(step, &bones, Mat4::IDENTITY, arm(&bones, 0.9));
             let now = body.keep(step, &bones, Mat4::IDENTITY, given.clone());
             assert!(turned(&was, &now) < 29.9, "{} degrees in step {step}", turned(&was, &now));
             let long = now[1].transform_point3(bones[1].rest).distance(now[2].transform_point3(bones[2].rest));
             assert!((long - 0.3).abs() < 1e-4, "the bone is {long} long");
-            assert!(step < 55 || turned(&now, &given) < 0.1, "it gets there");
+            assert!(step < 14 || turned(&now, &given) < 0.1, "it gets there");
             was = now;
         }
         // and put somewhere else altogether, or not seen for a while, it is simply there
-        assert_eq!(body.keep(65, &bones, Mat4::from_translation(Vec3::Z * 9.0), arm(&bones, 0.9)), arm(&bones, 0.9));
-        assert_eq!(body.keep(75, &bones, Mat4::IDENTITY, given.clone()), given);
-    }
-
-    #[test]
-    fn a_pose_that_jumps_a_little_is_come_to_and_a_flick_is_not_seen() {
-        let bone = |i: usize| Bone { name: format!("b{i}"), parent: i.checked_sub(1), rest: Vec3::X * 0.3 * i as f32 };
-        let bones: Vec<Bone> = (0..3).map(bone).collect();
-        // the end of an arm that is told each of these angles in turn, and how fast that gathers speed at the most
-        let shown = |angle: &dyn Fn(usize) -> f32| {
-            let mut body = Steady::default();
-            let hand: Vec<Vec3> =
-                (0..90).map(|k| body.keep(k as u64 + 1, &bones, Mat4::IDENTITY, arm(&bones, angle(k)))[2].transform_point3(bones[2].rest)).collect();
-            let most = hand.windows(3).map(|p| (p[2] - 2.0 * p[1] + p[0]).length() / DT / DT).fold(0.0, f32::max);
-            (hand, most)
-        };
-        let hangs = |by: f32| arm(&bones, by)[2].transform_point3(bones[2].rest);
-        let (hand, most) = shown(&|k| if k < 20 { 0.0 } else { 0.2 });
-        assert!(most < 35.0 && hand[80].distance(hangs(0.2)) < 1e-3, "{most} m/s2, {}", hand[80]);
-        let (hand, most) = shown(&|k| if k == 20 { 0.3 } else { 0.0 });
-        assert!(most < 0.5 && hand[80].distance(hangs(0.0)) < 1e-3, "a flick: {most} m/s2");
-        // what is quick and gathers its speed is shown as it is
-        let blow = |k: usize| 0.012 * (k as f32 - 20.0).clamp(0.0, 6.0).powi(2);
-        let (hand, _) = shown(&blow);
-        assert!((0..90).all(|k| hand[k].distance(hangs(blow(k))) < 1e-4), "a blow is not held back");
+        assert_eq!(body.keep(20, &bones, Mat4::from_translation(Vec3::Z * 9.0), arm(&bones, 0.9)), arm(&bones, 0.9));
+        assert_eq!(body.keep(30, &bones, Mat4::IDENTITY, given.clone()), given);
     }
 
     #[test]

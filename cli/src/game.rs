@@ -709,9 +709,16 @@ fn what(line: &str) -> String {
     line.split(' ').filter(keeps).collect::<Vec<_>>().join(" ")
 }
 
+/// What a script's first lines, all comments, ask its game to be run with: the words from the `--`
+/// on in a `` `-- --map hills` `` there. None if they ask for nothing.
+fn asks(script: &str) -> Vec<String> {
+    let said = script.lines().take_while(|l| l.starts_with('#')).find_map(|l| Some(l.split_once("`-- ")?.1.split_once('`')?.0));
+    said.map_or_else(Vec::new, |said| ["--"].into_iter().chain(said.split_whitespace()).map(String::from).collect())
+}
+
 /// Run scripts in games of their own, `lanes` at a time, in the order given; what each said, errors
 /// last, and its exit code. `ended` is told of each as it ends: which, what it said, its code and the
-/// seconds it took.
+/// seconds it took. A game is given what its script asks for in its first lines.
 pub fn side_by_side(
     program: &Path,
     scripts: Vec<PathBuf>,
@@ -728,7 +735,8 @@ pub fn side_by_side(
                     && let Some(script) = scripts.get(i)
                 {
                     let began = std::time::Instant::now();
-                    let ran = command(program).arg("--run").arg(script).args(flags).stdin(Stdio::null()).output();
+                    let asked = asks(&std::fs::read_to_string(script).unwrap_or_default());
+                    let ran = command(program).arg("--run").arg(script).args(flags).args(asked).stdin(Stdio::null()).output();
                     let told = ran.map_or_else(
                         |e| (e.to_string(), Some(2)),
                         |o| (String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr), o.status.code()),
@@ -875,6 +883,16 @@ mod tests {
         let mut games = Games::new(vec!["--manifest-path".into(), toml.display().to_string()]);
         assert!(games.compile().unwrap_err().contains("no Wayfire game"));
         let _ = std::fs::remove_file(toml);
+    }
+
+    #[test]
+    fn a_script_is_run_with_what_its_first_lines_ask_for() {
+        let script = "# covers: maps\n# The strip, run with `-- --map hills/strip`: the wheels.\nwait 45\n";
+        assert_eq!(asks(script), ["--", "--map", "hills/strip"]);
+        // no asking, and none after the first lines
+        for script in ["# covers: farm\nwait 1\n", "wait 1\n# run with `-- --map hills`\n"] {
+            assert!(asks(script).is_empty(), "{script}");
+        }
     }
 
     #[test]

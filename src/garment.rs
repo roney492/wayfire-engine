@@ -92,6 +92,17 @@ impl Mesh {
         made
     }
 
+    /// This skin with another that the same bones pull, as one mesh to be drawn at once: a body with the
+    /// clothes and the badges on it that `garment` and `lies_on` made of it. All is drawn with this one's
+    /// picture: put the `uv` of what is in plain colours on a spot of it that is white.
+    pub fn wearing(mut self, worn: &Mesh) -> Mesh {
+        let from = self.vertices.len() as u32;
+        self.vertices.extend_from_slice(&worn.vertices);
+        self.pulled.extend_from_slice(&worn.pulled);
+        self.indices.extend(worn.indices.iter().map(|i| from + i));
+        self
+    }
+
     /// The triangles of a character whose three corners `keep` says yes to, loose hair and all, with
     /// the bones that pull them: a head on its own, or a pair of hands. `keep` is given each vertex
     /// as the mesh was made and the bone that pulls it most.
@@ -135,6 +146,19 @@ mod tests {
         // and only as the bones that are let through pull
         let on = body.lies_on(badge(), Mat4::from_translation(Vec3::ONE), &|b| b == 1);
         assert!(on.pulled.iter().all(|p| p.bones[0] == 1));
+    }
+
+    #[test]
+    fn what_is_worn_is_one_with_the_body_and_bends_with_it() {
+        let mut body = Mesh::cuboid(Vec3::ONE, [0.5; 3]);
+        body.pulled = body.vertices.iter().map(|v| Pulled { bones: [(v.pos[1] > 0.0) as u16, 0, 0, 0], weights: [1.0, 0.0, 0.0, 0.0], hair: 0.0 }).collect();
+        let hat = body.lies_on(Mesh::cuboid(Vec3::splat(0.2), [1.0; 3]), Mat4::from_translation(Vec3::Y * 1.2), &|b| b == 1);
+        let (skin, more) = (body.vertices.len(), hat.vertices.len());
+        let whole = body.part(|_, _| true).wearing(&hat);
+        assert_eq!((whole.vertices.len(), whole.pulled.len()), (skin + more, skin + more));
+        assert!(whole.indices[whole.indices.len() - hat.indices.len()..].iter().all(|&i| i as usize >= skin));
+        let moved = whole.bent(&[Mat4::IDENTITY, Mat4::from_translation(Vec3::X)]);
+        assert!(moved[skin..].iter().zip(&hat.vertices).all(|(at, v)| at.distance(Vec3::from_array(v.pos) + Vec3::X) < 1e-5));
     }
 
     #[test]

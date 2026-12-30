@@ -80,6 +80,9 @@ const SUN_STEP: f32 = 0.00175;
 /// distances from it, and not at all past the second.
 const LAMPS: usize = 8;
 const LAMP_FADE: [f32; 2] = [28.0, 36.0];
+/// One that reaches farther than so many metres is a floodlight, and what it lights is seen from so many times
+/// as much farther off as it reaches past them.
+const FLOODS: [f32; 2] = [40.0, 1.5];
 /// Bones of all the skinned things drawn in a frame, after a first run of unmoved ones for those
 /// not in a pose.
 // ponytail: a fixed store, 1 MB and room for 390 people of 41 bones; grow it on demand if a game has more
@@ -504,11 +507,12 @@ fn pane_lit(lamps: &[Lamp], at: Vec3, eye: Vec3) -> bool {
 /// An eye without perspective (`flat`) is as near to all of them as it could be.
 fn lamps_near(lamps: &[Lamp], eye: Vec3, strength: f32, flat: bool) -> ([[[f32; 4]; 4]; LAMPS], u32) {
     let far = |l: &Lamp| if flat { 0.0 } else { l.at.distance(eye) };
-    let mut near: Vec<(f32, &Lamp)> = lamps.iter().map(|l| (far(l), l)).filter(|&(d, _)| d < LAMP_FADE[1]).collect();
+    let more = |l: &Lamp| (l.reach - FLOODS[0]).max(0.0) * FLOODS[1];
+    let mut near: Vec<(f32, &Lamp)> = lamps.iter().map(|l| (far(l), l)).filter(|&(d, l)| d < LAMP_FADE[1] + more(l)).collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut out = [[[0.0; 4]; 4]; LAMPS];
     for (to, &(d, lamp)) in out.iter_mut().zip(&near) {
-        let share = ((LAMP_FADE[1] - d) / (LAMP_FADE[1] - LAMP_FADE[0])).min(1.0);
+        let share = ((LAMP_FADE[1] + more(lamp) - d) / (LAMP_FADE[1] - LAMP_FADE[0])).min(1.0);
         let [r, g, b] = lamp.color.map(|c| c * share * strength);
         *to = [
             lamp.at.extend(lamp.reach).to_array(),
@@ -3045,6 +3049,12 @@ mod tests {
         let (out, count) = lamps_near(&many[12..], Vec3::ZERO, 1.0, false);
         // half way through the fade: half the light, and half way back to the whole sky
         assert_eq!((count, out[0][1]), (1, [1.0, 1.0, 1.0, 0.75]));
+        // a floodlight is seen from farther, and keeps none of the near ones from their place
+        let flood = Lamp { reach: 90.0, ..lamp(90.0) };
+        let (out, count) = lamps_near(&[&[flood][..], &many[4..]].concat(), Vec3::ZERO, 1.0, false);
+        assert_eq!((count, out[LAMPS - 1][0][0]), (LAMPS as u32, 7.0));
+        let (out, count) = lamps_near(&[flood, lamp(100.0)], Vec3::ZERO, 1.0, false);
+        assert_eq!((count, out[0][1]), (1, [2.0, 2.0, 2.0, 0.5]));
     }
 
     /// A lamp lights the inside of its room and nothing outside it, and a pane is seen through.

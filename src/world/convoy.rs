@@ -264,6 +264,7 @@ pub struct Underway {
 pub struct Convoy {
     kinds: Vec<Vehicle>,
     riders: Vec<Passer>,
+    name: String,
     /// The lanes with rounds first, so many, and then those that only one that is sent goes by.
     lanes: Vec<Lane>,
     used: usize,
@@ -292,7 +293,13 @@ impl Convoy {
     pub fn new(world: &mut World, kinds: Vec<Vehicle>, riders: Vec<Passer>, lanes: Vec<Vec<Vec2>>, most: usize) -> Convoy {
         kinds.iter().flat_map(|k| [Some(k.mesh), k.glass].into_iter().flatten().chain(k.wheels.iter().map(|w| w.0))).chain(riders.iter().map(|r| r.mesh)).for_each(|mesh| world.thin_far_off(mesh));
         let lanes: Vec<Lane> = lanes.into_iter().map(Lane::round).collect();
-        Convoy { kinds, riders, used: lanes.len(), lanes, ones: Vec::new(), most, low: 0.5, shown: 0, rounds: 0, falls: 0 }
+        Convoy { kinds, riders, name: "vehicle".into(), used: lanes.len(), lanes, ones: Vec::new(), most, low: 0.5, shown: 0, rounds: 0, falls: 0 }
+    }
+
+    /// What they are called, with a number after it, where a world has more than one convoy. Say it before the first.
+    pub fn called(mut self, name: &str) -> Convoy {
+        self.name = name.into();
+        self
     }
 
     /// Closed lanes that nothing has its round on: side streets, for those that are sent (`send`).
@@ -306,11 +313,11 @@ impl Convoy {
             return world.mistake(format!("Convoy::add: there is no kind {kind} or no lane {lane} long enough"));
         }
         let n = self.ones.len();
-        let (mut names, mut things) = (vec![format!("vehicle{n}")], Vec::new());
+        let (mut names, mut things) = (vec![format!("{}{n}", self.name)], Vec::new());
         world.add_static(&names[0], self.kinds[kind].mesh, Mat4::from_scale(Vec3::ZERO), None);
         things.push(world.things.len() - 1);
         if let Some(glass) = self.kinds[kind].glass {
-            let name = format!("vehicle{n}_glass");
+            let name = format!("{}{n}_glass", self.name);
             world.add_static(&name, glass, Mat4::from_scale(Vec3::ZERO), None);
             world.set_look(&name, crate::Look::Glass);
             // whoever sits behind it is seen through it, and not in it
@@ -319,7 +326,7 @@ impl Convoy {
             things.push(world.things.len() - 1);
         }
         for (k, &(who, _)) in self.kinds[kind].riders.iter().enumerate() {
-            let name = format!("vehicle{n}_rider{k}");
+            let name = format!("{}{n}_rider{k}", self.name);
             // they are carried: their legs are meant to be still
             world.allow("gait", &name);
             world.add_static(&name, self.riders[who].mesh, Mat4::from_scale(Vec3::ZERO), None);
@@ -327,7 +334,7 @@ impl Convoy {
             things.push(world.things.len() - 1);
         }
         for (k, &(mesh, _)) in self.kinds[kind].wheels.iter().enumerate() {
-            names.push(format!("vehicle{n}_wheel{k}"));
+            names.push(format!("{}{n}_wheel{k}", self.name));
             world.add_static(&names[names.len() - 1], mesh, Mat4::from_scale(Vec3::ZERO), None);
             things.push(world.things.len() - 1);
         }
@@ -493,7 +500,7 @@ impl Convoy {
         if world.graphics == Graphics::Low { (most as f32 * self.low).round() as usize } else { most }
     }
 
-    /// Those who are there, in the order they were added: the first is `vehicle0`, its rider `vehicle0_rider0`.
+    /// Those who are there, in the order they were added: the first is `vehicle0`, its rider `vehicle0_rider0`, if they are not `called` anything else.
     pub fn passing(&self) -> impl Iterator<Item = Underway> + '_ {
         self.ones[..self.shown].iter().map(|o| Underway { kind: o.kind, at: o.at, yaw: o.yaw, speed: o.speed, pull: o.pull, waited: o.waited, going: o.going() })
     }

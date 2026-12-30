@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, OnceCell};
 
-use rapier3d::glamx::{Mat4, Vec3};
+use rapier3d::glamx::{Mat4, Quat, Vec3};
 
 use crate::Skin;
 use crate::lay::{Dot, Felt, Given, QUICK};
@@ -174,6 +174,19 @@ impl Skin {
         }
     }
 
+    /// An arm half way from how it `was` to how `moves` have it, joint by joint.
+    fn halfway(&self, side: usize, was: &[Mat4], moves: &mut [Mat4]) {
+        let Some(upper) = self.hand_bones(side).map(|h| h.upper) else { return };
+        let is = moves.to_vec();
+        for i in (upper..self.bones.len()).filter(|&b| self.hangs(b, upper)) {
+            let Some(above) = self.bones[i].parent else { continue };
+            let on = |moves: &[Mat4]| Quat::from_mat4(&moves[above]).inverse() * Quat::from_mat4(&moves[i]);
+            let turn = (Quat::from_mat4(&moves[above]) * on(was).slerp(on(&is), 0.5)).normalize();
+            let rest = self.bones[i].rest;
+            moves[i] = Mat4::from_rotation_translation(turn, moves[above].transform_point3(rest) - turn * rest);
+        }
+    }
+
     /// Its forearms and hands out of the rest of it, as `moves` have it, no faster than arms go: from how
     /// they were `given` way at the last step. The two take turns, a `frame` each, and of one that is in
     /// nothing a third is looked at when it is its turn. One who `holds` somebody has their arms between the
@@ -201,7 +214,12 @@ impl Skin {
                 *given = Given::default();
                 continue;
             }
+            let mut was = moves.to_vec();
+            self.as_given(side, &mut was, given);
             self.give_way(side, moves, QUICK, 0.0, given, |moves| self.keep_dots_off(side, Mat4::IDENTITY, moves, &dots, &|dot, p| if holds { None } else { beside.deep(dot, p) }, PRESS, false, false));
+            // it has two frames for this step: half of it now and the rest in the next, or it would go by jerks
+            self.halfway(side, &was, moves);
+            self.settle_wrists(moves, true);
         }
     }
 }

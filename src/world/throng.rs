@@ -33,7 +33,7 @@ const UNSEEN: u64 = 16;
 const AHEAD: f32 = 1.5;
 const SIDE: f32 = 0.55;
 /// Seconds to go from one round to another.
-const EASE: f32 = 0.3;
+const EASE: f32 = 0.45;
 /// Metres at which the player has come up to one, and past which they have gone from it again.
 const CAME: [f32; 2] = [2.6, 5.0];
 /// Metres, middle to middle, at which one is walked into, and seconds before it is told again.
@@ -944,7 +944,9 @@ impl One {
         let mut bones = if far < PACES[1].0 { build.posed(self.doing, self.phase) } else { round.frames.pose((self.phase * round.frames.len() as f32) as usize % round.frames.len().max(1)).collect() };
         if self.come < 1.0 && self.was.len() == bones.len() {
             self.come = (self.come + dt / EASE).min(1.0);
-            bones = between(&self.was, &bones, self.come * self.come * (3.0 - 2.0 * self.come));
+            // (nor does it begin or end with a jerk)
+            let x = self.come;
+            bones = between(&self.was, &bones, x * x * x * (10.0 - 15.0 * x + 6.0 * x * x));
         }
         self.last.clone_from(&bones);
         let stands = Pose::from_parts(self.at, Quat::from_rotation_y(self.yaw) * self.tip);

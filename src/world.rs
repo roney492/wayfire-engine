@@ -646,10 +646,18 @@ struct Wake {
     frame: u64,
 }
 
-/// Turn towards where one is to face, the short way round.
-fn turn(facing: &mut f32, to: f32) {
-    let turn = (to - *facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-    *facing += turn * (12.0 * DT).min(1.0);
+/// How fast one turns on their feet at the most, in radians a second, and how fast they gather that and lose it.
+const TURNS: f32 = 8.0;
+const GATHERS: f32 = 60.0;
+
+/// Turn towards where one is to face, the short way round, from as fast as they turn already: a body has weight, and
+/// is not somewhere else from one step to the next.
+fn turn(facing: &mut f32, turns: &mut f32, to: f32) {
+    let left = (to - *facing + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    // no faster than they can still stop from
+    let most = (12.0 * left.abs()).min((1.6 * GATHERS * left.abs()).sqrt()).min(TURNS);
+    *turns += (most.copysign(left) - *turns).clamp(-GATHERS * DT, GATHERS * DT);
+    *facing += *turns * DT;
 }
 
 struct Walker {
@@ -660,6 +668,8 @@ struct Walker {
     fall: f32,
     grounded: bool,
     facing: f32,
+    /// Radians a second that they turn at.
+    turns: f32,
     speed: f32,
     velocity: Vec3,
     /// Metres a second walking and running, and upwards as a jump leaves the ground.
@@ -2062,6 +2072,7 @@ impl World {
             fall: 0.0,
             grounded: false,
             facing: yaw,
+            turns: 0.0,
             speed: 0.0,
             velocity: Vec3::ZERO,
             speeds: [1.8, 4.8, 4.5],
@@ -2307,7 +2318,7 @@ impl World {
             return;
         };
         let at = feet + Vec3::Y * (0.9 + HOVER);
-        (w.facing, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, true, true, Steer::default());
+        (w.facing, w.turns, w.fall, w.speed, w.grounded, w.held, w.steer) = (facing, 0.0, 0.0, 0.0, true, true, Steer::default());
         w.velocity = Vec3::ZERO;
         w.pass = Default::default();
         (w.climbing, w.loose, w.stagger.1) = (None, (0.0, Vec3::ZERO), 0.0);
@@ -3227,7 +3238,9 @@ impl World {
         if light && still && w.grounded && w.fall <= 0.0 && w.loose.0 <= 0.0 && w.stagger.0 >= w.stagger.1 && w.climbing.is_none() {
             // stood with nowhere to go: at most to turn
             if let Some(to) = order.face {
-                turn(&mut w.facing, to);
+                turn(&mut w.facing, &mut w.turns, to);
+            } else {
+                w.turns = 0.0;
             }
             (w.velocity, w.speed) = (Vec3::ZERO, 0.0);
             return;
@@ -3424,7 +3437,9 @@ impl World {
         // a climber faces into the face; others the way they are told, or are going
         let going = (wish.length_squared() > 0.01).then(|| wish.x.atan2(wish.z));
         if let Some(to) = w.climbing.map(|n| w.climb.map_or(n, |c| c.out)).map(|n| (-n.x).atan2(-n.z)).or(order.face).or(going) {
-            turn(&mut w.facing, to);
+            turn(&mut w.facing, &mut w.turns, to);
+        } else {
+            w.turns = 0.0;
         }
         self.physics.bodies[body].set_next_kinematic_translation(next);
     }
